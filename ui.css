@@ -292,12 +292,15 @@ blockquote .katex-display,
   border: 1px solid rgba(47, 111, 89, 0.22);
   border-radius: 10px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+  box-sizing: border-box;
   color: #1f2933;
-  font: 15px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  max-width: min(420px, calc(100vw - 32px));
-  padding: 12px;
+  font: 14px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  max-height: calc(100vh - 24px);
+  max-width: calc(100vw - 24px);
+  overflow: auto;
+  padding: 14px;
   position: fixed;
-  width: 390px;
+  width: 600px;
   z-index: 9999;
 }
 
@@ -305,12 +308,28 @@ blockquote .katex-display,
   display: none;
 }
 
-#elm-math-fixer-dev-panel {
-  box-sizing: border-box;
-  max-height: calc(100vh - 24px);
-  max-width: calc(100vw - 24px);
-  overflow: auto;
-  width: 680px;
+#elm-math-fixer-dev-panel > .elm-mf-actions {
+  margin-bottom: 12px;
+}
+
+.elm-mf-panel-title-actions {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.elm-mf-dev-openfull {
+  background: #ffffff;
+  border: 1px solid #c5dad0;
+  border-radius: 6px;
+  color: var(--elm-mf-accent, #2f6f59);
+  cursor: pointer;
+  font: 600 12.5px/1.2 inherit;
+  padding: 5px 10px;
+}
+
+.elm-mf-dev-openfull:hover {
+  background: #eef6f2;
 }
 
 .elm-mf-devbody {
@@ -565,6 +584,7 @@ blockquote .katex-display,
 .elm-mf-ws-inner {
   margin: 0 auto;
   max-width: 992px;
+  min-width: 0;
 }
 
 .elm-mf-ws-back {
@@ -1158,9 +1178,17 @@ blockquote .katex-display,
 }
 
 .elm-mf-dev-dashboard {
+  container-type: inline-size;
   display: grid;
   gap: 16px;
   margin-bottom: 0;
+  min-width: 0;
+}
+
+.elm-mf-dev-dashboard > *,
+.elm-mf-dev-dashboard .elm-mf-card,
+.elm-mf-dev-details {
+  min-width: 0;
 }
 
 .elm-mf-dev-kpi-grid {
@@ -1183,7 +1211,8 @@ blockquote .katex-display,
 .elm-mf-dev-kpi-head {
   align-items: center;
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   justify-content: space-between;
 }
 
@@ -1217,13 +1246,16 @@ blockquote .katex-display,
 .elm-mf-dev-kv {
   display: grid;
   gap: 8px;
+  min-width: 0;
 }
 
 .elm-mf-dev-kv-row {
   align-items: baseline;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   justify-content: space-between;
+  min-width: 0;
 }
 
 .elm-mf-dev-kv-row:not(:first-child) {
@@ -1242,6 +1274,8 @@ blockquote .katex-display,
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  margin-left: auto;
+  min-width: 0;
   text-align: right;
   word-break: break-word;
 }
@@ -1316,6 +1350,7 @@ blockquote .katex-display,
 }
 
 .elm-mf-dev-table-wrap {
+  min-width: 0;
   overflow-x: auto;
 }
 
@@ -1383,7 +1418,46 @@ blockquote .katex-display,
   color: #6b7280;
 }
 
-@media (max-width: 860px) {
+.elm-mf-dev-compact {
+  gap: 10px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-kpi-grid {
+  gap: 8px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-kpi {
+  gap: 4px;
+  padding: 10px 12px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-kpi-val {
+  font-size: 18.5px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-cards-grid {
+  gap: 10px;
+}
+
+.elm-mf-dev-compact .elm-mf-card {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.elm-mf-dev-compact .elm-mf-card-title {
+  font-size: 15px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-summary {
+  font-size: 14.5px;
+}
+
+.elm-mf-dev-compact .elm-mf-dev-kv-label,
+.elm-mf-dev-compact .elm-mf-dev-kv-val {
+  font-size: 12.5px;
+}
+
+@container (max-width: 760px) {
   .elm-mf-dev-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1393,7 +1467,7 @@ blockquote .katex-display,
   }
 }
 
-@media (max-width: 520px) {
+@container (max-width: 420px) {
   .elm-mf-dev-kpi-grid {
     grid-template-columns: 1fr;
   }

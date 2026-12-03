@@ -2153,18 +2153,69 @@ async function setupPage(browser, apiHandler) {
     assert(closedOnSidebar, 'clicking another sidebar item did not close workspace');
 
     await wsPage.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
-    const altPopupText = await wsPage.evaluate(() => {
+    const altPopupCheck = await wsPage.evaluate(() => {
       const p = document.querySelector('#elm-math-fixer-dev-panel');
-      return p && !p.hidden ? (p.querySelector('.elm-mf-devbody')?.textContent || '') : '';
+      const body = p?.querySelector('.elm-mf-devbody');
+      const details = Array.from(body?.querySelectorAll('details') || []);
+      return {
+        open: Boolean(p && !p.hidden),
+        compact: Boolean(body?.classList.contains('elm-mf-dev-compact')),
+        kpiCount: body?.querySelectorAll('.elm-mf-dev-kpi').length || 0,
+        hasOpenFullBtn: Boolean(p?.querySelector('.elm-mf-dev-openfull')),
+        msgCollapsed: details[0] ? details[0].open === false : false,
+        text: body?.textContent || ''
+      };
     });
     assert(
-      altPopupText.includes('Fixer: Off') &&
-      altPopupText.includes('3 active') &&
-      altPopupText.includes('Performance') &&
-      altPopupText.includes('Repairs (this chat):') &&
-      altPopupText.includes('Memory & caches') &&
-      altPopupText.includes('Tab JS heap (ELM + ext):'),
-      `Alt+click floating popup did not show shared updated diagnostics: ${altPopupText.slice(0, 400)}`
+      altPopupCheck.open &&
+      altPopupCheck.compact &&
+      altPopupCheck.kpiCount === 4 &&
+      altPopupCheck.hasOpenFullBtn &&
+      altPopupCheck.msgCollapsed &&
+      altPopupCheck.text.includes('Off') &&
+      altPopupCheck.text.includes('3 active') &&
+      altPopupCheck.text.includes('Repairs (this chat)') &&
+      altPopupCheck.text.includes('Render Speed') &&
+      altPopupCheck.text.includes('Pairing Health') &&
+      altPopupCheck.text.includes('Memory & Caches') &&
+      altPopupCheck.text.includes('Tab JS heap (ELM + ext)'),
+      `Alt+click floating popup did not show unified compact dashboard: ${JSON.stringify({ ...altPopupCheck, text: altPopupCheck.text.slice(0, 400) })}`
+    );
+
+    // Clicking "Open full view" in the popup switches cleanly to the workspace Developer tab.
+    await wsPage.click('#elm-math-fixer-dev-panel .elm-mf-dev-openfull');
+    const openFullCheck = await wsPage.evaluate(() => {
+      const popup = document.querySelector('#elm-math-fixer-dev-panel');
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const activeTab = ws?.querySelector('.elm-mf-ws-tab.is-active')?.dataset.tab;
+      return { popupHidden: popup?.hidden === true, wsOpen: ws?.hidden === false, activeTab };
+    });
+    assert(
+      openFullCheck.popupHidden && openFullCheck.wsOpen && openFullCheck.activeTab === 'developer',
+      `Open full view button did not open workspace Developer tab: ${JSON.stringify(openFullCheck)}`
+    );
+
+    // Container query adaptation at narrower viewport (960x700 -> dashboard inline-size < 760px)
+    await wsPage.setViewportSize({ width: 960, height: 700 });
+    await wsPage.waitForTimeout(220);
+    const narrowLayoutCheck = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const kpiGrid = ws?.querySelector('.elm-mf-dev-kpi-grid');
+      const cardsGrid = ws?.querySelector('.elm-mf-dev-cards-grid');
+      const kpiCols = kpiGrid ? getComputedStyle(kpiGrid).gridTemplateColumns.trim().split(/\s+/).length : 0;
+      const cardsCols = cardsGrid ? getComputedStyle(cardsGrid).gridTemplateColumns.trim().split(/\s+/).length : 0;
+      return {
+        scrollWidth: ws?.scrollWidth || 0,
+        clientWidth: ws?.clientWidth || 0,
+        kpiCols,
+        cardsCols
+      };
+    });
+    assert(
+      narrowLayoutCheck.scrollWidth <= narrowLayoutCheck.clientWidth + 2 &&
+      narrowLayoutCheck.kpiCols === 2 &&
+      narrowLayoutCheck.cardsCols === 1,
+      `Developer dashboard failed narrow viewport container query layout: ${JSON.stringify(narrowLayoutCheck)}`
     );
     await wsPage.close();
 

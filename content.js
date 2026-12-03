@@ -2739,40 +2739,6 @@
     return node;
   }
 
-  function devSection(panel, title) {
-    const head = devEl('div', 'elm-mf-prompt-title', title);
-    panel.appendChild(head);
-  }
-
-  function devLine(parent, label, value) {
-    const div = devEl('div', 'elm-mf-prompt-desc');
-    const bold = devEl('strong', null, label + ': ');
-    div.appendChild(bold);
-    div.appendChild(document.createTextNode(value === null || value === undefined ? 'n/a' : String(value)));
-    parent.appendChild(div);
-  }
-
-  function devTable(headers, rows) {
-    const table = devEl('table', 'elm-mf-devtable');
-    const thead = devEl('thead');
-    const headRow = devEl('tr');
-    headers.forEach((header) => {
-      headRow.appendChild(devEl('th', null, header));
-    });
-    thead.appendChild(headRow);
-    table.appendChild(thead);
-    const tbody = devEl('tbody');
-    rows.forEach((cells) => {
-      const row = devEl('tr');
-      cells.forEach((cell) => {
-        row.appendChild(devEl('td', null, cell));
-      });
-      tbody.appendChild(row);
-    });
-    table.appendChild(tbody);
-    return table;
-  }
-
   function devAge(at) {
     if (!at) return 'n/a';
     const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -2855,166 +2821,6 @@
     return actions;
   }
 
-  function renderDiagnosticsBody(body) {
-    const report = collectDevReport();
-    body.replaceChildren();
-
-    devSection(body, 'Status');
-    devLine(body, 'Fixer', report.enabled ? 'On' : 'Off');
-    devLine(body, 'Extension', report.version ? 'v' + report.version : 'n/a');
-    devLine(body, 'KaTeX', report.katexVersion);
-    devLine(
-      body,
-      'Custom macros',
-      `${report.macros.valid} active (${report.macros.enabled} enabled, ${report.macros.invalid} invalid, ${report.macros.total} total)`
-    );
-    devLine(
-      body,
-      'User copy buttons',
-      `${report.runtime.userCopyButtons} mounted (${report.settings.userCopyButton ? report.settings.userCopyMode : 'disabled'})`
-    );
-    devLine(
-      body,
-      'Selection copy-tex',
-      report.settings.selectionCopyTex
-        ? `${report.settings.selectionCopyMode} (${report.settings.selectionCopyDelimiters === 'paren' ? '\\(\\) / \\[\\]' : '$ / $$'})`
-        : 'disabled'
-    );
-    devLine(body, 'Runtime', `quiet=${String(report.runtime.quiet)}, settled=${String(report.runtime.settled)}`);
-
-    devSection(body, 'Performance');
-    const rep = report.repairs || { total: 0, rescued: 0, errorsCleared: 0, rewritten: 0, repairedReplies: 0, remainingErrors: 0 };
-    devLine(
-      body,
-      'Repairs (this chat)',
-      report.enabled
-        ? `${rep.total} fixes (${rep.rescued} rescued, ${rep.errorsCleared} errors cleared, ${rep.rewritten} rewritten; ${rep.repairedReplies} replies)`
-        : '0 active (Fixer Off)'
-    );
-    const perf = report.perf;
-    devLine(
-      body,
-      'Last render',
-      perf && perf.lastRenderMs !== null
-        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${perf.lastKind})` : ''}`
-        : 'n/a'
-    );
-    devLine(
-      body,
-      'Last raw fetch',
-      perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'
-    );
-    devLine(
-      body,
-      'Session scans',
-      perf && perf.scans > 0
-        ? `${perf.scans} scans, ${formatMs(perf.totalRenderMs)} total (max ${formatMs(perf.maxRenderMs)})`
-        : '0 scans'
-    );
-    devLine(
-      body,
-      'Page math DOM',
-      `${report.dom.katexNodes} visible KaTeX (${report.dom.fullDocContainers} full-doc, ${report.dom.remainingErrors || 0} errors)`
-    );
-
-    devSection(body, 'Memory & caches');
-    const mem = report.memory;
-    devLine(
-      body,
-      'Raw text cache',
-      mem && mem.rawCacheReplies > 0
-        ? `${formatBytes(mem.rawCacheBytes)} (${mem.rawCacheReplies} replies)`
-        : '0 B (empty)'
-    );
-    const mc = mem?.mathCore;
-    devLine(
-      body,
-      'Validation LRU',
-      mc
-        ? `expr ${mc.validationEntries}/${mc.limit}, seg ${mc.segmentEntries}/${mc.limit}, cmds ${mc.knownCommands}`
-        : 'n/a'
-    );
-    const heap = mem?.jsHeap;
-    devLine(
-      body,
-      'Tab JS heap (ELM + ext)',
-      heap
-        ? `${formatBytes(heap.usedBytes)} / ${formatBytes(heap.totalBytes)}${heap.limitBytes ? ` (limit ${formatBytes(heap.limitBytes)})` : ''}`
-        : 'n/a (browser unsupported)'
-    );
-
-    devSection(body, 'Raw fetch');
-    const fetchMeta = report.pairing && report.pairing.fetch;
-    if (!fetchMeta) {
-      devLine(body, 'fetch', 'never attempted yet');
-    } else {
-      devLine(body, 'status', fetchMeta.status === null || fetchMeta.status === undefined ? 'n/a' : fetchMeta.status);
-      devLine(body, 'shape', fetchMeta.shape);
-      devLine(body, 'source', fetchMeta.source);
-      devLine(body, 'error', fetchMeta.error);
-      devLine(body, 'at', devAge(fetchMeta.at));
-    }
-    const cacheInfo = report.pairing && report.pairing.cache;
-    if (!cacheInfo) {
-      devLine(body, 'cache', 'empty (no raw text held)');
-    } else {
-      devLine(body, 'replies', cacheInfo.replies);
-      devLine(body, 'cache key', cacheInfo.key);
-      devLine(body, 'cache age', devAge(Date.now() - (cacheInfo.ageMs || 0)));
-    }
-
-    devSection(body, 'Pairing decisions');
-    const decisions = (report.pairing && report.pairing.decisions) || [];
-    if (decisions.length === 0) {
-      devLine(body, 'decisions', 'none recorded yet (open after a scan runs)');
-    } else {
-      const paired = decisions.filter((d) => d.paired).length;
-      devLine(body, 'paired', paired + '/' + decisions.length);
-      body.appendChild(devTable(
-        ['#', 'preview', 'reply', 'score', 'order', 'decision'],
-        decisions.slice(0, 30).map((d, i) => [
-          String(i + 1),
-          d.preview || '',
-          d.replyId === null || d.replyId === undefined ? '-' : String(d.replyId),
-          String(Math.round(d.score || 0)),
-          d.orderOk ? 'yes' : 'no',
-          devReasonLabel(d.reason)
-        ])
-      ));
-      if (decisions.length > 30) devLine(body, 'more', (decisions.length - 30) + ' rows omitted');
-    }
-
-    devSection(body, 'Last scan');
-    const scan = report.scan;
-    if (!scan) {
-      devLine(body, 'scan', 'none recorded yet');
-    } else {
-      devLine(body, 'kind', scan.kind);
-      devLine(body, 'jobs', scan.jobs);
-      if ((scan.renderMs !== null && scan.renderMs !== undefined) || (scan.fetchMs !== null && scan.fetchMs !== undefined)) {
-        const parts = [];
-        if (scan.renderMs !== null && scan.renderMs !== undefined) parts.push(`render ${formatMs(scan.renderMs)}`);
-        if (scan.fetchMs !== null && scan.fetchMs !== undefined) parts.push(`fetch ${formatMs(scan.fetchMs)}`);
-        devLine(body, 'timing', parts.join(', '));
-      }
-      devLine(body, 'fallbackUsed', scan.degraded === null || scan.degraded === undefined ? 'n/a (streaming)' : String(scan.degraded));
-      devLine(body, 'at', devAge(scan.at));
-      const rows = scan.decisions || [];
-      if (rows.length > 0) {
-        body.appendChild(devTable(
-          ['preview', 'paired', 'engine', 'foreign'],
-          rows.slice(0, 30).map((d) => [
-            d.preview || '',
-            d.paired ? 'yes' : 'no',
-            (d.engine && DEV_ENGINES[d.engine]) || String(d.engine || ''),
-            d.foreign ? 'yes' : 'no'
-          ])
-        ));
-        if (rows.length > 30) devLine(body, 'more', (rows.length - 30) + ' rows omitted');
-      }
-    }
-  }
-
   function createDevPill(label, tone = 'muted') {
     return devEl('span', `elm-mf-dev-pill is-${tone}`, label);
   }
@@ -3061,10 +2867,11 @@
       const exactIdx = pool.findIndex((item) => item.preview === preview || item.cleanPreview === preview || item.rawPreview === preview);
       if (exactIdx >= 0) return pool.splice(exactIdx, 1)[0];
       const prefixIdx = pool.findIndex((item) => {
-        const p = item.cleanPreview || item.preview || '';
+        const p = item.cleanPreview || item.rawPreview || item.preview || '';
         return p && (preview.startsWith(p.slice(0, 10)) || p.startsWith(preview.slice(0, 10)));
       });
       if (prefixIdx >= 0) return pool.splice(prefixIdx, 1)[0];
+      return null;
     }
     return pool.shift();
   }
@@ -3143,7 +2950,8 @@
     return `${scorePart} · ${idPart} · ${reason}${orderPart}`;
   }
 
-  function renderWorkspaceDiagnosticsDashboard(body) {
+  function renderDiagnosticsDashboard(body, options = {}) {
+    const compact = options.compact === true;
     const analysis = analyzePageMathRepairs();
     const report = collectDevReport(analysis);
     body.replaceChildren();
@@ -3307,7 +3115,7 @@
     // 3. Message Breakdown (unified scan + pairing + per-reply fixes)
     const mergedRows = buildMessageBreakdownRows(report, analysis.byPreview);
     const msgDetails = devEl('details', 'elm-mf-card elm-mf-dev-details');
-    msgDetails.open = mergedRows.length > 0;
+    msgDetails.open = compact ? scan?.degraded === true : mergedRows.length > 0;
     const msgSummary = devEl('summary', 'elm-mf-dev-summary');
     const msgSummaryLeft = devEl('span', 'elm-mf-dev-summary-title', 'Message breakdown');
     const msgBadges = devEl('span', 'elm-mf-dev-summary-badges');
@@ -3419,11 +3227,11 @@
     topbar.appendChild(devEl('div', 'elm-mf-help',
       'In-memory diagnostics (same live data as Alt+click on the top-bar Fixer switch). JSON includes chat identifiers and short previews; review before sharing.'));
     const body = devEl('div', 'elm-mf-devbody elm-mf-dev-dashboard');
-    const actions = buildDiagnosticsActions(() => renderWorkspaceDiagnosticsDashboard(body));
+    const actions = buildDiagnosticsActions(() => renderDiagnosticsDashboard(body, { compact: false }));
     topbar.appendChild(actions);
     panel.appendChild(topbar);
     panel.appendChild(body);
-    renderWorkspaceDiagnosticsDashboard(body);
+    renderDiagnosticsDashboard(body, { compact: false });
   }
 
   // ---- Workspace Tab 5: About ----
@@ -3792,7 +3600,19 @@
     panel.id = DEV_PANEL_ID;
     panel.hidden = true;
 
-    const title = devEl('div', 'elm-mf-panel-title', 'Fixer Diagnostics (dev)');
+    const title = devEl('div', 'elm-mf-panel-title');
+    title.appendChild(devEl('span', null, 'Fixer Diagnostics (dev)'));
+
+    const titleActions = devEl('div', 'elm-mf-panel-title-actions');
+    const openFullButton = devEl('button', 'elm-mf-dev-openfull', 'Open full view');
+    openFullButton.type = 'button';
+    openFullButton.addEventListener('click', () => {
+      panel.hidden = true;
+      workspaceActiveTab = 'developer';
+      toggleWorkspace(true);
+    });
+    titleActions.appendChild(openFullButton);
+
     const closeButton = document.createElement('button');
     closeButton.className = 'elm-mf-close';
     closeButton.type = 'button';
@@ -3801,7 +3621,8 @@
     closeButton.addEventListener('click', () => {
       panel.hidden = true;
     });
-    title.appendChild(closeButton);
+    titleActions.appendChild(closeButton);
+    title.appendChild(titleActions);
     panel.appendChild(title);
 
     const help = devEl('div', 'elm-mf-help',
@@ -3809,7 +3630,7 @@
     panel.appendChild(help);
 
     const body = document.createElement('div');
-    body.className = 'elm-mf-devbody';
+    body.className = 'elm-mf-devbody elm-mf-dev-dashboard elm-mf-dev-compact';
     const actions = buildDiagnosticsActions(() => {
       if (!panel.hidden) renderDevPanel(panel);
     });
@@ -3826,10 +3647,12 @@
     let body = panel.querySelector('.elm-mf-devbody');
     if (!body) {
       body = document.createElement('div');
-      body.className = 'elm-mf-devbody';
+      body.className = 'elm-mf-devbody elm-mf-dev-dashboard elm-mf-dev-compact';
       panel.appendChild(body);
+    } else {
+      body.classList.add('elm-mf-dev-dashboard', 'elm-mf-dev-compact');
     }
-    renderDiagnosticsBody(body);
+    renderDiagnosticsDashboard(body, { compact: true });
   }
 
   function toggleDevPanel(force) {
