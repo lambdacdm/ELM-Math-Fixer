@@ -40,7 +40,7 @@ ELM Math Fixer improves mathematical formula rendering on the University of Edin
 
 It locally repairs known failures caused when Markdown alters formulas before KaTeX can render them. These include display math split across paragraphs, standalone equals signs consumed as heading markers, damaged subscript underscores, valid formulas wrapped as code, and accidental doubled backslashes before LaTeX commands.
 
-The Fixer switch offers Off, Fast, and Full modes. Full mode (the default) re-renders math anchored to the page's own first-party chat history, read in memory only as ground truth for math segmentation, and falls back to Fast when no raw text pairs.
+The Fixer switch toggles repairs On or Off (default On). While streaming or loading, it applies fast local repairs immediately and automatically upgrades to a raw-anchored re-render using the page's own first-party chat history (read in memory only), falling back seamlessly to fast local repairs whenever raw text is unavailable.
 
 The extension works independently. Its built-in prompt picker provides optional, partial aids for users who want to reduce malformed formula output at generation time.
 ```
@@ -64,7 +64,7 @@ Testing instructions for reviewers:
 2. Visit https://elm.edina.ac.uk/.
 3. Open an ELM page containing Markdown/KaTeX math formulas.
 4. Verify that formulas containing subscripts, split display math, and standalone equals signs render correctly.
-5. Use the Fixer switch (Off / Fast / Full) to confirm that the original page can be restored and the repairs re-enabled.
+5. Use the Fixer switch to confirm that the original page can be restored and the repairs re-enabled.
 
 No external account is provided by this extension. If ELM access is required, please use a reviewer test account for the platform.
 ```

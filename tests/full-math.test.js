@@ -133,4 +133,24 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   assert(JSON.stringify(enPrice) === JSON.stringify(['x=1']), `EN price prefix leaked: ${JSON.stringify(enPrice)}`);
 }
 
+// 12. Fenced code blocks with symbols (c++) or tildes (~~~) do not swallow trailing math.
+{
+  const cpp = full.splitRaw('```c++\nint x = 1;\n```\nMath $x_1$ end.');
+  assert(cpp.fences.length === 1 && cpp.fences[0].lang === 'c++', `c++ fence missed: ${JSON.stringify(cpp.fences)}`);
+  const cppMath = cpp.items.filter((item) => item.kind === 'math').map((item) => item.body);
+  assert(JSON.stringify(cppMath) === JSON.stringify(['x_1']), `c++ fence swallowed math: ${JSON.stringify(cppMath)}`);
+
+  const tilde = full.splitRaw('~~~python\nx = "$not_math$"\n~~~\nReal $a_1$ end.');
+  assert(tilde.fences.length === 1 && tilde.fences[0].lang === 'python', `tilde fence missed: ${JSON.stringify(tilde.fences)}`);
+  const tildeMath = tilde.items.filter((item) => item.kind === 'math').map((item) => item.body);
+  assert(JSON.stringify(tildeMath) === JSON.stringify(['a_1']), `tilde fence leaked math: ${JSON.stringify(tildeMath)}`);
+}
+
+// 13. Blockquote multiline display math strips leading `> ` markers from body.
+{
+  const quoted = maths('> Suppose:\n> $$\n> E = mc^2\n> $$');
+  assert(quoted.length === 1 && !quoted[0].body.includes('>') && quoted[0].body.trim() === 'E = mc^2',
+    `blockquote marker leaked into display math body: ${JSON.stringify(quoted)}`);
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

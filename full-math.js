@@ -80,7 +80,7 @@
 
   // ---- raw splitting (pure, node-testable) ----
 
-  const FENCE_RE = /```(\w*)\s*\n([\s\S]*?)(?:```|$)/g;
+  const FENCE_RE = /(`{3,}|~{3,})([^\s`~]*)[ \t]*\r?\n([\s\S]*?)(?:\r?\n?[ \t]*\1[ \t]*(?=\r?\n|$)|$)/g;
 
   function splitFencedParts(raw) {
     const parts = [];
@@ -89,7 +89,7 @@
     FENCE_RE.lastIndex = 0;
     while ((match = FENCE_RE.exec(raw)) !== null) {
       if (match.index > last) parts.push({ kind: 'text', text: raw.slice(last, match.index), start: last });
-      parts.push({ kind: 'fence', lang: (match[1] || '').toLowerCase(), body: match[2].replace(/[\r\n]+$/, ''), full: match[0], start: match.index, end: match.index + match[0].length });
+      parts.push({ kind: 'fence', lang: (match[2] || '').toLowerCase(), body: match[3].replace(/[\r\n]+$/, ''), full: match[0], start: match.index, end: match.index + match[0].length });
       last = match.index + match[0].length;
     }
     if (last < raw.length) parts.push({ kind: 'text', text: raw.slice(last), start: last });
@@ -150,6 +150,13 @@
         }
         kind = 'math';
         display = false;
+      }
+      if (display && body.includes('\n')) {
+        const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
+        const linePrefix = text.slice(lineStart, match.index);
+        if (/^\s*(?:>\s?)+$/.test(linePrefix)) {
+          body = body.split(/\r?\n/).map((line) => line.replace(/^\s*(?:>\s?)+/, '')).join('\n');
+        }
       }
       if (match.index > cursor) {
         items.push({ kind: 'prose', text: text.slice(cursor, match.index), start: base + cursor, end: base + match.index });
@@ -786,6 +793,7 @@
       toItem
     });
     let renderedAny = false;
+    let skippedMathGap = false;
     const gaps = [];
     gaps.push(makeGap(0, good[0].startVirtual, -1, good[0].itemIndex));
     for (let i = 0; i + 1 < good.length; i++) {
@@ -798,13 +806,20 @@
       items.length
     ));
     const renderOneGap = (gap) => {
-      if (gap.maths.length === 0 || !(gap.end > gap.start)) return;
-      if (hasNonEmptyProse(gap.items, gap.fromItem, gap.toItem)) return;
+      if (gap.maths.length === 0) return;
+      if (!(gap.end > gap.start) || hasNonEmptyProse(gap.items, gap.fromItem, gap.toItem)) {
+        skippedMathGap = true;
+        return;
+      }
       const bounds = gapBoundaries(model, gap.start, gap.end);
-      if (!bounds) return;
-      if (rangeTouchesCode(model.doc, bounds.startBoundary, bounds.endBoundary)) return;
+      if (!bounds || rangeTouchesCode(model.doc, bounds.startBoundary, bounds.endBoundary)) {
+        skippedMathGap = true;
+        return;
+      }
       if (renderGapMath(container, model, bounds.startBoundary, bounds.endBoundary, gap.maths, key)) {
         renderedAny = true;
+      } else {
+        skippedMathGap = true;
       }
     };
     // Replace from the end so earlier virtual offsets stay valid: each
@@ -828,7 +843,7 @@
     }
     if (renderedAny) {
       container.dataset.fullGen = key;
-      return 'rendered';
+      return skippedMathGap ? 'rendered-partial' : 'rendered';
     }
     restoreContainerFull(container);
     return 'rendered-none';

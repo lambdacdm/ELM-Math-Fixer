@@ -10,14 +10,7 @@
   const DEV_STORAGE_KEY = 'elmMathFixerDev';
   const FIXER_ENABLED_STORAGE_KEY = 'elmMathFixerEnabled';
   const FIXER_MODE_STORAGE_KEY = 'elmMathFixerMode';
-  const FIXER_MODES = ['off', 'fast', 'full'];
-  const FIXER_MODE_LABELS = { off: 'Off', fast: 'Fast', full: 'Full' };
-  const FIXER_MODE_TITLES = {
-    off: 'Fixer off — show the original page.',
-    fast: 'Fast fix — heuristic repairs.',
-    full: 'Full fix — raw-anchored re-render (falls back to fast without raw text).'
-  };
-  let fixerModeFallback = 'full';
+  let fixerEnabledFallback = true;
   let fullDegraded = false;
   // Guards toggle-initiated scroll chains against rapid re-clicks: each click
   // bumps the token and stale rAF callbacks no-op.
@@ -30,6 +23,114 @@
   // the user having scrolled away (only evaluated while math is quiet, when no
   // growth explains movement).
   const CLICK_SNAPSHOT_ABANDON_PX = 8;
+  const TOGGLE_MEMORY_TOLERANCE_PX = 4;
+  const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+  let activeScrollCleanup = null;
+  let toggleScrollMemory = null;
+
+  function isMemoryContextValid(mem) {
+    return Boolean(
+      mem &&
+      mem.url === location.href &&
+      mem.width === window.innerWidth &&
+      mem.height === window.innerHeight
+    );
+  }
+
+  function snapshotScrollersFromSaved(saved) {
+    if (!saved?.scrollers || saved.scrollers.length === 0) return [];
+    const list = [];
+    for (const entry of saved.scrollers) {
+      const el = entry?.el;
+      if (!el?.isConnected) continue;
+      try {
+        list.push({ el, scrollTop: el.scrollTop, scrollHeight: el.scrollHeight });
+      } catch {
+        // Ignore inaccessible scroller entries.
+      }
+    }
+    return list;
+  }
+
+  function matchesScrollerSnapshot(snapshot) {
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return false;
+    for (const entry of snapshot) {
+      const el = entry?.el;
+      if (!el?.isConnected) return false;
+      try {
+        if (Math.abs(el.scrollTop - entry.scrollTop) > TOGGLE_MEMORY_TOLERANCE_PX) return false;
+        if (Math.abs(el.scrollHeight - entry.scrollHeight) > TOGGLE_MEMORY_TOLERANCE_PX) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyScrollerSnapshot(snapshot) {
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return;
+    for (const entry of snapshot) {
+      const el = entry?.el;
+      if (!el?.isConnected) continue;
+      try {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        const target = Math.max(0, Math.min(entry.scrollTop, max));
+        if (Math.abs(el.scrollTop - target) >= 1) el.scrollTop = target;
+      } catch {
+        // Ignore scroller write failure.
+      }
+    }
+  }
+
+  function recordToggleMemory(stateKey, saved) {
+    const snap = snapshotScrollersFromSaved(saved);
+    if (snap.length === 0) return;
+    if (!isMemoryContextValid(toggleScrollMemory)) {
+      toggleScrollMemory = {
+        url: location.href,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        on: null,
+        off: null
+      };
+    }
+    toggleScrollMemory[stateKey] = snap;
+  }
+
+  function clearUserScrollWatcher() {
+    if (activeScrollCleanup) {
+      activeScrollCleanup();
+      activeScrollCleanup = null;
+    }
+  }
+
+  function startUserScrollWatcher(clickToken) {
+    clearUserScrollWatcher();
+    let interacted = false;
+    const markInteracted = () => {
+      interacted = true;
+      cleanup();
+    };
+    const onKeyDown = (event) => {
+      if (SCROLL_KEYS.has(event.key)) markInteracted();
+    };
+    const cleanup = () => {
+      window.removeEventListener('wheel', markInteracted, true);
+      window.removeEventListener('touchstart', markInteracted, true);
+      window.removeEventListener('pointerdown', markInteracted, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (activeScrollCleanup === cleanup) activeScrollCleanup = null;
+    };
+    window.addEventListener('wheel', markInteracted, { passive: true, capture: true });
+    window.addEventListener('touchstart', markInteracted, { passive: true, capture: true });
+    window.addEventListener('pointerdown', markInteracted, { passive: true, capture: true });
+    window.addEventListener('keydown', onKeyDown, { passive: true, capture: true });
+    activeScrollCleanup = cleanup;
+    return {
+      wasInteracted: () => interacted || clickToken !== toggleScrollToken,
+      stop: cleanup
+    };
+  }
 
   function readScrollerTops(saved) {
     return (saved?.scrollers || []).map((entry) => {
@@ -87,24 +188,46 @@
   // rather than fight them) or a newer click superseded this chain.
   // Baseline tops are read synchronously at schedule time, i.e. right after
   // the first restore painted, per the audit requirement.
-  function scheduleSettledScrollVerify(saved, clickToken) {
-    if (!saved) return;
+  function scheduleSettledScrollVerify(saved, clickToken, scrollWatch, options = {}) {
+    if (!saved) {
+      scrollWatch?.stop?.();
+      return;
+    }
     const baseline = readScrollerTops(saved);
     const runtime = globalThis.ELMMathFixerRuntime;
     const runSettled = runtime?.runWhenScanSettled;
+    const restoreFn = typeof options.restoreFn === 'function'
+      ? options.restoreFn
+      : () => MATH_REPAIR.restoreScrollAnchor?.(saved);
     const verify = () => {
-      if (clickToken !== toggleScrollToken) return;
-      const current = readScrollerTops(saved);
-      for (let i = 0; i < current.length; i++) {
-        if (Math.abs(current[i] - (baseline[i] || 0)) > SCROLL_VERIFY_TOLERANCE_PX) return;
+      if (clickToken !== toggleScrollToken) {
+        scrollWatch?.stop?.();
+        return;
       }
-      MATH_REPAIR.restoreScrollAnchor?.(saved);
+      if (scrollWatch) {
+        if (scrollWatch.wasInteracted()) {
+          toggleScrollMemory = null;
+          scrollWatch.stop();
+          return;
+        }
+        scrollWatch.stop();
+      } else {
+        const current = readScrollerTops(saved);
+        for (let i = 0; i < current.length; i++) {
+          if (Math.abs(current[i] - (baseline[i] || 0)) > SCROLL_VERIFY_TOLERANCE_PX) return;
+        }
+      }
+      restoreFn();
+      options.onSettled?.();
     };
     const withFonts = () => {
       const fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
       const timeout = new Promise((resolve) => setTimeout(resolve, FONTS_READY_TIMEOUT_MS));
       Promise.race([fontsReady, timeout]).then(() => {
-        if (clickToken !== toggleScrollToken) return;
+        if (clickToken !== toggleScrollToken) {
+          scrollWatch?.stop?.();
+          return;
+        }
         requestAnimationFrame(() => requestAnimationFrame(verify));
       });
     };
@@ -122,53 +245,62 @@
     if (DEBUG) console.warn('[ELM Math Fixer]', ...args);
   };
 
-  function getFixerMode() {
+  function isFixerEnabled() {
     try {
-      const stored = localStorage.getItem(FIXER_MODE_STORAGE_KEY);
-      if (stored === 'off' || stored === 'fast' || stored === 'full') {
-        fixerModeFallback = stored;
-        return stored;
+      // Check legacy 3-mode storage BEFORE the boolean key: v1.4.3/v1.4.4 wrote
+      // elmMathFixerMode without deleting an older v1.4.2 elmMathFixerEnabled,
+      // so if both exist, elmMathFixerMode holds the user's newer choice.
+      const legacyMode = localStorage.getItem(FIXER_MODE_STORAGE_KEY);
+      if (legacyMode === 'off' || legacyMode === 'fast' || legacyMode === 'full') {
+        const migrated = legacyMode !== 'off';
+        fixerEnabledFallback = migrated;
+        try {
+          localStorage.setItem(FIXER_ENABLED_STORAGE_KEY, String(migrated));
+          localStorage.removeItem(FIXER_MODE_STORAGE_KEY);
+        } catch {
+          // Best-effort in-place migration; reading still returns the migrated value.
+        }
+        return migrated;
       }
-      // One-time migration from the legacy boolean switch: explicit off stays
-      // off, explicit on keeps the heuristic behavior, fresh installs default
-      // to full.
-      const legacy = localStorage.getItem(FIXER_ENABLED_STORAGE_KEY);
-      if (legacy === 'false') {
-        fixerModeFallback = 'off';
-        return 'off';
+      const stored = localStorage.getItem(FIXER_ENABLED_STORAGE_KEY);
+      if (stored === 'true') {
+        fixerEnabledFallback = true;
+        return true;
       }
-      if (legacy === 'true') {
-        fixerModeFallback = 'fast';
-        return 'fast';
+      if (stored === 'false') {
+        fixerEnabledFallback = false;
+        return false;
       }
     } catch {
       // The current page may block storage; fall through to the fallback.
     }
-    return fixerModeFallback;
+    return fixerEnabledFallback;
   }
 
-  function setFixerMode(mode) {
-    if (mode !== 'off' && mode !== 'fast' && mode !== 'full') return;
-    fixerModeFallback = mode;
+  function setFixerEnabled(enabled) {
+    const value = Boolean(enabled);
+    fixerEnabledFallback = value;
     try {
-      localStorage.setItem(FIXER_MODE_STORAGE_KEY, mode);
+      localStorage.setItem(FIXER_ENABLED_STORAGE_KEY, String(value));
+      localStorage.removeItem(FIXER_MODE_STORAGE_KEY);
     } catch {
       // The current page may block storage; the default state remains usable.
     }
   }
 
-  function isFixerEnabled() {
-    return getFixerMode() !== 'off';
+  function getFixerMode() {
+    return isFixerEnabled() ? 'full' : 'off';
   }
 
-  function setFixerEnabled(enabled) {
-    setFixerMode(enabled ? 'fast' : 'off');
+  function setFixerMode(mode) {
+    if (mode === 'off') setFixerEnabled(false);
+    else if (mode === 'fast' || mode === 'full') setFixerEnabled(true);
   }
 
   function setFullDegraded(degraded) {
     fullDegraded = degraded === true;
-    const group = document.getElementById(FIXER_TOGGLE_ID);
-    if (group) updateFixerModeUI(group);
+    const toggle = document.getElementById(FIXER_TOGGLE_ID);
+    if (toggle) updateFixerToggle(toggle);
   }
 
   const MATH_REPAIR = globalThis.ELMMathFixerRepair;
@@ -262,7 +394,7 @@
     const anchor = getLeftmostTopBarControl();
     if (!anchor) return;
     const font = getComputedStyle(anchor);
-    const labels = toggle.querySelectorAll('.elm-mf-mode-label');
+    const labels = toggle.querySelectorAll('.elm-mf-switch-label');
     if (labels.length === 0) return;
     labels.forEach((label) => {
       label.style.fontFamily = font.fontFamily;
@@ -677,44 +809,22 @@
     if (button.parentElement !== document.body) document.body.appendChild(button);
   }
 
-  function nextModeAfter(mode) {
-    if (mode === 'full') return 'off';
-    if (mode === 'off') return 'fast';
-    return 'full';
-  }
+  function updateFixerToggle(toggle) {
+    const enabled = isFixerEnabled();
+    const mode = enabled ? 'full' : 'off';
+    const degraded = fullDegraded && enabled;
+    const checked = enabled ? 'true' : 'false';
+    const label = enabled ? 'ELM Math Fixer on' : 'ELM Math Fixer off';
+    const title = enabled
+      ? 'Math Fixer is on. Click to restore original page.'
+      : 'Math Fixer is off. Click to fix math rendering.';
 
-  function updateFixerModeUI(group) {
-    const mode = getFixerMode();
-    const degraded = fullDegraded && mode === 'full';
-    if (group.dataset.mode !== mode) group.dataset.mode = mode;
-    if (group.dataset.degraded !== String(degraded)) group.dataset.degraded = String(degraded);
-    const title = degraded
-      ? 'Full fix requested, raw text unavailable — fast fix applied.'
-      : `Fixer mode: ${FIXER_MODE_LABELS[mode]}. Click to cycle modes.`;
-    if (group.getAttribute('aria-label') !== 'ELM Math Fixer mode') {
-      group.setAttribute('aria-label', 'ELM Math Fixer mode');
-    }
-    if (group.title !== title) group.title = title;
-    group.querySelectorAll('.elm-mf-mode').forEach((radio) => {
-      const radioMode = radio.dataset.mode;
-      const selected = radioMode === mode ? 'true' : 'false';
-      if (radio.getAttribute('aria-checked') !== selected) radio.setAttribute('aria-checked', selected);
-      if (radio.dataset.selected !== selected) radio.dataset.selected = selected;
-      const radioTitle = radioMode === 'full' && degraded
-        ? 'Full fix requested, raw text unavailable — fast fix applied.'
-        : FIXER_MODE_TITLES[radioMode];
-      if (radio.title !== radioTitle) radio.title = radioTitle;
-      if (radioMode === 'full') {
-        if (radio.dataset.degraded !== String(degraded)) radio.dataset.degraded = String(degraded);
-      } else if ('degraded' in radio.dataset) {
-        delete radio.dataset.degraded;
-      }
-    });
-  }
-
-  // Backwards-compatible alias (the boolean switch UI is gone).
-  function updateFixerToggle(group) {
-    updateFixerModeUI(group);
+    if (toggle.getAttribute('aria-checked') !== checked) toggle.setAttribute('aria-checked', checked);
+    if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
+    if (toggle.dataset.enabled !== checked) toggle.dataset.enabled = checked;
+    if (toggle.dataset.mode !== mode) toggle.dataset.mode = mode;
+    if (toggle.dataset.degraded !== String(degraded)) toggle.dataset.degraded = String(degraded);
+    if (toggle.title !== title) toggle.title = title;
   }
 
   function positionCompactFixerToggle(toggle) {
@@ -722,17 +832,14 @@
     toggle.classList.add('elm-mf-fallback', 'elm-mf-compact');
 
     const leftmost = getLeftmostTopBarControl();
-    // The three-segment group is wider than the old single switch: measure
-    // when possible, otherwise estimate three compact segments.
     const size = 42;
-    const width = toggle.getBoundingClientRect?.().width || 132;
     const gap = 14;
 
     if (leftmost) {
       const anchorRect = updateCompactAnchor(leftmost);
       if (!anchorRect) return;
       const rect = anchorRect;
-      toggle.style.left = `${Math.max(8, rect.left - width - gap)}px`;
+      toggle.style.left = `${Math.max(8, rect.left - size - gap)}px`;
       toggle.style.top = `${Math.max(8, rect.top + (rect.height - size) / 2)}px`;
       toggle.style.right = '';
     } else {
@@ -799,71 +906,79 @@
   function ensureFixerToggle(promptButton) {
     let toggle = document.getElementById(FIXER_TOGGLE_ID);
     if (!toggle) {
-      toggle = document.createElement('div');
+      toggle = document.createElement('button');
       toggle.id = FIXER_TOGGLE_ID;
-      toggle.setAttribute('role', 'radiogroup');
-      toggle.setAttribute('aria-label', 'ELM Math Fixer mode');
+      toggle.type = 'button';
+      toggle.setAttribute('role', 'switch');
 
-      FIXER_MODES.forEach((mode) => {
-        const radio = document.createElement('button');
-        radio.type = 'button';
-        radio.className = 'elm-mf-mode';
-        radio.dataset.mode = mode;
-        radio.setAttribute('role', 'radio');
-        radio.setAttribute('aria-checked', 'false');
-        radio.title = FIXER_MODE_TITLES[mode];
-        const label = document.createElement('span');
-        label.className = 'elm-mf-mode-label';
-        label.textContent = FIXER_MODE_LABELS[mode];
-        radio.appendChild(label);
-        radio.addEventListener('click', (event) => {
-          // Alt+click anywhere on the switch opens diagnostics instead of
-          // switching modes (any of the three radios, or the padding).
-          if (event.altKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            toggleDevPanel();
-            return;
-          }
-          event.preventDefault();
-          event.stopPropagation();
-          selectFixerMode(mode);
-        });
-        toggle.appendChild(radio);
-      });
+      const label = document.createElement('span');
+      label.className = 'elm-mf-switch-label';
+      label.textContent = 'Fixer';
+      const track = document.createElement('span');
+      track.className = 'elm-mf-switch-track';
+      track.setAttribute('aria-hidden', 'true');
+      const thumb = document.createElement('span');
+      thumb.className = 'elm-mf-switch-thumb';
+      const powerIcon = document.createElement('span');
+      powerIcon.className = 'elm-mf-power-icon';
+      powerIcon.setAttribute('aria-hidden', 'true');
+      powerIcon.textContent = '\u23fb';
+      track.appendChild(thumb);
+      toggle.appendChild(label);
+      toggle.appendChild(track);
+      toggle.appendChild(powerIcon);
 
-      // Clicking the group padding (not a radio) cycles modes, preserving the
-      // old single-click toggle behavior for existing users and tests.
       toggle.addEventListener('click', (event) => {
+        // Alt+click opens diagnostics without toggling Fixer state.
         if (event.altKey) {
           event.preventDefault();
           event.stopPropagation();
           toggleDevPanel();
           return;
         }
-        if (event.target?.closest?.('.elm-mf-mode')) return;
         event.preventDefault();
         event.stopPropagation();
-        selectFixerMode(nextModeAfter(getFixerMode()));
+        toggleFixerEnabled(!isFixerEnabled());
       });
     }
 
-    updateFixerModeUI(toggle);
+    updateFixerToggle(toggle);
     syncElmAccentColor(promptButton, toggle);
     syncFixerToggleFont(toggle);
     placeFixerToggle(toggle);
   }
 
-  function selectFixerMode(mode) {
+  function toggleFixerEnabled(enabled) {
     const toggle = document.getElementById(FIXER_TOGGLE_ID);
     // Invalidate any in-flight scroll restores from a previous click so
-    // rapid mode switches cannot interleave rAF corrections out of order.
+    // rapid toggles cannot interleave rAF corrections out of order.
+    clearUserScrollWatcher();
     MATH_REPAIR.cancelPendingRestores?.();
     const clickToken = ++toggleScrollToken;
-    setFixerMode(mode);
-    if (toggle) updateFixerModeUI(toggle);
+    const wasEnabled = isFixerEnabled();
+    const fromKey = wasEnabled ? 'on' : 'off';
+    const toKey = enabled ? 'on' : 'off';
+    let targetMemorySnapshot = null;
+    if (
+      isMemoryContextValid(toggleScrollMemory) &&
+      matchesScrollerSnapshot(toggleScrollMemory[fromKey]) &&
+      Array.isArray(toggleScrollMemory[toKey]) &&
+      toggleScrollMemory[toKey].length > 0
+    ) {
+      targetMemorySnapshot = toggleScrollMemory[toKey];
+    } else {
+      toggleScrollMemory = null;
+    }
+
+    setFixerEnabled(enabled);
+    if (toggle) updateFixerToggle(toggle);
     // Click-time scroller snapshot for the deferred-fire guard below.
     const clickSnap = snapshotClickScrollers();
+    const scrollWatch = startUserScrollWatcher(clickToken);
+    const applyTargetPosition = (saved) => {
+      if (targetMemorySnapshot) applyScrollerSnapshot(targetMemorySnapshot);
+      else MATH_REPAIR.restoreScrollAnchor?.(saved);
+    };
     // Repaired formulas take different space than raw text, so capture a
     // content anchor at click time and restore the viewport after the
     // transition completes. Only the explicit switch does this —
@@ -871,29 +986,73 @@
     // During active streaming the content work waits for quiet (silent
     // gate, no UI change); the state flip above is already instant.
     const doApplyRepairs = () => {
-      if (clickToken !== toggleScrollToken) return;
-      const runScan = () => (
-        mode === 'full'
-          ? globalThis.ELMMathFixerRuntime?.scan([document], true, { rawForce: true })
-          : globalThis.ELMMathFixerRuntime?.scan()
-      );
-      if (userScrolledSinceClick(clickSnap)) {
+      if (clickToken !== toggleScrollToken) {
+        scrollWatch.stop();
+        return;
+      }
+      const runScan = () => globalThis.ELMMathFixerRuntime?.scan([document], true, { rawForce: 'auto' });
+      if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
+        toggleScrollMemory = null;
+        scrollWatch.stop();
         runScan();
         return;
       }
       requestAnimationFrame(() => {
-        if (clickToken !== toggleScrollToken) return;
+        if (clickToken !== toggleScrollToken) {
+          scrollWatch.stop();
+          return;
+        }
+        if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
+          toggleScrollMemory = null;
+          scrollWatch.stop();
+          runScan();
+          return;
+        }
         const saved = MATH_REPAIR.captureScrollAnchor?.();
-        runScan();
+        if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
+        const verifyOpts = {
+          restoreFn: () => applyTargetPosition(saved),
+          onSettled: () => recordToggleMemory(toKey, saved)
+        };
+        const maybePromise = runScan();
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(() => {
+            if (clickToken !== toggleScrollToken || !saved || scrollWatch.wasInteracted()) {
+              scrollWatch.stop();
+              return;
+            }
+            // Apply right when Full completes (before paint) and confirm on rAF.
+            applyTargetPosition(saved);
+            recordToggleMemory(toKey, saved);
+            requestAnimationFrame(() => {
+              if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+                scrollWatch.stop();
+                return;
+              }
+              applyTargetPosition(saved);
+              recordToggleMemory(toKey, saved);
+              scheduleSettledScrollVerify(saved, clickToken, scrollWatch, verifyOpts);
+            });
+          }, () => scrollWatch.stop());
+          return;
+        }
         if (saved) requestAnimationFrame(() => {
-          if (clickToken !== toggleScrollToken) return;
-          MATH_REPAIR.restoreScrollAnchor?.(saved);
-          scheduleSettledScrollVerify(saved, clickToken);
+          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+            scrollWatch.stop();
+            return;
+          }
+          applyTargetPosition(saved);
+          recordToggleMemory(toKey, saved);
+          scheduleSettledScrollVerify(saved, clickToken, scrollWatch, verifyOpts);
         });
+        else scrollWatch.stop();
       });
     };
     const doRestoreOriginal = () => {
-      if (clickToken !== toggleScrollToken) return;
+      if (clickToken !== toggleScrollToken) {
+        scrollWatch.stop();
+        return;
+      }
       // Toggle-initiated restores run unobserved (see
       // runtime.runUnobserved): they shuffle original plain nodes that no
       // filter can tell apart from genuine edits, and must not feed the
@@ -906,23 +1065,62 @@
           } catch {
             // Full teardown is best-effort; fast restore still runs.
           }
-          return restoreAllRescuedMath(options);
+          const result = restoreAllRescuedMath(options);
+          if (options?.savedScroll) {
+            MATH_REPAIR.restoreScrollAnchor?.(options.savedScroll);
+          }
+          return result;
         };
         return (typeof runtime?.runUnobserved === 'function'
           ? runtime.runUnobserved(run)
           : run());
       };
-      if (userScrolledSinceClick(clickSnap)) {
+      if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
+        toggleScrollMemory = null;
+        scrollWatch.stop();
         restore();
         return;
       }
-      const saved = restore({
-        preserveScroll: true,
-        onComplete: () => scheduleSettledScrollVerify(saved, clickToken)
+      // Capture BEFORE restoreAllFull() dismantles .elm-math-full-doc so the
+      // anchor reflects the pre-toggle viewport rather than post-teardown drift.
+      const saved = MATH_REPAIR.captureScrollAnchor?.();
+      if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
+      const verifyOpts = {
+        restoreFn: () => applyTargetPosition(saved),
+        onSettled: () => recordToggleMemory(toKey, saved)
+      };
+      if (targetMemorySnapshot) {
+        restore({ preserveScroll: false });
+        applyScrollerSnapshot(targetMemorySnapshot);
+        recordToggleMemory(toKey, saved);
+        requestAnimationFrame(() => {
+          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+            scrollWatch.stop();
+            return;
+          }
+          applyScrollerSnapshot(targetMemorySnapshot);
+          recordToggleMemory(toKey, saved);
+          scheduleSettledScrollVerify(saved, clickToken, scrollWatch, verifyOpts);
+        });
+        return;
+      }
+      restore({
+        preserveScroll: Boolean(saved),
+        savedScroll: saved,
+        onComplete: () => {
+          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+            scrollWatch.stop();
+            return;
+          }
+          recordToggleMemory(toKey, saved);
+          scheduleSettledScrollVerify(saved, clickToken, scrollWatch, verifyOpts);
+        }
       });
+      if (saved) recordToggleMemory(toKey, saved);
+      else scrollWatch.stop();
     };
     const runWhenQuiet = globalThis.ELMMathFixerRuntime?.runWhenMathQuiet;
-    const apply = mode === 'off' ? doRestoreOriginal : doApplyRepairs;
+    const apply = enabled ? doApplyRepairs : doRestoreOriginal;
     if (typeof runWhenQuiet === 'function') {
       // Already quiet => runs synchronously, preserving existing timing.
       runWhenQuiet.call(globalThis.ELMMathFixerRuntime, apply);
@@ -1132,6 +1330,7 @@
   const DEV_ENGINES = {
     'doc': 'doc rebuild',
     'gaps': 'gap patch',
+    'gaps-partial': 'gap patch + fast',
     'fast': 'fast',
     'fast-foreign': 'fast (foreign chrome)',
     'fast-no-anchors': 'fast (no anchors)',
@@ -1418,6 +1617,7 @@
   globalThis.ELMMathFixerUI = {
     ensurePromptLauncher,
     isFixerEnabled,
+    setFixerEnabled,
     getFixerMode,
     setFixerMode,
     setFullDegraded,

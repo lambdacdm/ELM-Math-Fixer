@@ -95,6 +95,7 @@
       if (refreshUi) UI.ensurePromptLauncher();
       const mode = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
       if (mode === 'off') {
+        clearQuietUpgradeTimer();
         // During active streaming, per-tick restores would thrash on every token;
         // skip here and let the toggle's quiet-gated restore do a single
         // scroll-correcting pass once the page settles.
@@ -112,8 +113,7 @@
       const jobs = collectScanJobs(roots);
       log('matched scan jobs:', jobs.length);
       if (mode === 'full' && FULL && RAW) {
-        scanFullJobs(jobs, options);
-        return;
+        return scanFullJobs(jobs, options);
       }
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
@@ -157,6 +157,30 @@
   // its DOM model after the earlier one finished (and sees its stamp).
   let fullChain = Promise.resolve();
   let pendingFullWork = 0;
+  let quietUpgradeTimer = null;
+  let sawMathMutationWhileOff = false;
+
+  function clearQuietUpgradeTimer() {
+    if (quietUpgradeTimer !== null) {
+      clearTimeout(quietUpgradeTimer);
+      quietUpgradeTimer = null;
+    }
+  }
+
+  function scheduleQuietFullUpgrade() {
+    if (quietUpgradeTimer !== null) return;
+    const wait = Math.max(60, msUntilMathQuiet() + 60);
+    quietUpgradeTimer = setTimeout(() => {
+      quietUpgradeTimer = null;
+      const enabled = typeof UI.isFixerEnabled === 'function' ? UI.isFixerEnabled() : true;
+      if (!enabled) return;
+      if (!isMathQuiet()) {
+        scheduleQuietFullUpgrade();
+        return;
+      }
+      scan([document], false, { rawForce: true });
+    }, wait);
+  }
 
   function restoreFullBeforeFast(container) {
     if (container?.dataset?.fullGen || container?.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
@@ -169,9 +193,9 @@
   }
 
   // Full mode: raw-anchored replacement wins wherever the raw reply pairs;
-  // containers without raw fall back to the fast heuristic pipeline and flag
-  // the toggle with a degraded dot. While streaming, run only the cheap fast
-  // pass incrementally and let the settle scan do the full upgrade.
+  // containers without raw fall back to the fast heuristic pipeline. While
+  // streaming or cold-caching, run Fast immediately for zero wait and upgrade
+  // to Full once raw text arrives and the page is quiet.
   function scanFullJobs(jobs, options = {}) {
     if (jobs.length === 0) {
       // No math containers in this scan: leave the degraded dot untouched.
@@ -183,13 +207,32 @@
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
       });
+      scheduleQuietFullUpgrade();
       recordScanReport({ kind: 'streaming-fast', mode: 'full', jobs: jobs.length, degraded: null, decisions: [] });
       return;
     }
+    clearQuietUpgradeTimer();
+    let hasWarmCache = false;
+    try {
+      hasWarmCache = Boolean(RAW.getCacheKey());
+    } catch {
+      hasWarmCache = false;
+    }
+    if (!hasWarmCache) {
+      jobs.forEach(({ container, roots: affectedRoots }) => {
+        if (!container.isConnected) return;
+        if (container.dataset?.fullGen || container.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
+          return;
+        }
+        processContainer(container, affectedRoots);
+      });
+    }
+    const forceRaw = options.rawForce === true || (options.rawForce === 'auto' && sawMathMutationWhileOff);
+    sawMathMutationWhileOff = false;
     const scanUrl = location.href;
     let ensure;
     try {
-      ensure = RAW.ensureRaw({ force: options.rawForce === true });
+      ensure = RAW.ensureRaw({ force: forceRaw });
     } catch {
       ensure = null;
     }
@@ -205,7 +248,7 @@
     const finishFullWork = () => {
       pendingFullWork = Math.max(0, pendingFullWork - 1);
     };
-    ensure.then((cache) => {
+    return ensure.then((cache) => {
       const work = fullChain.then(() => {
         runUnobserved(() => {
           if (location.href !== scanUrl) return;
@@ -304,6 +347,9 @@
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
                   entry.engine = 'gaps';
+                } else if (status === 'rendered-partial') {
+                  processContainer(container, null);
+                  entry.engine = 'gaps-partial';
                 } else if (status === 'no-math') {
                   entry.engine = 'gaps-no-op';
                 } else {
@@ -386,6 +432,12 @@
     // Single bursts stay quiet: require both recency AND sustained frequency.
     if (mathMutationTimes.length < MATH_ACTIVITY_THRESHOLD) return true;
     return now - mathMutationTimes[mathMutationTimes.length - 1] >= QUIET_MS;
+  }
+
+  function msUntilMathQuiet(now = Date.now()) {
+    pruneMathMutationTimes(now);
+    if (mathMutationTimes.length < MATH_ACTIVITY_THRESHOLD) return 0;
+    return Math.max(0, QUIET_MS - (now - mathMutationTimes[mathMutationTimes.length - 1]));
   }
 
   // Runs callback once math content has been quiet for QUIET_MS (or after a
@@ -497,7 +549,17 @@
         if (mutation.type === 'characterData' ||
           changedNodes.some((node) => !isSelfMutationNode(node) && !isDevPanelNode(node))) {
           noteMathContentMutation();
+          if (typeof UI.isFixerEnabled === 'function' && !UI.isFixerEnabled()) {
+            sawMathMutationWhileOff = true;
+          }
         }
+      } else if (
+        mutation.type === 'childList' &&
+        typeof UI.isFixerEnabled === 'function' &&
+        !UI.isFixerEnabled() &&
+        changedNodes.some((node) => !isSelfMutationNode(node) && !isDevPanelNode(node) && (isInsideMathContent(node) || affectsMathContainerBoundary(node)))
+      ) {
+        sawMathMutationWhileOff = true;
       }
     }
     if (mutation.type === 'attributes' && affectsMathVisibility(mutation.target)) {
@@ -522,6 +584,8 @@
     settleTimer = null;
     if (location.href !== lastObservedUrl) {
       lastObservedUrl = location.href;
+      clearQuietUpgradeTimer();
+      sawMathMutationWhileOff = false;
       pendingFullScan = true;
       pendingSettleScan = true;
       try {

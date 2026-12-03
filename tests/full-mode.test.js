@@ -156,7 +156,9 @@ async function setupPage(browser, apiHandler) {
         leftoverHeads: document.querySelectorAll('#full-fixture > h1').length,
         mode: toggle?.dataset.mode,
         degraded: toggle?.dataset.degraded,
-        selectedFull: document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="full"]')?.getAttribute('aria-checked')
+        switchRole: toggle?.getAttribute('role'),
+        ariaChecked: toggle?.getAttribute('aria-checked'),
+        enabledAttr: toggle?.dataset.enabled
       };
     });
     assert(hit.docCount === 1, `expected one rebuilt doc, got ${hit.docCount}`);
@@ -171,7 +173,8 @@ async function setupPage(browser, apiHandler) {
       `fence not rebuilt as ELM-native code: ${hit.codeText} / ${hit.codeClass}`);
     assert(hit.leftoverHeads === 0, 'original split heads leaked outside the holder');
     assert(hit.mode === 'full' && hit.degraded === 'false', `mode/degraded wrong: ${hit.mode}/${hit.degraded}`);
-    assert(hit.selectedFull === 'true', 'full radio not selected');
+    assert(hit.switchRole === 'switch' && hit.ariaChecked === 'true' && hit.enabledAttr === 'true',
+      `single switch not active: ${hit.switchRole}/${hit.ariaChecked}/${hit.enabledAttr}`);
 
     const previousStamp = await hitPage.locator('#full-fixture').getAttribute('data-full-gen');
     assert(previousStamp != null, 'initial full stamp missing before raw refresh');
@@ -203,7 +206,7 @@ async function setupPage(browser, apiHandler) {
       'same-reply raw refresh reverted to the old annotation');
 
     // Off restores everything full mode touched.
-    await hitPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click());
+    await hitPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
     await hitPage.waitForTimeout(900);
     const restored = await hitPage.evaluate(() => ({
       holders: document.querySelectorAll('#full-fixture .elm-math-full-original, #full-fixture .elm-math-full-doc').length,
@@ -229,52 +232,35 @@ async function setupPage(browser, apiHandler) {
     const devToggle = devPage.locator('#elm-math-fixer-toggle');
     assert(!await devPanel.isVisible(), 'diagnostics auto-opened without localStorage opt-in');
     const modeBeforeAlt = await devPage.evaluate(() => ({
+      enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
       mode: globalThis.ELMMathFixerUI.getFixerMode(),
-      stored: localStorage.getItem('elmMathFixerMode'),
-      radios: Array.from(document.querySelectorAll('#elm-math-fixer-toggle [role="radio"]'))
-        .map((radio) => radio.getAttribute('aria-checked'))
+      storedEnabled: localStorage.getItem('elmMathFixerEnabled'),
+      storedMode: localStorage.getItem('elmMathFixerMode'),
+      ariaChecked: document.querySelector('#elm-math-fixer-toggle')?.getAttribute('aria-checked')
     }));
-    for (const target of ['off', 'fast', 'full', 'padding']) {
+    for (const selector of ['#elm-math-fixer-toggle', '#elm-math-fixer-toggle .elm-mf-power-icon']) {
       for (const open of [true, false]) {
-        if (target === 'padding') {
-          const point = await devToggle.evaluate((toggle) => {
-            const rect = toggle.getBoundingClientRect();
-            const radios = toggle.querySelectorAll('[role="radio"]');
-            const first = radios[0].getBoundingClientRect();
-            const second = radios[1].getBoundingClientRect();
-            const x = (first.right + second.left) / 2;
-            const y = rect.top + rect.height / 2;
-            const target = document.elementFromPoint(x, y);
-            return { x, y, isPadding: target === toggle, target: target?.outerHTML.slice(0, 300) };
-          });
-          assert(point.isPadding, `Alt-click padding point must target the group, not a radio: ${JSON.stringify(point)}`);
-          await devPage.keyboard.down('Alt');
-          try {
-            await devPage.mouse.click(point.x, point.y);
-          } finally {
-            await devPage.keyboard.up('Alt');
-          }
-        } else {
-          await devToggle.locator(`[data-mode="${target}"]`).click({ modifiers: ['Alt'] });
-        }
+        await devPage.locator(selector).click({ modifiers: ['Alt'] });
         await devPanel.waitFor({ state: open ? 'visible' : 'hidden' });
         const state = await devPage.evaluate(() => ({
+          enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
           mode: globalThis.ELMMathFixerUI.getFixerMode(),
-          stored: localStorage.getItem('elmMathFixerMode'),
-          radios: Array.from(document.querySelectorAll('#elm-math-fixer-toggle [role="radio"]'))
-            .map((radio) => radio.getAttribute('aria-checked')),
+          storedEnabled: localStorage.getItem('elmMathFixerEnabled'),
+          storedMode: localStorage.getItem('elmMathFixerMode'),
+          ariaChecked: document.querySelector('#elm-math-fixer-toggle')?.getAttribute('aria-checked'),
           uiMode: document.querySelector('#elm-math-fixer-toggle').dataset.mode,
           hidden: document.querySelector('#elm-math-fixer-dev-panel').hidden,
           display: getComputedStyle(document.querySelector('#elm-math-fixer-dev-panel')).display
         }));
-        assert(state.mode === modeBeforeAlt.mode && state.uiMode === modeBeforeAlt.mode &&
-          state.stored === modeBeforeAlt.stored && JSON.stringify(state.radios) === JSON.stringify(modeBeforeAlt.radios),
-        `Alt-click ${target} changed mode while ${open ? 'opening' : 'closing'} diagnostics`);
+        assert(state.enabled === modeBeforeAlt.enabled && state.mode === modeBeforeAlt.mode &&
+          state.uiMode === modeBeforeAlt.mode && state.storedEnabled === modeBeforeAlt.storedEnabled &&
+          state.storedMode === modeBeforeAlt.storedMode && state.ariaChecked === modeBeforeAlt.ariaChecked,
+        `Alt-click ${selector} changed toggle state while ${open ? 'opening' : 'closing'} diagnostics`);
         assert(state.hidden === !open && (state.display !== 'none') === open,
-          `Alt-click ${target} did not ${open ? 'show' : 'hide'} diagnostics`);
+          `Alt-click ${selector} did not ${open ? 'show' : 'hide'} diagnostics`);
       }
     }
-    await devToggle.locator('[data-mode="full"]').click({ modifiers: ['Alt'] });
+    await devToggle.click({ modifiers: ['Alt'] });
     const panelStyle = await devPanel.evaluate((panel) => {
       const style = getComputedStyle(panel);
       const rect = panel.getBoundingClientRect();
@@ -530,7 +516,7 @@ async function setupPage(browser, apiHandler) {
     assert(rebuilt.foreignMath.includes('v_1'), 'foreign-chrome container lost fast repair');
 
     // Off restores the doc rebuild byte-faithfully enough to re-navigate.
-    await docPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click());
+    await docPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
     await docPage.waitForTimeout(900);
     const docRestored = await docPage.evaluate(() => ({
       docs: document.querySelectorAll('#doc-fixture .elm-math-full-doc').length,
@@ -797,13 +783,7 @@ async function setupPage(browser, apiHandler) {
     });
     await transPage.goto('https://elm.edina.ac.uk/c/test-trans');
     await loadContentScripts(transPage);
-    await transPage.waitForFunction(
-      () => document.querySelectorAll('#trans-fixture .elm-math-rescued-wrapper').length > 0,
-      null,
-      { timeout: 15000 }
-    );
-    // Switch Fast -> Full via UI click.
-    await transPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="full"]').click());
+    // Legacy 'fast' migrates to Fixer On and automatically runs Full rebuild.
     await transPage.waitForFunction(
       () => {
         const key = globalThis.ELMMathFixerRaw?.getCacheKey();
@@ -816,6 +796,7 @@ async function setupPage(browser, apiHandler) {
     const transFull = await transPage.evaluate(() => {
       const doc = document.querySelector('#trans-fixture > .elm-math-full-doc');
       return {
+        enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
         docCount: document.querySelectorAll('#trans-fixture > .elm-math-full-doc').length,
         emCount: doc?.querySelectorAll('em').length || 0,
         preCount: doc?.querySelectorAll('pre').length || 0,
@@ -826,7 +807,8 @@ async function setupPage(browser, apiHandler) {
           .map((n) => n.textContent || '').join('|')
       };
     });
-    assert(transFull.docCount === 1, `Fast->Full failed to rebuild doc: ${transFull.docCount}`);
+    assert(transFull.enabled === true && transFull.docCount === 1,
+      `Legacy fast migration failed to enable & rebuild doc: ${JSON.stringify(transFull)}`);
     assert(transFull.emCount === 0, `Dual $V^*$ and $W^*$ wrongly created <em>: ${transFull.emCount}`);
     assert(transFull.preCount === 0, `List indented math wrongly created <pre>: ${transFull.preCount}`);
     assert(transFull.katexCount === 5, `Expected 5 KaTeX formulas in doc, got ${transFull.katexCount}`);
@@ -867,6 +849,589 @@ async function setupPage(browser, apiHandler) {
     assert(afterAppend.firstDocs === 1 && afterAppend.secondDocs === 1 && afterAppend.degraded === 'false',
       `Re-scan after append failed: ${JSON.stringify(afterAppend)}`);
     await transPage.close();
+
+    // Case 10: Quiet-upgrade dead-zone fix — streaming/hydration bursts leave
+    // isMathQuiet() false past 880ms settle; scheduleQuietFullUpgrade must
+    // automatically upgrade to .elm-math-full-doc once 1500ms quiet expires.
+    const BURST_RAW = '流式刷新自动升级中文指纹甲乙丙丁 **加粗公式 $u_1$ 和 $u_2$** 结束。';
+    const burstPage = await browser.newPage();
+    await burstPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-burst',
+            reply: [{ reply: BURST_RAW, id: 'b1', replyType: 'assistant', timestamp: 1 }]
+          })
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+<main id="burst-main"><section class="markdown" id="burst-fixture"></section></main>
+</body></html>`
+      });
+    });
+    await burstPage.goto('https://elm.edina.ac.uk/c/test-burst');
+    await loadContentScripts(burstPage);
+    await burstPage.evaluate(async () => {
+      const sec = document.querySelector('#burst-fixture');
+      const chunks = [
+        '<p>流式刷新自动升级中文指纹甲乙丙丁 </p>',
+        '<p><strong>加粗公式 $u_1$</strong></p>',
+        '<p><strong> 和 </strong></p>',
+        '<p><strong>$u_2$</strong></p>',
+        '<p> 结束。</p>'
+      ];
+      for (const html of chunks) {
+        sec.insertAdjacentHTML('beforeend', html);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    });
+    await burstPage.waitForFunction(
+      () => document.querySelectorAll('#burst-fixture > .elm-math-full-doc').length === 1,
+      null,
+      { timeout: 6000 }
+    );
+    const burstResult = await burstPage.evaluate(() => ({
+      docs: document.querySelectorAll('#burst-fixture > .elm-math-full-doc').length,
+      katex: document.querySelectorAll('#burst-fixture > .elm-math-full-doc .katex').length,
+      text: document.querySelector('#burst-fixture > .elm-math-full-doc')?.textContent || ''
+    }));
+    assert(burstResult.docs === 1 && burstResult.katex === 2 && burstResult.text.includes('流式刷新自动升级'),
+      `Quiet-upgrade dead-zone failed to auto-upgrade to Full: ${JSON.stringify(burstResult)}`);
+    await burstPage.close();
+
+    // Case 11: Cold-cache Fast-first -> Full upgrade (slow /api/chat-history).
+    const COLD_RAW = '冷启动即时渲染测试中文指纹甲乙丙丁 $w_1 + w_2 = w_3$ 结束。';
+    const coldPage = await browser.newPage();
+    await coldPage.route('https://elm.edina.ac.uk/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        await new Promise((r) => setTimeout(r, 700));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-cold',
+            reply: [{ reply: COLD_RAW, id: 'c1', replyType: 'assistant', timestamp: 1 }]
+          })
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+<main><section class="markdown" id="cold-fixture"><p>冷启动即时渲染测试中文指纹甲乙丙丁 $w_1 + w_2 = w_3$ 结束。</p></section></main>
+</body></html>`
+      });
+    });
+    await coldPage.goto('https://elm.edina.ac.uk/c/test-cold');
+    await loadContentScripts(coldPage);
+    // While /api/chat-history is delayed 700ms, Fast should appear immediately.
+    await coldPage.waitForFunction(
+      () => document.querySelectorAll('#cold-fixture .elm-math-rescued-wrapper .katex').length === 1 &&
+        document.querySelectorAll('#cold-fixture > .elm-math-full-doc').length === 0,
+      null,
+      { timeout: 500 }
+    );
+    // Once /api/chat-history resolves, it upgrades to Full cleanly.
+    await coldPage.waitForFunction(
+      () => document.querySelectorAll('#cold-fixture > .elm-math-full-doc .katex').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    // Off cleanly restores everything.
+    await coldPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await coldPage.waitForTimeout(300);
+    const coldOff = await coldPage.evaluate(() => ({
+      docs: document.querySelectorAll('#cold-fixture .elm-math-full-doc, #cold-fixture .elm-math-full-original').length,
+      katex: document.querySelectorAll('#cold-fixture .katex').length,
+      text: document.querySelector('#cold-fixture')?.textContent || ''
+    }));
+    assert(coldOff.docs === 0 && coldOff.katex === 0 && coldOff.text.includes('$w_1 + w_2 = w_3$'),
+      `Cold-cache Off restore failed: ${JSON.stringify(coldOff)}`);
+    await coldPage.close();
+
+    // Case 12: math-repair.js never touches hidden .elm-math-full-original DOM.
+    const isoPage = await browser.newPage();
+    await isoPage.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body>
+<main><section class="markdown" id="iso-fixture">
+  <span class="elm-math-full-original" style="display: none;"><p>Hidden $a_1$</p></span>
+  <div class="elm-math-full-doc"><p>Visible doc</p></div>
+  <p id="iso-outside">Outside $b_2$</p>
+</section></main>
+</body></html>`);
+    for (const relativePath of ['katex/katex.min.js', 'katex/contrib/auto-render.min.js', 'math-core.js', 'math-repair.js']) {
+      await isoPage.addScriptTag({ path: path.join(repoRoot, relativePath) });
+    }
+    const iso = await isoPage.evaluate(() => {
+      const container = document.querySelector('#iso-fixture');
+      globalThis.ELMMathFixerRepair.processContainer(container, null);
+      return {
+        hiddenKatex: container.querySelectorAll('.elm-math-full-original .katex, .elm-math-full-original .elm-math-rescued-wrapper').length,
+        hiddenText: container.querySelector('.elm-math-full-original')?.textContent,
+        outsideKatex: document.querySelectorAll('#iso-outside .katex').length
+      };
+    });
+    assert(iso.hiddenKatex === 0 && iso.hiddenText === 'Hidden $a_1$',
+      `math-repair mutated hidden full-original node: ${JSON.stringify(iso)}`);
+    assert(iso.outsideKatex === 1, `math-repair failed to patch outside element: ${JSON.stringify(iso)}`);
+    await isoPage.close();
+
+    // Case 13: Storage migration priority — newer elmMathFixerMode wins over
+    // stale elmMathFixerEnabled left over from v1.4.2, and cleans up the old key.
+    for (const pair of [
+      { staleEnabled: 'false', newerMode: 'full', expected: true },
+      { staleEnabled: 'true', newerMode: 'off', expected: false }
+    ]) {
+      const migPage = await browser.newPage();
+      await migPage.route('https://elm.edina.ac.uk/**', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><html><head><meta charset="utf-8"></head><body><main><section class="markdown"><p>Test</p></section></main></body></html>'
+        })
+      );
+      await migPage.addInitScript(({ staleEnabled, newerMode }) => {
+        localStorage.setItem('elmMathFixerEnabled', staleEnabled);
+        localStorage.setItem('elmMathFixerMode', newerMode);
+      }, pair);
+      await migPage.goto('https://elm.edina.ac.uk/c/test-mig');
+      await loadContentScripts(migPage);
+      const migResult = await migPage.evaluate(() => ({
+        enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
+        storedEnabled: localStorage.getItem('elmMathFixerEnabled'),
+        storedMode: localStorage.getItem('elmMathFixerMode')
+      }));
+      assert(
+        migResult.enabled === pair.expected &&
+        migResult.storedEnabled === String(pair.expected) &&
+        migResult.storedMode === null,
+        `Storage migration mismatch for ${JSON.stringify(pair)}: ${JSON.stringify(migResult)}`
+      );
+      await migPage.close();
+    }
+
+    // Case 14: Code-wrapped-math-only message survives cold-cache Fast->Full
+    // upgrade without being reverted, while escaped-dollar prose reverts cleanly.
+    const codeOnlyPage = await browser.newPage();
+    await codeOnlyPage.route('https://elm.edina.ac.uk/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        await new Promise((r) => setTimeout(r, 700));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-code-only',
+            reply: [
+              { id: 'c1', reply: 'The answer is `$x^2 + 1$`.' },
+              { id: 'c2', reply: 'Write \\$x^2\\$ to escape dollar signs.' }
+            ]
+          })
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<main>
+  <section class="markdown" id="code-only-fixture"><p>The answer is <code>$x^2 + 1$</code>.</p></section>
+  <section class="markdown" id="escaped-fixture"><p>Write $x^2$ to escape dollar signs.</p></section>
+</main></body></html>`
+      });
+    });
+    await codeOnlyPage.goto('https://elm.edina.ac.uk/c/test-code-only');
+    await loadContentScripts(codeOnlyPage);
+    await codeOnlyPage.waitForFunction(
+      () => document.querySelectorAll('#code-only-fixture .elm-math-rescued-code .katex').length === 1,
+      null,
+      { timeout: 1000 }
+    );
+    await codeOnlyPage.waitForFunction(
+      () => document.querySelectorAll('#code-only-fixture > .elm-math-full-doc .katex').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    await codeOnlyPage.waitForTimeout(300);
+    const codeOnlyState = await codeOnlyPage.evaluate(() => ({
+      codeDocKatex: document.querySelectorAll('#code-only-fixture > .elm-math-full-doc .katex').length,
+      codeRemainingCode: document.querySelectorAll('#code-only-fixture > .elm-math-full-doc code').length,
+      escapedKatex: document.querySelectorAll('#escaped-fixture .katex').length,
+      escapedText: document.querySelector('#escaped-fixture')?.textContent || ''
+    }));
+    assert(
+      codeOnlyState.codeDocKatex === 1 && codeOnlyState.codeRemainingCode === 0,
+      `Code-wrapped-math-only message did not stay rendered in Full doc: ${JSON.stringify(codeOnlyState)}`
+    );
+    assert(
+      codeOnlyState.escapedKatex === 0 && codeOnlyState.escapedText.includes('$x^2$'),
+      `Escaped-dollar no-math message failed to revert Fast false positive: ${JSON.stringify(codeOnlyState)}`
+    );
+    await codeOnlyPage.close();
+
+    // Case 15: External links keep ELM target/rel/class/_ngcontent and trailing icons
+    // in rebuilt full-doc, including links containing KaTeX math, and Off restores cleanly.
+    const linkPage = await browser.newPage();
+    await linkPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-links',
+            reply: [
+              {
+                id: 'l1',
+                reply: '关于这条公式的完整文献说明如下：$g(e_0) = ce_0$，参考文献 [JSTOR 检索](https://www.jstor.org/stable/123) 与 [定理 $A_1$](https://numdam.org/item/1)。'
+              }
+            ]
+          })
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<main>
+  <section class="markdown" id="link-fixture">
+    <p>关于这条公式的完整文献说明如下：$g(e_0) = ce_0$，参考文献 <a href="https://www.jstor.org/stable/123" target="_blank" rel="noopener" class="ext-link" _ngcontent-abc="">JSTOR 检索<svg class="ext-icon" viewBox="0 0 16 16"></svg></a> 与 <a href="https://numdam.org/item/1" target="_blank" class="ext-link" _ngcontent-abc="">定理 $A_1$<svg class="ext-icon" viewBox="0 0 16 16"></svg></a>。</p>
+  </section>
+</main></body></html>`
+      });
+    });
+    await linkPage.goto('https://elm.edina.ac.uk/c/test-links');
+    await loadContentScripts(linkPage);
+    await linkPage.waitForFunction(
+      () => document.querySelectorAll('#link-fixture > .elm-math-full-doc a[href]').length === 2,
+      null,
+      { timeout: 5000 }
+    );
+    const linkState = await linkPage.evaluate(() => {
+      const doc = document.querySelector('#link-fixture > .elm-math-full-doc');
+      const links = Array.from(doc.querySelectorAll('a[href]')).map((a) => ({
+        href: a.getAttribute('href'),
+        target: a.getAttribute('target'),
+        rel: a.getAttribute('rel'),
+        cls: a.getAttribute('class'),
+        ng: a.hasAttribute('_ngcontent-abc'),
+        svgs: a.querySelectorAll('svg.ext-icon').length,
+        katex: a.querySelectorAll('.katex').length,
+        text: a.textContent
+      }));
+      return { links };
+    });
+    assert(linkState.links.length === 2, `Expected 2 rebuilt links, got ${JSON.stringify(linkState)}`);
+    const [jstor, numdam] = linkState.links;
+    assert(
+      jstor.href === 'https://www.jstor.org/stable/123' &&
+      jstor.target === '_blank' &&
+      jstor.rel.includes('noopener') &&
+      jstor.rel.includes('noreferrer') &&
+      jstor.cls === 'ext-link' &&
+      jstor.ng === true &&
+      jstor.svgs === 1 &&
+      jstor.text.includes('JSTOR 检索'),
+      `First link failed attribute/icon preservation: ${JSON.stringify(jstor)}`
+    );
+    assert(
+      numdam.href === 'https://numdam.org/item/1' &&
+      numdam.target === '_blank' &&
+      numdam.svgs === 1 &&
+      numdam.katex === 1,
+      `Second link with KaTeX failed icon/math preservation: ${JSON.stringify(numdam)}`
+    );
+    await linkPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await linkPage.waitForTimeout(300);
+    const linkOff = await linkPage.evaluate(() => ({
+      docs: document.querySelectorAll('#link-fixture .elm-math-full-doc, #link-fixture .elm-math-full-original').length,
+      links: Array.from(document.querySelectorAll('#link-fixture a[href]')).map((a) => ({
+        svgs: a.querySelectorAll('svg.ext-icon').length,
+        rel: a.getAttribute('rel')
+      }))
+    }));
+    assert(
+      linkOff.docs === 0 && linkOff.links.length === 2 &&
+      linkOff.links.every((l) => l.svgs === 1) &&
+      linkOff.links[0].rel === 'noopener',
+      `Link Off restore left duplicate or mutated nodes: ${JSON.stringify(linkOff)}`
+    );
+    await linkPage.close();
+
+    // Case 16: Full-mode toggle preserves scroll position across On<->Off<->On
+    // rebuilds (middle paragraph with math, top pin, bottom pin), reuses warm
+    // cache without redundant network fetches, and yields on user wheel.
+    const buildScrollMessage = (msgIdx) => {
+      const lines = [];
+      for (let p = 0; p < 8; p++) {
+        lines.push(`第 ${msgIdx} 条回复第 ${p + 1} 段说明包含行内公式 $f_{${msgIdx},${p}}(x) = x^2 + ${p}$ 与正文。\n\n$$\n\\sum_{k=1}^{n} \\frac{a_{${msgIdx},k}}{k^2 + ${p + 1}} = \\int_0^1 x^{${p}} \\, dx\n$$`);
+      }
+      return lines.join('\n\n');
+    };
+    const buildScrollDom = (msgIdx) => {
+      const blocks = [];
+      for (let p = 0; p < 8; p++) {
+        blocks.push(`<p>第 ${msgIdx} 条回复第 ${p + 1} 段说明包含行内公式 $f_{${msgIdx},${p}}(x) = x^2 + ${p}$ 与正文。</p>`);
+        blocks.push(`<p>$$\\sum_{k=1}^{n} \\frac{a_{${msgIdx},k}}{k^2 + ${p + 1}} = \\int_0^1 x^{${p}} \\, dx$$</p>`);
+      }
+      return `<section class="markdown" id="scroll-msg-${msgIdx}">${blocks.join('')}</section>`;
+    };
+    const scrollReplies = [1, 2, 3].map((i) => ({ id: `s${i}`, reply: buildScrollMessage(i) }));
+    const scrollHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: Arial, sans-serif; }
+      header { height: 60px; }
+      #full-scroll { height: 680px; overflow-y: auto; border: 1px solid #ccc; padding: 12px; }
+      section.markdown { margin-bottom: 24px; }
+      p { margin: 10px 0; line-height: 1.5; }
+    </style></head><body>
+      <header></header>
+      <div id="full-scroll"><main>${[1, 2, 3].map(buildScrollDom).join('')}</main></div>
+    </body></html>`;
+
+    let scrollHistoryCalls = 0;
+    const scrollPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await scrollPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        scrollHistoryCalls++;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-scroll', reply: scrollReplies })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: scrollHtml });
+    });
+    await scrollPage.goto('https://elm.edina.ac.uk/c/test-scroll');
+    await loadContentScripts(scrollPage);
+    await scrollPage.waitForFunction(
+      () => document.querySelectorAll('.elm-math-full-doc').length === 3,
+      null,
+      { timeout: 10000 }
+    );
+    await scrollPage.waitForTimeout(300);
+
+    // 16a. Mid-conversation paragraph containing inline math stays aligned across On->Off->On->Off->On.
+    await scrollPage.evaluate(() => {
+      const scroller = document.querySelector('#full-scroll');
+      const target = Array.from(document.querySelectorAll('#scroll-msg-2 > .elm-math-full-doc p'))
+        .find((p) => (p.textContent || '').includes('第 2 条回复第 5 段'));
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      scroller.scrollTop += (targetRect.top - scrollerRect.top) - 330;
+    });
+    await scrollPage.waitForTimeout(100);
+    const callsBeforeWarmToggle = scrollHistoryCalls;
+    const roundTripTops = [];
+    roundTripTops.push(await scrollPage.evaluate(() => Math.round(document.querySelector('#full-scroll').scrollTop)));
+    for (let step = 0; step < 4; step++) {
+      const before = await scrollPage.evaluate(() => {
+        const scroller = document.querySelector('#full-scroll');
+        const target = Array.from(document.querySelectorAll('#scroll-msg-2 p'))
+          .filter((p) => !p.closest('.elm-math-full-original') && (p.textContent || '').includes('第 2 条回复第 5 段'))[0];
+        return {
+          scrollerTop: Math.round(target.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+          enabled: globalThis.ELMMathFixerUI.isFixerEnabled()
+        };
+      });
+      await scrollPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+      if (before.enabled) {
+        await scrollPage.waitForFunction(
+          () => document.querySelectorAll('.elm-math-full-doc').length === 0,
+          null,
+          { timeout: 5000 }
+        );
+      } else {
+        await scrollPage.waitForFunction(
+          () => document.querySelectorAll('.elm-math-full-doc').length === 3,
+          null,
+          { timeout: 5000 }
+        );
+      }
+      await scrollPage.waitForTimeout(350);
+      const after = await scrollPage.evaluate(() => {
+        const scroller = document.querySelector('#full-scroll');
+        const target = Array.from(document.querySelectorAll('#scroll-msg-2 p'))
+          .filter((p) => !p.closest('.elm-math-full-original') && (p.textContent || '').includes('第 2 条回复第 5 段'))[0];
+        return {
+          scrollerTop: Math.round(target.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+          rawScrollTop: Math.round(scroller.scrollTop)
+        };
+      });
+      roundTripTops.push(after.rawScrollTop);
+      assert(
+        Math.abs(after.scrollerTop - before.scrollerTop) <= 20,
+        `Full scroll toggle step ${step} drifted mid-message anchor: ${before.scrollerTop} -> ${after.scrollerTop}`
+      );
+    }
+    assert(
+      Math.abs(roundTripTops[2] - roundTripTops[0]) <= 2 &&
+      Math.abs(roundTripTops[4] - roundTripTops[0]) <= 2 &&
+      Math.abs(roundTripTops[3] - roundTripTops[1]) <= 2,
+      `Toggle scroll round-trip failed T^2 = id: ${JSON.stringify(roundTripTops)}`
+    );
+    assert(
+      scrollHistoryCalls === callsBeforeWarmToggle,
+      `Warm-cache toggles triggered redundant /api/chat-history requests: ${callsBeforeWarmToggle} -> ${scrollHistoryCalls}`
+    );
+
+    // 16b. Top pin stays at top across On->Off->On.
+    await scrollPage.evaluate(() => { document.querySelector('#full-scroll').scrollTop = 0; });
+    await scrollPage.waitForTimeout(100);
+    for (let i = 0; i < 2; i++) {
+      await scrollPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+      await scrollPage.waitForTimeout(350);
+      const top = await scrollPage.evaluate(() => Math.round(document.querySelector('#full-scroll').scrollTop));
+      assert(top <= 40, `Full top pin lost on step ${i}: scrollTop=${top}`);
+    }
+
+    // 16c. Bottom pin stays at bottom across On->Off->On.
+    await scrollPage.evaluate(() => {
+      const s = document.querySelector('#full-scroll');
+      s.scrollTop = s.scrollHeight - s.clientHeight;
+    });
+    await scrollPage.waitForTimeout(100);
+    for (let i = 0; i < 2; i++) {
+      await scrollPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+      await scrollPage.waitForTimeout(350);
+      const rem = await scrollPage.evaluate(() => {
+        const s = document.querySelector('#full-scroll');
+        return Math.round(s.scrollHeight - s.clientHeight - s.scrollTop);
+      });
+      assert(rem <= 45, `Full bottom pin lost on step ${i}: remaining=${rem}`);
+    }
+    await scrollPage.close();
+
+    // 16d. Delayed cold-cache Off->On yields if the user scrolls via wheel mid-fetch.
+    const wheelPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await wheelPage.route('https://elm.edina.ac.uk/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        await new Promise((r) => setTimeout(r, 500));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-wheel', reply: scrollReplies })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: scrollHtml });
+    });
+    await wheelPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerEnabled', 'false');
+    });
+    await wheelPage.goto('https://elm.edina.ac.uk/c/test-wheel');
+    await loadContentScripts(wheelPage);
+    await wheelPage.evaluate(() => {
+      document.querySelector('#full-scroll').scrollTop = 200;
+    });
+    await wheelPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await wheelPage.waitForTimeout(150);
+    await wheelPage.evaluate(() => {
+      const s = document.querySelector('#full-scroll');
+      s.scrollTop = 900;
+      window.dispatchEvent(new WheelEvent('wheel', { deltaY: 700, bubbles: true }));
+    });
+    await wheelPage.waitForFunction(
+      () => document.querySelectorAll('.elm-math-full-doc').length === 3,
+      null,
+      { timeout: 5000 }
+    );
+    await wheelPage.waitForTimeout(350);
+    const wheelTop = await wheelPage.evaluate(() => Math.round(document.querySelector('#full-scroll').scrollTop));
+    assert(wheelTop >= 750, `Scroll restore fought user wheel input during cold-cache Off->On: scrollTop=${wheelTop}`);
+    await wheelPage.close();
+
+    // 16e. Broken-$ merged paragraph (modeled on Proposition 1) stays pinned
+    // to its top line when Full splits it into prose + display math + prose,
+    // and Off returns to exact starting scrollTop.
+    const propRawLead = Array.from({ length: 10 }, (_, k) => `前置引言第 ${k + 1} 段说明。`).join('\n\n');
+    const propRawTail = Array.from({ length: 10 }, (_, k) => `后续证明第 ${k + 1} 步推导。`).join('\n\n');
+    const propRawBody = '命题 1. 设 $\\Gamma$ 包含中心元 $z$（特别地成立，因为 $\\Gamma \\subseteq \\mathbb{Z}_p^\\times$ 是阿贝尔群）。则对任意 $\\alpha \\in Z^1(G_T, U_n)$ 都有\n\n$$\nH^1(\\Gamma, Z_{U_n}(\\alpha(N))) = \\{1\\}.\n$$\n\n从而限制映射 $\\mathrm{res}$ 是单射。';
+    const propReply = `${propRawLead}\n\n${propRawBody}\n\n${propRawTail}`;
+    const propDomLead = Array.from({ length: 10 }, (_, k) => `<p>前置引言第 ${k + 1} 段说明。</p>`).join('');
+    const propDomTail = Array.from({ length: 10 }, (_, k) => `<p>后续证明第 ${k + 1} 步推导。</p>`).join('');
+    const propHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: Arial, sans-serif; }
+      header { height: 60px; }
+      #prop-scroll { height: 680px; overflow-y: auto; border: 1px solid #ccc; padding: 12px; }
+      p { margin: 12px 0; line-height: 1.6; }
+    </style></head><body>
+      <header></header>
+      <div id="prop-scroll"><main><section class="markdown" id="prop-msg">
+        ${propDomLead}
+        <p id="prop-off">命题 1. 设 \\(\\Gamma\\) 包含中心元 $ \\Gamma \\subseteq \\mathbb{Z}_p^\\times 是阿贝尔群）。则对任意 \\alpha \\in Z^1(G_T, U_n) $ 都有 $$ H^1(\\Gamma, Z_{U_n}(\\alpha(N))) = \\{1\\}. $$ 从而限制映射 \\mathrm{res} 是单射。</p>
+        ${propDomTail}
+      </section></main></div>
+    </body></html>`;
+
+    const propPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await propPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-prop', reply: [{ id: 'p1', reply: propReply }] })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: propHtml });
+    });
+    await propPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerEnabled', 'false');
+    });
+    await propPage.goto('https://elm.edina.ac.uk/c/test-prop-anchor');
+    await loadContentScripts(propPage);
+    const propStart = await propPage.evaluate(() => {
+      const scroller = document.querySelector('#prop-scroll');
+      const target = document.querySelector('#prop-off');
+      scroller.scrollTop += (target.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - 330;
+      return {
+        offTop: Math.round(target.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+        offScrollTop: Math.round(scroller.scrollTop)
+      };
+    });
+    await propPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await propPage.waitForFunction(
+      () => document.querySelectorAll('#prop-msg > .elm-math-full-doc').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    await propPage.waitForTimeout(350);
+    const propOn = await propPage.evaluate(() => {
+      const scroller = document.querySelector('#prop-scroll');
+      const head = Array.from(document.querySelectorAll('#prop-msg > .elm-math-full-doc p'))
+        .find((p) => (p.textContent || '').trim().startsWith('命题 1.'));
+      return {
+        found: Boolean(head),
+        headTop: head ? Math.round(head.getBoundingClientRect().top - scroller.getBoundingClientRect().top) : -1
+      };
+    });
+    assert(
+      propOn.found && Math.abs(propOn.headTop - propStart.offTop) <= 20,
+      `Broken-$ paragraph drifted on Off->On split: off=${propStart.offTop} -> on=${propOn.headTop}`
+    );
+    await propPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await propPage.waitForFunction(
+      () => document.querySelectorAll('#prop-msg > .elm-math-full-doc').length === 0,
+      null,
+      { timeout: 5000 }
+    );
+    await propPage.waitForTimeout(350);
+    const propBackScrollTop = await propPage.evaluate(() => Math.round(document.querySelector('#prop-scroll').scrollTop));
+    assert(
+      Math.abs(propBackScrollTop - propStart.offScrollTop) <= 2,
+      `Broken-$ round-trip Off->On->Off did not return cleanly: ${propStart.offScrollTop} -> ${propBackScrollTop}`
+    );
+    await propPage.close();
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild.');
   } finally {

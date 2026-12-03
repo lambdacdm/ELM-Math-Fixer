@@ -51,10 +51,12 @@
     );
   }
 
+  const FULL_EXCLUDE_SELECTOR = '.elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc';
+
   function getCodeWrappedMathText(code) {
     if (
       code.closest(
-        'pre, .elm-math-hidden-original, .elm-math-rescued-block, .elm-math-rescued-code, .elm-math-rescued-wrapper, .elm-math-code-unescaped'
+        `pre, .elm-math-hidden-original, .elm-math-rescued-block, .elm-math-rescued-code, .elm-math-rescued-wrapper, .elm-math-code-unescaped, ${FULL_EXCLUDE_SELECTOR}`
       )
     ) {
       return null;
@@ -73,7 +75,7 @@
       .forEach((code) => {
         if (
           code.closest(
-            '.elm-math-hidden-original, .elm-math-rescued-block, .elm-math-rescued-code, .elm-math-rescued-wrapper'
+            `.elm-math-hidden-original, .elm-math-rescued-block, .elm-math-rescued-code, .elm-math-rescued-wrapper, ${FULL_EXCLUDE_SELECTOR}`
           )
         ) {
           return;
@@ -138,7 +140,8 @@
       '.elm-math-local-original',
       '.elm-math-local-rendered',
       '.elm-math-native-brace-repair',
-      '.elm-math-code-unescaped'
+      '.elm-math-code-unescaped',
+      FULL_EXCLUDE_SELECTOR
     ].join(', ');
 
     normalizeCrossingEmphasis(el, ignoredSelector);
@@ -430,7 +433,7 @@
 
   function rescueNativePairedSetBraces(el) {
     const roots = Array.from(el.querySelectorAll('.katex-display, .katex')).filter((root) => {
-      if (root.closest('.elm-math-native-brace-repair')) return false;
+      if (root.closest(`.elm-math-native-brace-repair, ${FULL_EXCLUDE_SELECTOR}`)) return false;
       if (root.matches('.katex-display')) {
         return !root.parentElement?.closest('.katex-display');
       }
@@ -534,7 +537,7 @@
       const element = node;
       if (
         element.matches(
-          '.elm-math-local-original, .elm-math-local-chain, .elm-math-native-brace-repair'
+          `.elm-math-local-original, .elm-math-local-chain, .elm-math-native-brace-repair, ${FULL_EXCLUDE_SELECTOR}`
         )
       ) {
         return;
@@ -693,7 +696,7 @@
       if (
         math.parentElement?.closest('.katex') ||
         math.closest(
-          '.katex-display, .elm-math-local-chain, .elm-math-rescued-text, .elm-math-native-brace-repair'
+          `.katex-display, .elm-math-local-chain, .elm-math-rescued-text, .elm-math-native-brace-repair, ${FULL_EXCLUDE_SELECTOR}`
         )
       ) {
         return;
@@ -896,7 +899,8 @@
     '.elm-math-rescued-code',
     '.elm-math-hidden-original',
     '.elm-math-local-chain',
-    '.elm-math-local-rendered'
+    '.elm-math-local-rendered',
+    FULL_EXCLUDE_SELECTOR
   ].join(', ');
 
   function getMathAwareTextExcludingRendered(el, assumeMath = false) {
@@ -1393,7 +1397,7 @@
   // removed), so the anchor's element identity survives both directions.
   const SCROLL_ANCHOR_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th';
   const SCROLL_ANCHOR_SKIP_SELECTOR =
-    '#elm-math-fixer-toggle, #elm-math-fixer-prompt-button, #elm-math-fixer-prompt-panel';
+    '#elm-math-fixer-toggle, #elm-math-fixer-prompt-button, #elm-math-fixer-prompt-panel, #elm-math-fixer-dev-panel';
   // A scroller within this distance of its maximum counts as pinned to the
   // bottom (chat follow mode). Restores re-pin instead of anchor-correcting.
   const BOTTOM_PIN_TOLERANCE_PX = 40;
@@ -1446,11 +1450,45 @@
     return scrollers;
   }
 
+  const ANCHOR_MATH_STRIP_SELECTOR =
+    '.katex, .katex-display, .elm-math-hidden-original, .elm-math-full-original, .elm-math-split-original, .elm-math-rescued-code-rendered, .elm-math-local-rendered';
+
+  function extractAnchorProseText(el) {
+    if (!el) return '';
+    let rawText = '';
+    try {
+      if (typeof el.cloneNode === 'function' && typeof el.querySelector === 'function' && el.querySelector(ANCHOR_MATH_STRIP_SELECTOR)) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll?.(ANCHOR_MATH_STRIP_SELECTOR).forEach((node) => node.remove());
+        rawText = clone.textContent || '';
+      } else {
+        rawText = el.textContent || '';
+      }
+    } catch {
+      rawText = '';
+    }
+    return rawText
+      .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g, '')
+      .replace(/\s+/g, '');
+  }
+
+  function getVisibleContainerAnchors(root) {
+    if (!root?.querySelectorAll) return [];
+    return Array.from(root.querySelectorAll(SCROLL_ANCHOR_SELECTOR)).filter(
+      (el) =>
+        el.isConnected &&
+        el.getBoundingClientRect().height > 0 &&
+        !el.closest('.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original')
+    );
+  }
+
   function captureScrollAnchor() {
     const centerX = window.innerWidth / 2;
     const centerY = window.innerHeight / 2;
     const candidates = [
       [centerX, centerY],
+      [centerX, centerY - 40],
+      [centerX, centerY + 40],
       [centerX, centerY - Math.min(200, centerY * 0.5)],
       [centerX, centerY + Math.min(200, centerY * 0.5)]
     ];
@@ -1528,7 +1566,17 @@
       });
     const anchorContainer = anchor.closest?.('markdown, .markdown, .markdown-container, .response-ai, .message-content') || null;
     const anchorText = (anchor.textContent || '').replace(/\s+/g, '').slice(0, 32);
-    return { anchor, scrollers, anchorContainer, anchorText };
+    const anchorProse = extractAnchorProseText(anchor).slice(0, 64);
+    let anchorIndex = -1;
+    let anchorCount = 0;
+    if (anchorContainer) {
+      const fullDoc = anchorContainer.querySelector?.(':scope > .elm-math-full-doc');
+      const activeRoot = fullDoc && fullDoc.contains(anchor) ? fullDoc : anchorContainer;
+      const blocks = getVisibleContainerAnchors(activeRoot);
+      anchorIndex = blocks.indexOf(anchor);
+      anchorCount = blocks.length;
+    }
+    return { anchor, scrollers, anchorContainer, anchorText, anchorProse, anchorIndex, anchorCount };
   }
 
   function restoreScrollAnchor(saved) {
@@ -1537,17 +1585,85 @@
     if (!anchor.isConnected || (anchor.getBoundingClientRect().height === 0)) {
       let found = null;
       const fullHolder = anchor.closest?.('.elm-math-full-original') || null;
-      const fullDoc = saved.anchorContainer?.isConnected
-        ? saved.anchorContainer.querySelector?.(':scope > .elm-math-full-doc')
-        : null;
-      if (fullDoc && fullDoc.getBoundingClientRect().height > 0) {
-        const candidates = Array.from(fullDoc.querySelectorAll(SCROLL_ANCHOR_SELECTOR)).filter(
-          (el) => el.isConnected && el.getBoundingClientRect().height > 0
-        );
-        if (saved.anchorText && saved.anchorText.length >= 6) {
-          found = candidates.find((el) => (el.textContent || '').replace(/\s+/g, '').includes(saved.anchorText)) || null;
+      if (saved.anchorContainer?.isConnected) {
+        const fullDoc = saved.anchorContainer.querySelector?.(':scope > .elm-math-full-doc');
+        const searchRoot = (fullDoc && fullDoc.getBoundingClientRect().height > 0)
+          ? fullDoc
+          : saved.anchorContainer;
+        const candidates = getVisibleContainerAnchors(searchRoot);
+        if (candidates.length > 0) {
+          const pickClosestMatch = (matches) => {
+            if (matches.length === 0) return null;
+            if (matches.length === 1) return matches[0].el;
+            const targetRatio = saved.anchorCount > 1 && saved.anchorIndex >= 0
+              ? saved.anchorIndex / (saved.anchorCount - 1)
+              : 0;
+            let best = matches[0].el;
+            let bestDist = Infinity;
+            matches.forEach(({ el, idx }) => {
+              const candRatio = candidates.length > 1 ? idx / (candidates.length - 1) : 0;
+              const dist = Math.abs(candRatio - targetRatio);
+              if (dist < bestDist) {
+                bestDist = dist;
+                best = el;
+              }
+            });
+            return best;
+          };
+          const candProseList = (saved.anchorProse && saved.anchorProse.length >= 6)
+            ? candidates.map((el) => extractAnchorProseText(el))
+            : null;
+          if (candProseList) {
+            const fullMatches = [];
+            candProseList.forEach((candProse, idx) => {
+              if (
+                candProse.length >= 6 &&
+                (candProse.includes(saved.anchorProse) || saved.anchorProse.includes(candProse))
+              ) {
+                fullMatches.push({ el: candidates[idx], idx });
+              }
+            });
+            found = pickClosestMatch(fullMatches);
+            if (!found) {
+              // Fall back to prefix matching so a paragraph split across
+              // a broken `$` or display equation stays pinned to its first
+              // fragment instead of drifting to a lower split piece.
+              const commonPrefixLen = (a, b) => {
+                const limit = Math.min(a.length, b.length);
+                let k = 0;
+                while (k < limit && a.charCodeAt(k) === b.charCodeAt(k)) k++;
+                return k;
+              };
+              let bestPrefixLen = 5;
+              let prefixMatches = [];
+              candProseList.forEach((candProse, idx) => {
+                const len = commonPrefixLen(candProse, saved.anchorProse);
+                if (len > bestPrefixLen) {
+                  bestPrefixLen = len;
+                  prefixMatches = [{ el: candidates[idx], idx }];
+                } else if (len === bestPrefixLen && bestPrefixLen >= 6) {
+                  prefixMatches.push({ el: candidates[idx], idx });
+                }
+              });
+              if (prefixMatches.length === 0 && saved.anchorProse.length >= 8) {
+                const prefix = saved.anchorProse.slice(0, Math.min(14, saved.anchorProse.length));
+                candProseList.forEach((candProse, idx) => {
+                  if (candProse.includes(prefix)) prefixMatches.push({ el: candidates[idx], idx });
+                });
+              }
+              found = pickClosestMatch(prefixMatches);
+            }
+          }
+          if (!found && saved.anchorText && saved.anchorText.length >= 6) {
+            found = candidates.find((el) => (el.textContent || '').replace(/\s+/g, '').includes(saved.anchorText)) || null;
+          }
+          if (!found && saved.anchorIndex >= 0 && saved.anchorCount > 0) {
+            const ratio = saved.anchorCount > 1 ? saved.anchorIndex / (saved.anchorCount - 1) : 0;
+            const mapped = Math.min(candidates.length - 1, Math.max(0, Math.round(ratio * (candidates.length - 1))));
+            found = candidates[mapped] || null;
+          }
+          if (!found) found = candidates[0] || null;
         }
-        if (!found) found = candidates[0] || null;
       }
       if (!found && fullHolder && fullHolder.nextElementSibling?.getBoundingClientRect().height > 0) {
         const next = fullHolder.nextElementSibling;
@@ -1683,7 +1799,7 @@
 
   function restoreAllRescuedMath(options = {}) {
     const token = ++restoreToken;
-    const savedScroll = options.preserveScroll ? captureScrollAnchor() : null;
+    const savedScroll = options.savedScroll || (options.preserveScroll ? captureScrollAnchor() : null);
 
     const phases = [
       // Phase 1: local chain + native brace repair
@@ -1949,7 +2065,7 @@
         continue;
       }
 
-      if (el.closest('.elm-math-rescued-block') || el.classList.contains('elm-math-hidden-original')) {
+      if (el.closest(`.elm-math-rescued-block, ${FULL_EXCLUDE_SELECTOR}`) || el.classList.contains('elm-math-hidden-original')) {
         i++;
         continue;
       }
@@ -2084,7 +2200,7 @@
 
           const nextIndex = children.indexOf(effectiveEl);
           if (nextIndex < 0) break;
-          if (effectiveEl.closest('.elm-math-rescued-block')) {
+          if (effectiveEl.closest(`.elm-math-rescued-block, ${FULL_EXCLUDE_SELECTOR}`)) {
             nextNode = nextEl.nextSibling;
             continue;
           }

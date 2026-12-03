@@ -1303,9 +1303,12 @@ async function runModernUiTest(browser) {
       toggleInBanner: Boolean(toggle?.closest('.banner')),
       toggleCompactClass: toggle?.classList.contains('elm-mf-compact'),
       toggleFallbackClass: toggle?.classList.contains('elm-mf-fallback'),
-      groupRole: toggle?.getAttribute('role'),
-      radioModes: Array.from(toggle?.querySelectorAll('.elm-mf-mode') || []).map((el) => el.dataset.mode),
-      selectedMode: toggle?.querySelector('.elm-mf-mode[data-selected="true"]')?.dataset.mode,
+      switchRole: toggle?.getAttribute('role'),
+      ariaChecked: toggle?.getAttribute('aria-checked'),
+      enabledAttr: toggle?.dataset.enabled,
+      labelVisible: getComputedStyle(toggle?.querySelector('.elm-mf-switch-label')).display !== 'none',
+      trackVisible: getComputedStyle(toggle?.querySelector('.elm-mf-switch-track')).display !== 'none',
+      powerIconHidden: getComputedStyle(toggle?.querySelector('.elm-mf-power-icon')).display === 'none',
       promptClass: prompt?.className
     };
   });
@@ -1320,35 +1323,47 @@ async function runModernUiTest(browser) {
     'Fixer switch was anchored to the dismissible message banner instead of the top bar');
   assert(!result.toggleCompactClass && !result.toggleFallbackClass,
     'wide layout still uses the compact Fixer switch');
-  assert(result.groupRole === 'radiogroup', 'Fixer mode control is not a radiogroup');
-  assert(JSON.stringify(result.radioModes) === JSON.stringify(['off', 'fast', 'full']),
-    'Fixer mode control does not offer off/fast/full segments');
-  assert(result.selectedMode === 'full', 'default Fixer mode is not full');
+  assert(result.switchRole === 'switch' && result.ariaChecked === 'true' && result.enabledAttr === 'true',
+    'Fixer control is not an enabled role=switch');
+  assert(result.labelVisible && result.trackVisible && result.powerIconHidden,
+    'wide Fixer switch did not render label + track');
 
   await page.evaluate(() => document.querySelector('#elm-math-fixer-prompt-button').click());
   const copyButtons = await page.locator('#elm-math-fixer-prompt-panel .elm-mf-copy').count();
   assert(copyButtons === 2, 'prompt catalog did not load in the modern UI');
 
   await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
-  const offSelected = await page.evaluate(() =>
-    document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]')?.getAttribute('aria-checked')
-  );
-  assert(offSelected === 'true', 'cycling the Fixer control did not select off');
+  const offState = await page.evaluate(() => {
+    const toggle = document.querySelector('#elm-math-fixer-toggle');
+    return {
+      ariaChecked: toggle?.getAttribute('aria-checked'),
+      enabledAttr: toggle?.dataset.enabled
+    };
+  });
+  assert(offState.ariaChecked === 'false' && offState.enabledAttr === 'false',
+    'clicking the Fixer switch did not toggle off');
 
   await page.setViewportSize({ width: 900, height: 500 });
   await page.waitForTimeout(300);
   const narrow = await page.evaluate(() => {
     const prompt = document.querySelector('#elm-math-fixer-prompt-button');
     const toggle = document.querySelector('#elm-math-fixer-toggle');
+    const rect = toggle.getBoundingClientRect();
     return {
       promptHidden: getComputedStyle(prompt).display === 'none',
-      radioCount: toggle.querySelectorAll('.elm-mf-mode').length,
-      groupVisible: getComputedStyle(toggle).display !== 'none'
+      powerIconVisible: getComputedStyle(toggle.querySelector('.elm-mf-power-icon')).display !== 'none',
+      labelHidden: getComputedStyle(toggle.querySelector('.elm-mf-switch-label')).display === 'none',
+      trackHidden: getComputedStyle(toggle.querySelector('.elm-mf-switch-track')).display === 'none',
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      switchVisible: getComputedStyle(toggle).display !== 'none'
     };
   });
   assert(narrow.promptHidden, 'prompt launcher should be hidden when the sidebar is unavailable');
-  assert(narrow.radioCount === 3 && narrow.groupVisible,
-    'narrow layout did not keep the three-segment Fixer control visible');
+  assert(narrow.powerIconVisible && narrow.labelHidden && narrow.trackHidden && narrow.switchVisible,
+    'narrow layout did not switch the Fixer control into compact power-icon mode');
+  assert(narrow.width === 42 && narrow.height === 42,
+    `narrow compact switch size unexpected: ${narrow.width}x${narrow.height}`);
 
   await page.close();
   return { wide: result, narrow };
@@ -1376,17 +1391,21 @@ async function runNoTopBarControlsTest(browser) {
 
   const result = await page.evaluate(() => {
     const toggle = document.querySelector('#elm-math-fixer-toggle');
+    const rect = toggle?.getBoundingClientRect();
     return {
       compact: toggle?.classList.contains('elm-mf-compact'),
       fallback: toggle?.classList.contains('elm-mf-fallback'),
-      radioCount: toggle?.querySelectorAll('.elm-mf-mode').length,
+      powerIconVisible: Boolean(toggle && getComputedStyle(toggle.querySelector('.elm-mf-power-icon')).display !== 'none'),
+      width: Math.round(rect?.width || 0),
+      height: Math.round(rect?.height || 0),
       positionFixed: getComputedStyle(toggle).position === 'fixed',
       inComposer: Boolean(toggle?.closest('.composer')),
       inBanner: Boolean(toggle?.closest('.banner'))
     };
   });
-  assert(result.compact && result.fallback && result.radioCount === 3 && result.positionFixed,
-    'a missing top bar did not fall back to the compact Fixer control');
+  assert(result.compact && result.fallback && result.powerIconVisible && result.positionFixed &&
+    result.width === 42 && result.height === 42,
+    'a missing top bar did not fall back to the compact power-icon Fixer control');
   assert(!result.inComposer,
     'without top bar controls the Fixer switch was inserted into the chat input bar');
   assert(!result.inBanner,
@@ -1657,7 +1676,7 @@ async function runStreamingToggleTests(browser) {
     document.querySelector('#stream-main').appendChild(p);
   });
   await page.waitForTimeout(600);
-  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click());
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
   await page.waitForTimeout(600);
   const burstOff = await page.evaluate(() => ({
     enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
@@ -1665,7 +1684,7 @@ async function runStreamingToggleTests(browser) {
   }));
   assert(burstOff.enabled === false, 'single-burst toggle off did not flip state instantly');
   assert(burstOff.blocks === 0, 'single-burst toggle off was wrongly deferred by the quiet gate');
-  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="fast"]').click());
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
   await page.waitForTimeout(800);
 
   // Sustained streaming: rapid token growth + top-bar send->stop swap mid-stream,
@@ -1693,7 +1712,7 @@ async function runStreamingToggleTests(browser) {
     })();
   });
   await page.waitForTimeout(550);
-  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click());
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
   const midStream = await page.evaluate(() => ({
     enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
     connected: Boolean(document.querySelector('#elm-math-fixer-toggle')?.isConnected),
@@ -1718,10 +1737,10 @@ async function runStreamingToggleTests(browser) {
   assert(afterQuiet.blocks === 0 && afterQuiet.wrappers === 0 && afterQuiet.chains === 0,
     'streaming toggle off did not restore the original DOM after quiet');
 
-  // Rapid re-click guard: off->on quickly ends in the last state with content matching.
+  // Rapid re-click guard: off->on->off quickly ends in the last state with content matching.
   await page.evaluate(() => {
-    document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="fast"]').click();
-    document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click();
+    document.querySelector('#elm-math-fixer-toggle').click();
+    document.querySelector('#elm-math-fixer-toggle').click();
   });
   await page.waitForTimeout(2500);
   const rapid = await page.evaluate(() => ({
@@ -1795,7 +1814,7 @@ async function runScrollPinTests(browser) {
   });
   assert(centerId, 'could not find a center anchor paragraph');
   await page.waitForTimeout(200);
-  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click());
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
   await page.waitForTimeout(2600);
   const centerVisible = await page.evaluate((id) => {
     const scroller = document.querySelector('#chat-scroll');
@@ -1831,12 +1850,16 @@ async function runScrollPinTests(browser) {
     `short-content fixture invalid: max=${shortBefore.max}, top=${shortBefore.top}`);
   // Normalize to OFF first (repairs cleared), then top-anchored OFF->ON.
   await page.evaluate(() => {
-    document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]').click();
+    if (globalThis.ELMMathFixerUI.isFixerEnabled()) {
+      document.querySelector('#elm-math-fixer-toggle').click();
+    }
   });
   await page.waitForTimeout(2600);
   await page.evaluate(() => {
     document.querySelector('#chat-scroll').scrollTop = 0;
-    document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="fast"]').click();
+    if (!globalThis.ELMMathFixerUI.isFixerEnabled()) {
+      document.querySelector('#elm-math-fixer-toggle').click();
+    }
   });
   await page.waitForTimeout(2600);
   const shortAfter = await page.evaluate(() => {
@@ -1971,7 +1994,7 @@ async function runToggleGateTests(browser) {
       restoredBlocks: result.restored.blocks,
       modernSidebar: modern.wide.promptInSidebar,
       toggleBeforeChatIcon: modern.wide.toggleBeforeChatIcon,
-      compactFixer: modern.narrow.radioCount,
+      compactFixer: modern.narrow.powerIconVisible,
       fallbackToggle: noControls.compact,
       searchAnchorParent: searchAnchor.parent,
       welcomeDocked: welcome.toggleNext === 'chat-icon',
