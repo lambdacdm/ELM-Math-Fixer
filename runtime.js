@@ -10,7 +10,7 @@
   const QUIET_MS = 1500;
   const QUIET_POLL_MS = 200;
   const QUIET_MAX_WAIT_MS = 8000;
-  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc, .elm-mf-user-copy, .elm-mf-user-copy-slot, #elm-math-fixer-workspace';
+  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc, .elm-mf-user-copy, .elm-mf-user-copy-slot, #elm-math-fixer-workspace, .elm-mf-nav-curtain';
   const OBSERVER_OPTIONS = {
     childList: true,
     characterData: true,
@@ -542,7 +542,7 @@
   function handleMutation(mutation) {
     const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
     const workspaceSelector = `#${UI.workspaceId || 'elm-math-fixer-workspace'}`;
-    const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot`;
+    const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
     const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
     if (isIgnoredUiNode(mutation.target)) return;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];

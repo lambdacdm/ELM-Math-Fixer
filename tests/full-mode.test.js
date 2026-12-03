@@ -1974,10 +1974,24 @@ async function setupPage(browser, apiHandler) {
       document.querySelector('main').prepend(nb);
     });
     await wsPage.click('#elm-math-fixer-workspace .elm-mf-ws-back');
+    const curtainCheck = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const curtain = document.querySelector('.elm-mf-nav-curtain');
+      return {
+        hidden: ws?.hidden === true,
+        nativeClicked: window.__nativeBackClicked === true,
+        hasCurtain: Boolean(curtain),
+        pointerEvents: curtain ? getComputedStyle(curtain).pointerEvents : null
+      };
+    });
+    assert(
+      curtainCheck.hidden && curtainCheck.nativeClicked && curtainCheck.hasCurtain && curtainCheck.pointerEvents === 'none',
+      `Back transition curtain check failed: ${JSON.stringify(curtainCheck)}`
+    );
     await wsPage.waitForFunction(
-      () => document.querySelector('#elm-math-fixer-workspace')?.hidden === true && window.__nativeBackClicked === true,
+      () => document.querySelectorAll('.elm-mf-nav-curtain').length === 0,
       null,
-      { timeout: 3000 }
+      { timeout: 2000 }
     );
 
     await wsPage.click('#elm-math-fixer-toggle');

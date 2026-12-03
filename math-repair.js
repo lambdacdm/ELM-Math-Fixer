@@ -1400,7 +1400,7 @@
   // removed), so the anchor's element identity survives both directions.
   const SCROLL_ANCHOR_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th';
   const SCROLL_ANCHOR_SKIP_SELECTOR =
-    '#elm-math-fixer-toggle, #elm-math-fixer-prompt-button, #elm-math-fixer-prompt-panel, #elm-math-fixer-dev-panel, #elm-math-fixer-workspace';
+    '#elm-math-fixer-toggle, #elm-math-fixer-prompt-button, #elm-math-fixer-prompt-panel, #elm-math-fixer-dev-panel, #elm-math-fixer-workspace, .elm-mf-nav-curtain';
   // A scroller within this distance of its maximum counts as pinned to the
   // bottom (chat follow mode). Restores re-pin instead of anchor-correcting.
   const BOTTOM_PIN_TOLERANCE_PX = 40;

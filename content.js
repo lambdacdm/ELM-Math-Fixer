@@ -1104,9 +1104,9 @@
       const restore = (options) => {
         const run = () => {
           try {
-            removeUserCopyButtons();
+            ensureUserCopyButtons();
           } catch {
-            // Best-effort copy-button cleanup.
+            // Best-effort copy-button update.
           }
           try {
             FULL_REPAIR?.restoreAllFull?.();
@@ -2937,6 +2937,60 @@
 
   // ---- Workspace Shell ----
 
+  function showNavTransitionCurtain(snapshot) {
+    document.querySelectorAll('.elm-mf-nav-curtain').forEach((el) => el.remove());
+    if (!document.body || !snapshot) return null;
+
+    const curtain = document.createElement('div');
+    curtain.className = 'elm-mf-nav-curtain';
+    curtain.setAttribute('aria-hidden', 'true');
+    curtain.style.top = snapshot.top || '0px';
+    curtain.style.left = snapshot.left || '0px';
+    curtain.style.right = snapshot.right || '0px';
+    if (snapshot.backgroundColor) curtain.style.backgroundColor = snapshot.backgroundColor;
+    if (snapshot.borderTopLeftRadius && snapshot.borderTopLeftRadius !== '0px') {
+      curtain.style.borderTopLeftRadius = snapshot.borderTopLeftRadius;
+      curtain.style.borderTopRightRadius = snapshot.borderTopRightRadius || snapshot.borderTopLeftRadius;
+    }
+    document.body.appendChild(curtain);
+
+    const startUrl = location.href;
+    let dismissed = false;
+    let urlPoll = null;
+    let hardTimer = null;
+    let settleTimer = null;
+    let removeTimer = null;
+
+    const fadeAndRemove = () => {
+      if (dismissed) return;
+      dismissed = true;
+      if (urlPoll !== null) clearInterval(urlPoll);
+      if (hardTimer !== null) clearTimeout(hardTimer);
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      urlPoll = null;
+      hardTimer = null;
+      settleTimer = null;
+      curtain.style.opacity = '0';
+      removeTimer = setTimeout(() => {
+        curtain.remove();
+        removeTimer = null;
+      }, 120);
+    };
+
+    urlPoll = setInterval(() => {
+      if (location.href !== startUrl) {
+        if (urlPoll !== null) {
+          clearInterval(urlPoll);
+          urlPoll = null;
+        }
+        settleTimer = setTimeout(fadeAndRemove, 60);
+      }
+    }, 40);
+
+    hardTimer = setTimeout(fadeAndRemove, 280);
+    return curtain;
+  }
+
   function renderWorkspaceActiveTab(workspace) {
     const el = workspace || document.getElementById(WORKSPACE_ID);
     if (!el) return;
@@ -2975,9 +3029,21 @@
     backBtn.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      const ws = document.getElementById(WORKSPACE_ID);
+      const snapshot = ws
+        ? {
+          top: ws.style.top || '0px',
+          left: ws.style.left || '0px',
+          right: ws.style.right || '0px',
+          backgroundColor: ws.style.backgroundColor || '',
+          borderTopLeftRadius: ws.style.borderTopLeftRadius || '',
+          borderTopRightRadius: ws.style.borderTopRightRadius || ''
+        }
+        : null;
       toggleWorkspace(false);
       const nativeBack = findNativeBackToChatControl();
       if (nativeBack) {
+        if (snapshot) showNavTransitionCurtain(snapshot);
         try {
           nativeBack.click();
         } catch {
