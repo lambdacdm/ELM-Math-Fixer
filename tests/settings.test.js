@@ -200,6 +200,28 @@ function loadSettingsEnv() {
   // S3: Parameterized \operatorname{#1} exports as \newcommand[1], never \DeclareMathOperator.
   const s3Preamble = S.formatMacrosAsPreamble([{ name: '\\op', expansion: '\\operatorname{#1}', enabled: true }]);
   assert(s3Preamble === '\\newcommand{\\op}[1]{\\operatorname{#1}}', `S3 mis-exported parameterized operatorname: ${s3Preamble}`);
+
+  // R6: Multi-line active directives with interspersed comments and multi-line commented disabled macros.
+  const r6Preamble = [
+    '\\newcommand{\\Act}',
+    '% \\newcommand{\\InsideComment}{\\mathbb{B}}',
+    '{\\mathbb{A}}',
+    '% \\newcommand{\\StandaloneDis}{\\mathbb{C}}',
+    '% \\newcommand{\\MultiDis}',
+    '% {\\mathbb{R}}',
+    '% \\newcommand{\\ArgDis}[1]',
+    '% {\\left|#1\\right|}'
+  ].join('\n');
+  const r6Parsed = S.parsePreambleToMacros(r6Preamble);
+  assert(r6Parsed.errors.length === 0, `R6 preamble reported unexpected errors: ${JSON.stringify(r6Parsed.errors)}`);
+  assert(
+    r6Parsed.macros.length === 4 &&
+    r6Parsed.macros.some((m) => m.name === '\\Act' && m.expansion === '\\mathbb{A}' && m.enabled === true) &&
+    r6Parsed.macros.some((m) => m.name === '\\StandaloneDis' && m.expansion === '\\mathbb{C}' && m.enabled === false) &&
+    r6Parsed.macros.some((m) => m.name === '\\MultiDis' && m.expansion === '\\mathbb{R}' && m.enabled === false) &&
+    r6Parsed.macros.some((m) => m.name === '\\ArgDis' && m.expansion === '\\left|#1\\right|' && m.enabled === false),
+    `R6 preamble dropped or corrupted directives: ${JSON.stringify(r6Parsed.macros)}`
+  );
 }
 
 console.log('Settings tests passed.');

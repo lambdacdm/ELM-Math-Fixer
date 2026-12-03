@@ -293,7 +293,7 @@
   }
 
   function normalizeMathBackslashes(text) {
-    const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\r\n]*?\$/g;
+    const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?:\\.|[^$\\\r\n])*?\$/g;
     return text.replace(pattern, (segment) => {
       if (/^\\{2,}[\[\(]/.test(segment)) {
         return normalizeDoubledDelimiterSegment(segment);
@@ -335,7 +335,7 @@
   }
 
   function normalizeMathDelimiterWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     return text.replace(pattern, (segment) => {
       const length = segment.startsWith('$$') ? 2 : 1;
       if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
@@ -346,7 +346,7 @@
   }
 
   function protectMathBoundaryWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     const characters = text.split('');
     let match;
     while ((match = pattern.exec(text)) !== null) {
@@ -387,7 +387,7 @@
     }
 
     const result = (() => {
-      const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
+      const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
       const ranges = [];
       let found = false;
       let match;

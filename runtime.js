@@ -102,7 +102,9 @@
 
   function scan(roots = [document], refreshUi = true, options = {}) {
     return runUnobserved(() => {
-      if (refreshUi) UI.ensurePromptLauncher();
+      const urlChanged = handleUrlChangeIfNeeded();
+      const effectiveRoots = urlChanged ? [document] : roots;
+      if (refreshUi || urlChanged) UI.ensurePromptLauncher();
       const mode = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
       if (mode === 'off') {
         clearQuietUpgradeTimer();
@@ -121,7 +123,7 @@
         return;
       }
 
-      const jobs = collectScanJobs(roots);
+      const jobs = collectScanJobs(effectiveRoots);
       log('matched scan jobs:', jobs.length);
       if (mode === 'full' && FULL && RAW) {
         return scanFullJobs(jobs, options);
@@ -323,9 +325,9 @@
   // to Full once raw text arrives and the page is quiet.
   function scanFullJobs(jobs, options = {}) {
     if (jobs.length === 0) {
-      // No math containers in this scan: leave the degraded dot untouched.
-      // Clearing here is what made the dot flicker on unrelated UI ticks
-      // (e.g. top-bar hover re-renders with zero math jobs).
+      // Prune disconnected containers without clearing active live ones:
+      // unrelated UI ticks with 0 math jobs must not flicker the degraded dot.
+      if (degradedContainers.size > 0) syncPageDegradedState(false);
       return;
     }
     if (!isMathQuiet()) {
@@ -356,7 +358,7 @@
       });
     }
     const forceRaw = options.rawForce === true || (options.rawForce === 'auto' && sawMathMutationWhileOff);
-    sawMathMutationWhileOff = false;
+    if (forceRaw) sawMathMutationWhileOff = false;
     const scanUrl = location.href;
     const fetchStart = nowMs();
     let ensure;
@@ -389,6 +391,32 @@
           if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
           const renderStart = nowMs();
         if (!cache) {
+          let activeKey = null;
+          let inflightActive = false;
+          try {
+            activeKey = RAW.getCacheKey?.() || null;
+            inflightActive = Boolean(RAW.hasInflight?.());
+          } catch {
+            activeKey = null;
+            inflightActive = false;
+          }
+          if (activeKey || inflightActive) {
+            const liveContainers = jobs.map((job) => job.container).filter((el) => {
+              try {
+                return Boolean(el && el.isConnected);
+              } catch {
+                return false;
+              }
+            });
+            if (liveContainers.length > 0) {
+              Promise.resolve().then(() => {
+                if (location.href !== scanUrl) return;
+                if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+                scan(liveContainers, false, { rawForce: false });
+              });
+            }
+            return;
+          }
           jobs.forEach(({ container, roots: affectedRoots }) => {
             if (!container.isConnected) return;
             restoreFullBeforeFast(container);
@@ -441,11 +469,13 @@
           paired = null;
         }
         const rawFor = (container) => {
-          try {
-            const hit = paired && paired.get(container);
-            if (hit && hit.raw) return hit.raw;
-          } catch {
-            // fall through to legacy lookup
+          if (paired && typeof paired.get === 'function') {
+            try {
+              const hit = paired.get(container);
+              return hit && hit.raw ? hit.raw : null;
+            } catch {
+              return null;
+            }
           }
           try {
             return RAW.getRawForContainer(container);
@@ -532,16 +562,17 @@
           decisions.push(entry);
         });
         const renderMs = roundMs(nowMs() - renderStart);
+        const pageDegraded = syncPageDegradedState(degraded);
         const shouldRecordAndRefresh =
           anyWorkDone ||
           options.explicitRescan === true ||
           perfStats.scans === 0 ||
           !lastScanReport ||
-          lastScanReport.degraded !== degraded;
-        syncPageDegradedState(degraded);
+          lastScanReport.kind !== 'full' ||
+          lastScanReport.degraded !== pageDegraded;
         if (shouldRecordAndRefresh) {
           recordPerfTiming('full', renderMs, fetchMs);
-          recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, renderMs, fetchMs, decisions });
+          recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded: pageDegraded, renderMs, fetchMs, decisions });
           UI.refreshOpenDevViews?.();
         }
         });
@@ -830,6 +861,7 @@
     pendingSettleScan = true;
     pendingSettleRawForce = true;
     queuedSettleRawForce = false;
+    pendingUiRefresh = true;
     try {
       RAW?.clearCache?.();
     } catch {
@@ -902,6 +934,7 @@
         clearTimeout(settleTimer);
         settleTimer = setTimeout(() => {
           settleTimer = null;
+          if (drainObserverRecords(true)) return;
           const settleTargets = pendingSettleFullDoc
             ? [document]
             : Array.from(pendingSettleRoots).filter((container) => container?.isConnected);
@@ -909,7 +942,6 @@
           pendingSettleRoots.clear();
           pendingSettleFullDoc = false;
           queuedSettleRawForce = false;
-          drainObserverRecords(true);
           if (settleTargets.length === 0) return;
           runUnobserved(() => {
             // Settle pass refreshes the raw cache only when math content or
@@ -950,6 +982,15 @@
   log('runtime module loaded');
   scan();
   observePage();
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('popstate', () => {
+      if (handleUrlChangeIfNeeded()) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+        scheduleDebouncedScan();
+      }
+    });
+  }
 
   // The Fixer UI is normally created by the first mutation-driven scan, but a
   // quiet SPA bootstrap (network wait, framework init) can delay that by

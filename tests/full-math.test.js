@@ -216,4 +216,13 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   assert(matched.length === 1 && matched[0].fence.lang === 'python', `matchCodeBlocks failed to use <code> or non-fixable lang: ${JSON.stringify(matched)}`);
 }
 
+// 17. R4: Mid-line blockquote fence respects quoteDepth, and stray ~~~word does not swallow doc.
+{
+  const quoteMid = maths('> prose ```python\n> print(1)\n> ```\nAfter $y_2$ end.');
+  assert(JSON.stringify(quoteMid.map((i) => i.body)) === JSON.stringify(['y_2']), `blockquote mid-line fence swallowed prose: ${JSON.stringify(quoteMid)}`);
+
+  const strayTilde = maths('Operator ~~~not\nFormula $z_3$ end.');
+  assert(JSON.stringify(strayTilde.map((i) => i.body)) === JSON.stringify(['z_3']), `stray ~~~word swallowed formula: ${JSON.stringify(strayTilde)}`);
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

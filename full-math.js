@@ -130,15 +130,15 @@
         lang
       };
     }
-    // Support mid-line opening fences that carry an explicit language tag (e.g.
-    // "prose ```python\n...") without letting bare trailing backticks swallow text.
-    const midMatch = line.match(/(`{3,}|~{3,})([A-Za-z0-9_.+#-]+)[ \t]*$/);
+    // Support mid-line opening backtick fences that carry an explicit language
+    // tag (e.g. "prose ```python\n...") while respecting blockquote depth.
+    const midMatch = line.match(/(?:^|[\s>])(`{3,})([A-Za-z0-9_.+#-]+)[ \t]*$/);
     if (midMatch) {
-      const idx = midMatch.index;
-      if (idx > 0 && line[idx - 1] === midMatch[1][0]) return null;
+      const tickOffset = midMatch[0].indexOf('`');
+      const idx = midMatch.index + tickOffset;
       return {
         offsetInLine: idx,
-        quoteDepth: 0,
+        quoteDepth: countQuotePrefix(line),
         fenceChar: midMatch[1][0],
         openLen: midMatch[1].length,
         lang: midMatch[2].toLowerCase()

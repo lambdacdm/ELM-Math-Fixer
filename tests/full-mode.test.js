@@ -2395,6 +2395,113 @@ async function setupPage(browser, apiHandler) {
       'pressing Escape did not close Alt+click diagnostics popup'
     );
 
+    // Batch 4A regressions: R1 (gaps -> full-doc upgrade), L2 (no claimedReplies steal),
+    // R3 (KaTeX 0.19.1 boundary probes), UC1 (strip hidden/button from copy + Ctrl+A), R8 (Esc layering).
+    const batch4aModeCheck = await wsPage.evaluate(async () => {
+      // R1: Container with nested per-gap .elm-math-full-original upgrades cleanly to .elm-math-full-doc.
+      const r1Host = document.createElement('section');
+      r1Host.className = 'markdown';
+      r1Host.innerHTML = '<p>长正文锚点甲乙丙丁戊己庚辛 <span class="elm-math-full-original" style="display:none">$x_1$</span><span class="elm-math-full-rendered">x_1</span> 后续内容。</p>';
+      document.querySelector('main').appendChild(r1Host);
+      const r1Raw = '长正文锚点甲乙丙丁戊己庚辛 $x_1$ 后续内容。';
+      const r1Status = globalThis.ELMMathFixerFullDoc.renderContainerDoc(r1Host, r1Raw, 'r1-key');
+      const r1HasDoc = Boolean(r1Host.querySelector(':scope > .elm-math-full-doc'));
+      r1Host.remove();
+      if (r1Status !== 'rendered' || !r1HasDoc) {
+        return { ok: false, reason: `R1 blocked full-doc upgrade: status=${r1Status}, hasDoc=${r1HasDoc}` };
+      }
+
+      // R3 + UC1: KaTeX 0.19.1 start \u200b / end .katex-mathml boundary probes & HTML copy stripping.
+      const copyHost = document.createElement('section');
+      copyHost.className = 'markdown';
+      const htmlA = globalThis.katex.renderToString('x_1', { throwOnError: false });
+      const htmlB = globalThis.katex.renderToString('\\frac{a}{b}', { throwOnError: false });
+      copyHost.innerHTML = `<p id="r3-p">Before ${htmlA} middle ${htmlB} after <button type="button">Copy</button><span hidden>$secret$</span></p>`;
+      document.querySelector('main').appendChild(copyHost);
+      const pEl = copyHost.querySelector('#r3-p');
+      const firstVlist = pEl.querySelectorAll('.katex')[0].querySelector('.katex-html .vlist-s');
+      const secondHtml = pEl.querySelectorAll('.katex')[1].querySelector('.katex-html');
+      const midText = Array.from(pEl.childNodes).find((n) => n.nodeType === 3 && n.nodeValue.includes('middle'));
+      const r3Range = document.createRange();
+      r3Range.setStart(firstVlist.firstChild, 0);
+      r3Range.setEnd(secondHtml, 0);
+      const sel = globalThis.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r3Range);
+      const dt1 = new DataTransfer();
+      const ev1 = new ClipboardEvent('copy', { clipboardData: dt1, cancelable: true });
+      document.dispatchEvent(ev1);
+      if (ev1.defaultPrevented) {
+        copyHost.remove();
+        return { ok: false, reason: `R3 boundary probe pulled unselected katex: plain=${dt1.getData('text/plain')}` };
+      }
+
+      const ucRange = document.createRange();
+      ucRange.selectNodeContents(pEl);
+      sel.removeAllRanges();
+      sel.addRange(ucRange);
+      const dt2 = new DataTransfer();
+      const ev2 = new ClipboardEvent('copy', { clipboardData: dt2, cancelable: true });
+      document.dispatchEvent(ev2);
+      sel.removeAllRanges();
+      copyHost.remove();
+      const copiedHtml = dt2.getData('text/html');
+      if (!ev2.defaultPrevented || copiedHtml.includes('<button') || copiedHtml.includes('$secret$')) {
+        return { ok: false, reason: `UC1 leaked button or hidden node into HTML: ${copiedHtml}` };
+      }
+
+      // L2: Two containers where Batch leaves second duplicate unmatched must NOT steal claimed reply via rawFor.
+      const savedFetch = globalThis.fetch;
+      const prevFixerEnabled = globalThis.ELMMathFixerUI.isFixerEnabled();
+      globalThis.ELMMathFixerUI.setFixerEnabled(true);
+      const DUP_RAW = '重复消息拦截测试中文指纹甲乙丙丁戊己庚辛 $m_1$ 结束。';
+      globalThis.fetch = async () => ({
+        status: 200,
+        json: async () => ({ chatId: 'chat-l2', reply: [{ id: 'l2-1', reply: DUP_RAW, replyType: 'assistant' }] })
+      });
+      globalThis.ELMMathFixerRaw.clearCache();
+      await globalThis.ELMMathFixerRaw.ensureRaw({ force: true });
+      const d1 = document.createElement('section');
+      const d2 = document.createElement('section');
+      d1.className = 'markdown';
+      d2.className = 'markdown';
+      d1.innerHTML = '<p>重复消息拦截测试中文指纹甲乙丙丁戊己庚辛 <span>m_1</span> 结束。</p>';
+      d2.innerHTML = '<p>重复消息拦截测试中文指纹甲乙丙丁戊己庚辛 <span>m_2</span> 结束。</p>';
+      document.querySelector('main').append(d1, d2);
+      await new Promise((resolve) => {
+        if (typeof globalThis.ELMMathFixerRuntime?.runWhenMathQuiet === 'function') {
+          globalThis.ELMMathFixerRuntime.runWhenMathQuiet(resolve);
+        } else {
+          resolve();
+        }
+      });
+      await globalThis.ELMMathFixerRuntime.scan([d1, d2], false);
+      const d1Doc = Boolean(d1.querySelector(':scope > .elm-math-full-doc'));
+      const d2Doc = Boolean(d2.querySelector(':scope > .elm-math-full-doc'));
+      d1.remove();
+      d2.remove();
+      globalThis.fetch = savedFetch;
+      globalThis.ELMMathFixerUI.setFixerEnabled(prevFixerEnabled);
+      if (!d1Doc || d2Doc) {
+        return { ok: false, reason: `L2 duplicate container stole claimed reply: d1Doc=${d1Doc}, d2Doc=${d2Doc}` };
+      }
+      return { ok: true };
+    });
+    assert(batch4aModeCheck.ok, batch4aModeCheck.reason);
+
+    // R8: Stacked Workspace + Dev Panel -> first Escape closes ONLY Dev Panel, second closes Workspace.
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    await wsPage.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
+    await wsPage.keyboard.press('Escape');
+    const escLayer1 = await wsPage.evaluate(() => ({
+      popupHidden: document.querySelector('#elm-math-fixer-dev-panel')?.hidden === true,
+      wsOpen: document.querySelector('#elm-math-fixer-workspace')?.hidden === false
+    }));
+    assert(escLayer1.popupHidden && escLayer1.wsOpen, `R8 first Escape closed wrong layers: ${JSON.stringify(escLayer1)}`);
+    await wsPage.keyboard.press('Escape');
+    const escLayer2 = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace')?.hidden === true);
+    assert(escLayer2, 'R8 second Escape did not close Workspace');
+
     // UI17: "+ Add macro" in Table view updates the header summary pill immediately before typing.
     await wsPage.click('#elm-math-fixer-prompt-button');
     await wsPage.click('#elm-math-fixer-workspace [data-tab="macros"]');

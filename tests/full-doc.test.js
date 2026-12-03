@@ -388,6 +388,21 @@ check(
 
   // FD5: Escaped protocol-relative URL must not bypass isSafeUrl.
   assert(!doc.renderDocHtml('[click](/\\/evil.com)').includes('<a '), 'FD5 allowed protocol-relative /\\/ link');
+
+  // R9: Escaped backtick in table cell must not open code span or swallow pipe.
+  const r9Html = doc.renderDocHtml('| A | B |\n| - | - |\n| \\`x | y\\` |');
+  assert(r9Html.includes('<td>`x</td><td>y`</td>'), `R9 escaped backtick broke table cells: ${r9Html}`);
+
+  // MM3: Escaped \$ inside inline $...$ validates and normalizes cleanly without weakening MC6.
+  assert(mc.isSafeMixedTextMath('$\\text{\\$5}$') === true, 'MM3 rejected escaped \\$ inside inline math');
+  assert(mc.normalizeMathBackslashes('$\\text{\\$5} + \\\\alpha$') === '$\\text{\\$5} + \\alpha$', 'MM3 stopped backslash normalization at \\$');
+
+  // MM5: Adjacent or CJK-punctuated autolinks remain separate links.
+  const mm5Html = doc.renderDocHtml('参考 <https://a.com>，<https://b.com>');
+  assert(
+    mm5Html.includes('<a href="https://a.com">https://a.com</a>，<a href="https://b.com">https://b.com</a>'),
+    `MM5 merged adjacent autolinks: ${mm5Html}`
+  );
   passed++;
 }
 

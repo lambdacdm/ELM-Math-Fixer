@@ -547,6 +547,28 @@ phase1.then(async () => {
   assert(raw.getRawForContainer(r7BoxB) === R7_B, 'R7 second lookup mismatch');
   assert(raw.getRawForContainer(r7BoxB) === R7_B, 'R7 sticky collided on empty string ID');
 
+  // L1b: Unchanged forced refresh preserves sticky pairing while changed content invalidates it.
+  const STICKY_A = '粘性配对测试甲乙丙丁第一条很长的回复内容在这里';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-sticky', reply: [{ reply: STICKY_A, id: 'st-1' }] })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const stBox = box(STICKY_A);
+  raw.getRawForContainerBatch([stBox]);
+  assert(raw.getPairingReport().decisions[0]?.reason === 'aligned', 'expected initial aligned pairing');
+  await raw.ensureRaw({ force: true });
+  raw.getRawForContainerBatch([stBox]);
+  assert(raw.getPairingReport().decisions[0]?.reason === 'sticky', 'unchanged force refresh invalidated sticky pairing');
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-sticky', reply: [{ reply: STICKY_A + ' updated', id: 'st-1' }] })
+  });
+  await raw.ensureRaw({ force: true });
+  raw.getRawForContainerBatch([stBox]);
+  assert(raw.getPairingReport().decisions[0]?.reason === 'aligned', 'changed content must invalidate old sticky pairing');
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

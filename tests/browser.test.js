@@ -1087,6 +1087,20 @@ For the depth-one basis, one has
 
     const docCode = document.querySelector('#code-block-doc-case code');
     docCode.textContent = '\\\\author{} and $\\\\frac{1}{2}$';
+
+    // Batch 4A fast-repair regressions: R2 (rescued-code + split $$), R5 (HTML tag splitting paren),
+    // FR1 (nested ^{2} in eaten \frac), FR2 (loose list double render), FR3 (<code>$HOME</code> / <code>$PATH</code>).
+    const b4Host = document.createElement('section');
+    b4Host.className = 'markdown';
+    b4Host.id = 'batch4a-fast-host';
+    b4Host.innerHTML = [
+      '<p id="b4-r2">See <code>$a_1$</code> and $$ x +</p><p id="b4-r2-b">y $$</p>',
+      '<p id="b4-r5">See (<strong>Note</strong>) and (\\alpha + \\beta).</p>',
+      '<p id="b4-fr1">Compute (\\frac{x^{2} + 1}{y + 1}).</p>',
+      '<ul id="b4-fr2"><li><p>Let $x = 1$.</p><p>Then $y = 2$.</p></li></ul>',
+      '<p id="b4-fr3-a">Set <code>$HOME</code> in bash.</p><p id="b4-fr3-b">Then export <code>$PATH</code>.</p>'
+    ].join('\n');
+    document.querySelector('main').appendChild(b4Host);
   });
   await page.waitForTimeout(700);
 
@@ -1100,7 +1114,17 @@ For the depth-one basis, one has
     streamedSplitBlocks: document.querySelectorAll('#streamed-inline-split-case > .elm-math-rescued-block').length,
     streamedSplitKatex: document.querySelectorAll('#streamed-inline-split-case .katex').length,
     streamedNewlineRunRescued: document.querySelectorAll('#streamed-newline-run .elm-math-rescued-text').length,
-    streamedNewlineRunKatex: document.querySelectorAll('#streamed-newline-run .elm-math-rescued-text .katex').length
+    streamedNewlineRunKatex: document.querySelectorAll('#streamed-newline-run .elm-math-rescued-text .katex').length,
+    b4R2BlockText: document.querySelector('#batch4a-fast-host > .elm-math-rescued-block')?.textContent || '',
+    b4R2KatexCount: document.querySelectorAll('#batch4a-fast-host > .elm-math-rescued-block .katex').length,
+    b4R5KatexCount: document.querySelectorAll('#b4-r5 .katex').length,
+    b4R5HasStrong: Boolean(document.querySelector('#b4-r5 strong')),
+    b4Fr1KatexCount: document.querySelectorAll('#b4-fr1 .katex').length,
+    b4Fr1ErrCount: document.querySelectorAll('#b4-fr1 .katex-error').length,
+    b4Fr2HiddenKatex: document.querySelectorAll('#b4-fr2 .elm-math-hidden-original .katex').length,
+    b4Fr2HiddenNested: document.querySelectorAll('#b4-fr2 .elm-math-hidden-original .elm-math-hidden-original').length,
+    b4Fr3Blocks: document.querySelectorAll('#batch4a-fast-host > .elm-math-rescued-block').length,
+    b4Fr3CodeCount: document.querySelectorAll('#b4-fr3-a code, #b4-fr3-b code').length
   }));
   assert(afterMutation.setextBlocks === 1, 'repeated scanning duplicated a display formula');
   assert(afterMutation.lateRendered > 0, 'incrementally added math was not processed');
@@ -1114,6 +1138,18 @@ For the depth-one basis, one has
     `a streaming inline formula split across h1/p was not rescued on rescan: blocks ${afterMutation.streamedSplitBlocks}, katex ${afterMutation.streamedSplitKatex}`);
   assert(afterMutation.streamedNewlineRunRescued === 1 && afterMutation.streamedNewlineRunKatex > 0,
     `a streaming formula split across text nodes with a newline was not rescued: rescued ${afterMutation.streamedNewlineRunRescued}, katex ${afterMutation.streamedNewlineRunKatex}`);
+  assert(
+    afterMutation.b4R2KatexCount >= 2 && !afterMutation.b4R2BlockText.includes('a_1a_1'),
+    `R2 failed: block=${afterMutation.b4R2BlockText}, katex=${afterMutation.b4R2KatexCount}`
+  );
+  assert(afterMutation.b4R5KatexCount >= 1 && afterMutation.b4R5HasStrong,
+    `R5 failed on HTML split paren: katex=${afterMutation.b4R5KatexCount}, strong=${afterMutation.b4R5HasStrong}`);
+  assert(afterMutation.b4Fr1KatexCount === 1 && afterMutation.b4Fr1ErrCount === 0,
+    `FR1 failed on \\frac{x^{2}+1}{y+1}: katex=${afterMutation.b4Fr1KatexCount}, err=${afterMutation.b4Fr1ErrCount}`);
+  assert(afterMutation.b4Fr2HiddenKatex === 0 && afterMutation.b4Fr2HiddenNested === 0,
+    `FR2 double-rendered inside hidden original: katex=${afterMutation.b4Fr2HiddenKatex}, nested=${afterMutation.b4Fr2HiddenNested}`);
+  assert(afterMutation.b4Fr3Blocks === 1 && afterMutation.b4Fr3CodeCount === 2,
+    `FR3 corrupted <code>$HOME</code>/<code>$PATH</code>: blocks=${afterMutation.b4Fr3Blocks}, codes=${afterMutation.b4Fr3CodeCount}`);
 
   const settleCatchUp = await page.evaluate(async () => {
     const section = document.createElement('section');
@@ -1220,6 +1256,7 @@ For the depth-one basis, one has
     codeBlockLatexEnvUnescapedLeft: document.querySelectorAll('#code-block-latex-env code.elm-math-code-unescaped').length,
     boundarySpacers: document.querySelectorAll('.elm-math-boundary-space').length,
     nativeBraceRepairs: document.querySelectorAll('.elm-math-native-brace-repair').length,
+    codeBlockDocRestored: document.querySelector('#code-block-doc-case code')?.textContent,
     nativeBraceOriginal: document.querySelector('#native-paired-braces annotation[encoding="application/x-tex"]')?.textContent,
     localChains: document.querySelectorAll('.elm-math-local-chain').length,
     mispairedNativeOriginal: document.querySelectorAll('#mispaired-native .katex').length,
@@ -1260,6 +1297,8 @@ For the depth-one basis, one has
     'turning Fixer off did not restore an undefined-command local repair');
   assert(restored.nativeBraceOriginal === 'S=\\\\{(\\mathfrak{p})\\\\}',
     'turning Fixer off did not restore native doubled set braces');
+  assert(restored.codeBlockDocRestored === '\\\\author{} and $\\\\frac{1}{2}$',
+    `FR6d turning Fixer off reverted updated code block to stale chunk: ${restored.codeBlockDocRestored}`);
 
   await page.close();
   return { initial, afterMutation, restored };

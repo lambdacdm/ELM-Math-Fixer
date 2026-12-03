@@ -1248,20 +1248,28 @@
 
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return;
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Fall through to execCommand fallback when Clipboard API rejects (e.g. expired activation).
+      }
     }
 
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
     textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
     document.body.appendChild(textarea);
+    textarea.focus?.({ preventScroll: true });
     textarea.select();
 
     try {
-      document.execCommand('copy');
+      const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+      if (!ok) throw new Error('execCommand copy returned false');
     } finally {
       textarea.remove();
     }
@@ -1419,6 +1427,7 @@
         }
       }
 
+      const stripZeroWidth = (value) => String(value || '').replace(/[\u200b-\u200d\ufeff]/g, '').trim();
       const expanded = range.cloneRange();
       const startEl = expanded.startContainer?.nodeType === 1
         ? expanded.startContainer
@@ -1426,10 +1435,12 @@
       const startKatex = startEl?.closest?.('.katex-display, .katex');
       if (startKatex) {
         const outerStart = startKatex.closest('.katex-display') || startKatex;
+        const startHtml = outerStart.querySelector?.('.katex-html') || outerStart;
+        const probeEnd = startHtml.contains(expanded.startContainer) ? startHtml : outerStart;
         const probe = document.createRange();
         probe.setStart(expanded.startContainer, expanded.startOffset);
-        probe.setEndAfter(outerStart);
-        if (probe.collapsed || !(probe.toString() || '').trim()) {
+        probe.setEndAfter(probeEnd);
+        if (probe.collapsed || !stripZeroWidth(probe.toString())) {
           expanded.setStartAfter(outerStart);
         } else {
           expanded.setStartBefore(outerStart);
@@ -1442,10 +1453,15 @@
       const endKatex = endEl?.closest?.('.katex-display, .katex');
       if (endKatex) {
         const outerEnd = endKatex.closest('.katex-display') || endKatex;
+        const endHtml = outerEnd.querySelector?.('.katex-html') || null;
         const probe = document.createRange();
-        probe.setStartBefore(outerEnd);
+        if (endHtml && endHtml.contains(expanded.endContainer)) {
+          probe.setStart(endHtml, 0);
+        } else {
+          probe.setStartBefore(outerEnd);
+        }
         probe.setEnd(expanded.endContainer, expanded.endOffset);
-        if (probe.collapsed || !(probe.toString() || '').trim()) {
+        if (probe.collapsed || !stripZeroWidth(probe.toString())) {
           expanded.setEndBefore(outerEnd);
         } else {
           expanded.setEndAfter(outerEnd);
@@ -1456,6 +1472,9 @@
 
       const wrapper = document.createElement('div');
       wrapper.appendChild(expanded.cloneContents());
+      wrapper.querySelectorAll?.(
+        `script, style, button, [hidden], .${USER_COPY_BUTTON_CLASS}, .${USER_COPY_SLOT_CLASS}, #${WORKSPACE_ID}[hidden], #${DEV_PANEL_ID}[hidden]`
+      ).forEach((node) => node.remove());
       const replaced = replaceKatexWithTex(wrapper, delimiters);
       katexCount += replaced;
       plainParts.push(serializeFragmentToPlainText(wrapper));
@@ -1523,12 +1542,15 @@
 
     if (typeof RAW?.ensureRaw === 'function') {
       try {
+        const hadWarmCache = Boolean(typeof RAW.getCacheKey === 'function' && RAW.getCacheKey());
         await RAW.ensureRaw({ force: false });
         raw = lookup();
         if (raw !== null) return raw;
-        await RAW.ensureRaw({ force: true });
-        raw = lookup();
-        if (raw !== null) return raw;
+        if (hadWarmCache) {
+          await RAW.ensureRaw({ force: true });
+          raw = lookup();
+          if (raw !== null) return raw;
+        }
       } catch {
         // Offline/network errors fall through to DOM serialization.
       }
@@ -1965,7 +1987,9 @@
   }
 
   function onWorkspaceKeyDown(event) {
-    if (event.key !== 'Escape') return;
+    if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
+    const devPanel = document.getElementById(DEV_PANEL_ID);
+    if (devPanel && !devPanel.hidden) return;
     const workspace = document.getElementById(WORKSPACE_ID);
     if (!workspace || workspace.hidden) return;
     event.preventDefault();
@@ -3985,7 +4009,7 @@
   }
 
   function onDevPanelKeyDown(event) {
-    if (event.key !== 'Escape') return;
+    if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
     const panel = document.getElementById(DEV_PANEL_ID);
     if (!panel || panel.hidden) return;
     event.preventDefault();
@@ -4031,6 +4055,9 @@
     openFullButton.type = 'button';
     openFullButton.addEventListener('click', () => {
       toggleDevPanel(false);
+      if (workspaceActiveTab === 'macros' && macroViewMode === 'table' && (macroDraftsDirty || macroSaveTimer !== null)) {
+        commitMacroDrafts(true);
+      }
       workspaceActiveTab = 'developer';
       toggleWorkspace(true);
     });
@@ -4111,6 +4138,24 @@
     workspaceId: WORKSPACE_ID,
     devPanelId: DEV_PANEL_ID
   };
+
+  globalThis.ELMMathFixerSettings?.onChange?.((_, meta) => {
+    if (!meta?.fromStorage) return;
+    try {
+      globalThis.ELMMathFixerRuntime?.reapplyForSettingsChange?.({ rerenderMath: Boolean(meta.macrosChanged) });
+    } catch (error) {
+      warn('failed to apply cross-tab settings change:', error);
+    }
+    const workspace = document.getElementById(WORKSPACE_ID);
+    if (workspace && !workspace.hidden) {
+      if (!(workspaceActiveTab === 'macros' && macroDraftsDirty)) {
+        macroDrafts = globalThis.ELMMathFixerSettings?.getMacros?.() || [];
+        macroDraftsDirty = false;
+        renderWorkspaceActiveTab(workspace);
+      }
+    }
+    refreshOpenDevViews();
+  });
 
   log('UI module loaded');
 })();

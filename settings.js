@@ -734,23 +734,32 @@
 
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
-      const activeDepth = normalLines.length > 0
-        ? braceBalanceStats(stripLatexComments(normalLines.join('\n'))).depth
-        : 0;
-      if (activeDepth === 0 && /^\s*%/.test(line)) {
+      let normalReady = true;
+      if (normalLines.length > 0) {
+        const cleanedNormal = stripLatexComments(normalLines.join('\n'));
+        normalReady = braceBalanceStats(cleanedNormal).depth === 0 &&
+          parseDirectiveBlock(cleanedNormal, 0).errors.length === 0;
+      }
+      if (normalReady && /^\s*%/.test(line)) {
         const uncommented = line.replace(/^\s*%+[ \t]?/, '');
         if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
           const collected = [uncommented];
           let j = idx + 1;
-          while (j < lines.length && /^\s*%/.test(lines[j])) {
-            const stats = braceBalanceStats(stripLatexComments(collected.join('\n')));
-            if (stats.sawOpen && stats.depth === 0) break;
-            collected.push(lines[j].replace(/^\s*%+[ \t]?/, ''));
+          let parsed = null;
+          while (j <= lines.length) {
+            const candidate = stripLatexComments(collected.join('\n'));
+            const attempt = parseDirectiveBlock(candidate, idx);
+            if (attempt.errors.length === 0 && attempt.macros.length === 1) {
+              parsed = attempt;
+              break;
+            }
+            if (j >= lines.length || !/^\s*%/.test(lines[j])) break;
+            const nextUncommented = lines[j].replace(/^\s*%+[ \t]?/, '');
+            if (COMMENTED_DIRECTIVE_RE.test(nextUncommented)) break;
+            collected.push(nextUncommented);
             j++;
           }
-          const candidate = stripLatexComments(collected.join('\n'));
-          const parsed = parseDirectiveBlock(candidate, idx);
-          if (parsed.errors.length === 0 && parsed.macros.length === 1) {
+          if (parsed) {
             flushNormal();
             macros.push({ ...parsed.macros[0], enabled: false });
             idx = j - 1;
@@ -807,6 +816,26 @@
     return () => {
       listeners.delete(listener);
     };
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (event) => {
+      if (event && event.key !== null && event.key !== STORAGE_KEY) return;
+      try {
+        if (event?.storageArea && typeof localStorage !== 'undefined' && event.storageArea !== localStorage) {
+          return;
+        }
+      } catch {
+        // Ignore cross-realm storageArea comparison failures.
+      }
+      const next = sanitizeSettings(readRawStorage());
+      const prevSig = cachedActiveSignature;
+      if (cachedSettings && JSON.stringify(cachedSettings) === JSON.stringify(next)) return;
+      cachedSettings = next;
+      recomputeDiagnostics(next, true);
+      const macrosChanged = cachedActiveSignature !== prevSig;
+      notifyListeners({ macrosChanged, fromStorage: true });
+    });
   }
 
   globalThis.ELMMathFixerSettings = {

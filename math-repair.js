@@ -82,8 +82,15 @@
         }
 
         const raw = code.textContent || '';
-        if (!raw.includes('\\\\')) return;
         if (code.dataset.elmMathRepairedText === raw) return;
+        if (!raw.includes('\\\\')) {
+          if (code.classList.contains('elm-math-code-unescaped')) {
+            code.classList.remove('elm-math-code-unescaped');
+            delete code.dataset.elmMathOriginalText;
+            delete code.dataset.elmMathRepairedText;
+          }
+          return;
+        }
 
         const unwrapped = unwrapEscapedLatexLayer(raw);
         let changed = unwrapped !== raw ? unwrapped : normalizeEscapedLatexText(raw);
@@ -93,7 +100,7 @@
         if (changed === raw) return;
 
         code.classList.add('elm-math-code-unescaped');
-        if (!code.dataset.elmMathOriginalText) code.dataset.elmMathOriginalText = raw;
+        code.dataset.elmMathOriginalText = raw;
         code.dataset.elmMathRepairedText = changed;
         code.textContent = changed;
       });
@@ -805,16 +812,29 @@
   // LaTeX, we fall back to alternative emphasis markers and finally to plain
   // text unwrapping so Markdown-damaged math (notably inside pmatrix cells) can
   // still render.
+  function extractMaskedCodeCloneText(root) {
+    if (!root.querySelector?.('code, pre')) return root.textContent || '';
+    const masked = root.cloneNode(true);
+    masked.querySelectorAll('code, pre').forEach((codeEl) => {
+      const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT);
+      let tn;
+      while ((tn = walker.nextNode())) {
+        tn.nodeValue = ' '.repeat((tn.nodeValue || '').length);
+      }
+    });
+    return masked.textContent || '';
+  }
+
   function getMathAwareClone(el, assumeMath = false) {
     const clone = el.cloneNode(true);
-    const fullText = clone.textContent || '';
+    const fullText = extractMaskedCodeCloneText(clone);
     if (!assumeMath && !hasMath(fullText)) return clone;
 
     const mathRanges = assumeMath
       ? [{ start: 0, end: fullText.length }]
       : getMathBodyRanges(fullText);
     const emphasisNodes = Array.from(clone.querySelectorAll('em, i, strong, b')).filter(
-      (node) => !node.parentElement?.closest('em, i, strong, b')
+      (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
     );
     if (emphasisNodes.length === 0) return clone;
     const rangeForPos = document.createRange();
@@ -849,7 +869,7 @@
     for (const [emMarker, strongMarker] of candidateSets) {
       const trial = clone.cloneNode(true);
       const trialNodes = Array.from(trial.querySelectorAll('em, i, strong, b')).filter(
-        (node) => !node.parentElement?.closest('em, i, strong, b')
+        (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
       );
       trialNodes.forEach((node, idx) => {
         const pn = positionedNodes[idx];
@@ -865,7 +885,7 @@
         node.replaceWith(document.createTextNode(`${leading}${text}${trailing}`));
       });
       trial.normalize();
-      let validationText = normalizeMathDelimiterWhitespace(trial.textContent || '');
+      let validationText = normalizeMathDelimiterWhitespace(extractMaskedCodeCloneText(trial));
       if (assumeMath) {
         const open = validationText.startsWith('$$');
         const close = validationText.endsWith('$$');
@@ -885,7 +905,7 @@
     if (spanningNodes.length > 0) {
       const trial = clone.cloneNode(true);
       const trialNodes = Array.from(trial.querySelectorAll('em, i, strong, b')).filter(
-        (node) => !node.parentElement?.closest('em, i, strong, b')
+        (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
       );
       trialNodes.forEach((node, idx) => {
         const pn = positionedNodes[idx];
@@ -908,7 +928,7 @@
         node.replaceWith(document.createTextNode(`${leading}${text}${trailing}`));
       });
       trial.normalize();
-      let validationText = normalizeMathDelimiterWhitespace(trial.textContent || '');
+      let validationText = normalizeMathDelimiterWhitespace(extractMaskedCodeCloneText(trial));
       if (assumeMath) {
         const open = validationText.startsWith('$$');
         const close = validationText.endsWith('$$');
@@ -959,6 +979,8 @@
     '.elm-math-hidden-original',
     '.elm-math-local-chain',
     '.elm-math-local-rendered',
+    'code',
+    'pre',
     FULL_EXCLUDE_SELECTOR
   ].join(', ');
 
@@ -1305,7 +1327,7 @@
   };
   function restoreEatenLiteralBraces(text) {
     let result = '';
-    let pendingArgs = 0;
+    const argStack = [0];
     let pendingEnvColSpec = false;
     const braceStack = [];
     for (let i = 0; i < text.length; i++) {
@@ -1320,7 +1342,7 @@
         }
         const cmd = text.slice(i + 1, j);
         const arity = EATEN_BRACKET_ARGUMENT_COMMANDS[cmd];
-        if (arity) pendingArgs += arity;
+        if (arity) argStack[argStack.length - 1] += arity;
         if (cmd === 'begin') pendingEnvColSpec = true;
         if (j < text.length && text[j] === '*') j++;
         result += text.slice(i, j);
@@ -1331,31 +1353,34 @@
         let prev = i - 1;
         while (prev >= 0 && /\s/.test(text[prev])) prev--;
         const afterScript = prev >= 0 && (text[prev] === '^' || text[prev] === '_');
-        const isArgument = pendingArgs > 0 || afterScript;
-        if (pendingArgs > 0) pendingArgs--;
+        const curPending = argStack[argStack.length - 1];
+        const isArgument = afterScript || curPending > 0;
+        if (!afterScript && curPending > 0) argStack[argStack.length - 1]--;
         const trackEnv = pendingEnvColSpec && braceStack.length === 0 && isArgument;
         if (trackEnv) pendingEnvColSpec = false;
         braceStack.push({ type: isArgument ? 'arg' : 'lit', trackEnv, start: result.length + 1 });
+        argStack.push(0);
         result += isArgument ? '{' : '\\{';
         continue;
       }
       if (ch === '}') {
         const popped = braceStack.length > 0 ? braceStack.pop() : { type: 'lit', trackEnv: false };
+        if (argStack.length > 1) argStack.pop();
         if (popped.trackEnv) {
           const envName = result.slice(popped.start).trim().replace(/\*$/, '');
-          if (envName === 'array') pendingArgs++;
+          if (envName === 'array') argStack[argStack.length - 1]++;
         }
         result += popped.type === 'arg' ? '}' : '\\}';
         continue;
       }
-      if (ch === '[' && pendingArgs > 0 && braceStack.length === 0) {
+      if (ch === '[' && argStack[argStack.length - 1] > 0) {
         let j = i;
         while (j < text.length && text[j] !== ']') j++;
         result += text.slice(i, Math.min(j + 1, text.length));
         i = j;
         continue;
       }
-      if (pendingArgs > 0 && braceStack.length === 0 && !/\s/.test(ch)) pendingArgs--;
+      if (argStack[argStack.length - 1] > 0 && !/\s/.test(ch)) argStack[argStack.length - 1]--;
       result += ch;
     }
     return result;
@@ -1387,6 +1412,60 @@
     return finalizeSplitMathRescue([el], [], repairedText, { text: repairedText, reason: 'eaten-brackets' });
   }
 
+  const RENDERED_INLINE_PREFIX_SELECTOR =
+    '.katex, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-local-chain, .elm-math-native-brace-repair';
+
+  function findFirstUnescapedSplitOpener(str) {
+    for (let i = 0; i < str.length; i++) {
+      if ((str[i] === '$' || str.startsWith('\\[', i) || str.startsWith('\\(', i)) && !isEscapedAt(str, i)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function extractRenderedSplitPrefix(headEl, combinedText, setextRepair) {
+    if (setextRepair || !headEl || headEl.nodeType !== Node.ELEMENT_NODE) return null;
+    if (!headEl.querySelector?.(RENDERED_INLINE_PREFIX_SELECTOR)) return null;
+    const hostClone = headEl.cloneNode(true);
+    const exclude = new Set();
+    hostClone.querySelectorAll(RENDERED_EXCLUDE_SELECTOR).forEach((el) => exclude.add(el));
+    const walker = document.createTreeWalker(hostClone, NodeFilter.SHOW_TEXT);
+    let targetNode = null;
+    let targetIdx = -1;
+    let sawRenderedBefore = false;
+    let node;
+    while ((node = walker.nextNode())) {
+      let anc = node.parentElement;
+      let insideExcluded = false;
+      while (anc && anc !== hostClone) {
+        if (exclude.has(anc)) {
+          if (anc.matches(RENDERED_INLINE_PREFIX_SELECTOR)) sawRenderedBefore = true;
+          insideExcluded = true;
+          break;
+        }
+        anc = anc.parentElement;
+      }
+      if (insideExcluded) continue;
+      const idx = findFirstUnescapedSplitOpener(node.nodeValue || '');
+      if (idx !== -1) {
+        targetNode = node;
+        targetIdx = idx;
+        break;
+      }
+    }
+    if (!targetNode || !sawRenderedBefore) return null;
+    const combinedOpener = findFirstUnescapedSplitOpener(combinedText);
+    if (combinedOpener === -1) return null;
+    const cutRange = document.createRange();
+    cutRange.setStart(targetNode, targetIdx);
+    cutRange.setEndAfter(hostClone.lastChild || targetNode);
+    cutRange.deleteContents();
+    const frag = document.createDocumentFragment();
+    while (hostClone.firstChild) frag.appendChild(hostClone.firstChild);
+    return { prefixFrag: frag, renderText: combinedText.slice(combinedOpener) };
+  }
+
   function finalizeSplitMathRescue(group, separatorMarkers, combinedText, setextRepair) {
     const prevSibling = group[0].previousElementSibling;
     if (
@@ -1400,17 +1479,24 @@
       return true;
     }
 
+    const extractedPrefix = extractRenderedSplitPrefix(group[0], combinedText, setextRepair);
+    const textToRender = extractedPrefix ? extractedPrefix.renderText : combinedText;
     const mathBlock = document.createElement('div');
     mathBlock.className = 'elm-math-rescued-block';
     mathBlock.dataset.rawText = combinedText;
     if (setextRepair) mathBlock.dataset.repairReason = setextRepair.reason;
     mathBlock.style.margin = '1em 0';
-    mathBlock.textContent = combinedText;
+    const mathHost = extractedPrefix ? document.createElement('span') : mathBlock;
+    mathHost.textContent = textToRender;
 
     try {
-      renderMathInto(mathBlock);
-      if (!hasAcceptableMathResult(mathBlock)) {
+      renderMathInto(mathHost);
+      if (!hasAcceptableMathResult(mathHost)) {
         throw new Error('split display math did not render cleanly');
+      }
+      if (extractedPrefix) {
+        mathBlock.appendChild(extractedPrefix.prefixFrag);
+        mathBlock.appendChild(mathHost);
       }
 
       if (prevSibling && prevSibling.classList.contains('elm-math-rescued-block')) {
@@ -2230,25 +2316,7 @@
     }
   }
 
-  function reDelimitEatenParensInString(str) {
-    if (!str || !str.includes('(') || !str.includes(')')) return { text: str, adopted: 0 };
-    const openIndexes = [];
-    const spans = [];
-    for (let i = 0; i < str.length; i++) {
-      if (str[i] === '\\') {
-        i++;
-        continue;
-      }
-      if (str[i] === '(') {
-        openIndexes.push(i);
-      } else if (str[i] === ')') {
-        if (openIndexes.length === 0) return { text: str, adopted: 0 };
-        const open = openIndexes.pop();
-        if (openIndexes.length === 0) spans.push([open, i]);
-      }
-    }
-    if (openIndexes.length > 0 || spans.length === 0) return { text: str, adopted: 0 };
-
+  function reDelimitEatenParenSpans(str, spans) {
     let repaired = '';
     let cursor = 0;
     let adopted = 0;
@@ -2272,8 +2340,8 @@
   // Markdown backslash-escapes also eat \\\\( and \\\\) before inline math
   // delimiters, leaving bare balanced parens around pure-TeX formulas inside
   // prose. Re-delimit only paren pairs whose bodies look like inline math
-  // (balanced, TeX markers, no CJK) and gate the whole paragraph on KaTeX
-  // validation like every other repair.
+  // (balanced at paragraph level, same-node spans, TeX markers, no CJK) and
+  // gate the whole paragraph on KaTeX validation like every other repair.
   function rescueEatenInlineMath(el, text) {
     if (!text.includes('(') || !text.includes(')') || text.includes('\n')) return false;
     if (text.length > MAX_SPLIT_MATH_LENGTH) return false;
@@ -2295,9 +2363,33 @@
       textNodes.push(tNode);
     }
 
+    const parenStack = [];
+    const sameNodeSpans = new Map();
+    for (let nodeIdx = 0; nodeIdx < textNodes.length; nodeIdx++) {
+      const str = textNodes[nodeIdx].nodeValue || '';
+      for (let i = 0; i < str.length; i++) {
+        if (str[i] === '\\') {
+          i++;
+          continue;
+        }
+        if (str[i] === '(') {
+          parenStack.push({ nodeIdx, offset: i });
+        } else if (str[i] === ')') {
+          if (parenStack.length === 0) return false;
+          const open = parenStack.pop();
+          if (parenStack.length === 0 && open.nodeIdx === nodeIdx) {
+            if (!sameNodeSpans.has(nodeIdx)) sameNodeSpans.set(nodeIdx, []);
+            sameNodeSpans.get(nodeIdx).push([open.offset, i]);
+          }
+        }
+      }
+    }
+    if (parenStack.length > 0 || sameNodeSpans.size === 0) return false;
+
     let adopted = 0;
-    textNodes.forEach((node) => {
-      const res = reDelimitEatenParensInString(node.nodeValue || '');
+    sameNodeSpans.forEach((spans, nodeIdx) => {
+      const node = textNodes[nodeIdx];
+      const res = reDelimitEatenParenSpans(node.nodeValue || '', spans);
       if (res.adopted > 0) {
         node.nodeValue = res.text;
         adopted += res.adopted;
@@ -2372,7 +2464,10 @@
         continue;
       }
 
-      if (el.closest(`.elm-math-rescued-block, ${FULL_EXCLUDE_SELECTOR}`) || el.classList.contains('elm-math-hidden-original')) {
+      if (
+        el.closest(`.elm-math-rescued-block, .elm-math-hidden-original, .elm-math-rescued-wrapper, ${FULL_EXCLUDE_SELECTOR}`) ||
+        el.parentElement?.closest('.elm-math-split-original')
+      ) {
         i++;
         continue;
       }
@@ -2466,9 +2561,9 @@
         if (hiddenOriginal) {
           restoreSingleLineElement(el, hiddenOriginal, wrapper);
           getMathTextCache.delete(el);
-          text = getMathAwareText(el, true);
+          text = readUnrenderedText(el, true);
         } else {
-          text = getMathAwareText(el, true);
+          text = readUnrenderedText(el, true);
         }
 
         const group = [el];
@@ -2550,9 +2645,7 @@
           const nextHidden = effectiveEl.querySelector(':scope > .elm-math-hidden-original');
           const nextText = nextHidden
             ? getMathAwareText(nextHidden, true)
-            : hasNativeRenderedMath(effectiveEl)
-              ? getMathAwareTextExcludingRendered(effectiveEl, true)
-              : getMathAwareText(effectiveEl, true);
+            : readUnrenderedText(effectiveEl, true);
 
           if (combinedText.length + nextText.length + 1 > MAX_SPLIT_MATH_LENGTH) break;
           combinedText += `\n${nextText}`;
@@ -2578,9 +2671,7 @@
               const target = unwrapListTarget(node);
               const hidden = target.querySelector(':scope > .elm-math-hidden-original');
               if (hidden) return getMathAwareText(hidden, true);
-              return hasNativeRenderedMath(target)
-                ? getMathAwareTextExcludingRendered(target, true)
-                : getMathAwareText(target, true);
+              return readUnrenderedText(target, true);
             })
             .join('\n');
           combinedText = flattenSplitInlineMath(combinedText);

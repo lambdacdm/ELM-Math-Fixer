@@ -24,6 +24,7 @@
   let inflight = null;
   let inflightGen = 0;
   let cacheRevision = 0;
+  let stickyGen = 0;
   let activeHref = null;
   // Last fetch outcome (for diagnostics, never throws, memory-only).
   let lastFetchMeta = null; // { status, shape, source, at, error }
@@ -387,12 +388,14 @@
           prevSameHref.replies.every((r, i) => r.id === fetched.replies[i].id && r.raw === fetched.replies[i].raw)
         );
         const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
+        const nextStickyGen = unchanged && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
         cache = {
           href: hrefAtStart,
           chatId: fetched.chatId,
           replies: fetched.replies,
           fetchedAt: Date.now(),
-          revision
+          revision,
+          stickyGen: nextStickyGen
         };
         return cache;
       } catch {
@@ -559,7 +562,7 @@
     try {
       if (!cache) return null;
       const hit = stickyPairing.get(container);
-      if (!hit || hit.key !== key || hit.gen !== inflightGen) return null;
+      if (!hit || hit.key !== key || hit.gen !== cache.stickyGen) return null;
       if (hit.replyId === null || hit.replyId === undefined || hit.replyId === '') return null;
       const reply = cache.replies.find((entry) => entry.id === hit.replyId);
       return reply && reply.raw ? { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true } : null;
@@ -570,9 +573,9 @@
 
   function writeSticky(container, key, reply, match) {
     try {
-      if (reply && reply.id !== null && reply.id !== undefined && reply.id !== '') {
+      if (cache && reply && reply.id !== null && reply.id !== undefined && reply.id !== '') {
         const { score, orderOk, fpScore, mathScore } = match;
-        stickyPairing.set(container, { replyId: reply.id, key, gen: inflightGen, match: { score, orderOk, fpScore, mathScore } });
+        stickyPairing.set(container, { replyId: reply.id, key, gen: cache.stickyGen, match: { score, orderOk, fpScore, mathScore } });
       }
     } catch {
       // WeakMap pressure — ignore, pairing just recomputes.
@@ -958,9 +961,18 @@
       lastDecisions = stickyRows.concat(rows);
       lastDecisionKey = key;
     } catch {
-      // Batch is best-effort; callers fall back per container.
+      // Batch is best-effort; callers fall back per container only on failure.
+      return null;
     }
     return out;
+  }
+
+  function hasInflight() {
+    try {
+      return Boolean(inflight && inflight.href === location.href && inflight.gen === inflightGen);
+    } catch {
+      return false;
+    }
   }
 
   function getRawById(id) {
@@ -995,6 +1007,7 @@
     getRawForContainerBatch,
     getRawReplies,
     getCacheKey,
+    hasInflight,
     getPairingReport,
     clearCache
   };

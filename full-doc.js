@@ -399,8 +399,8 @@
       if (!isSafeUrl(rawHref)) return label;
       return stashTag(`<a href="${escapeHtml(rawHref)}">${applyInlineEmphasis(label)}</a>`);
     });
-    // Autolinks.
-    html = html.replace(/&lt;(https?:\/\/[^<>\s]+)&gt;/g, (whole, url) => {
+    // Autolinks (stop before &lt;/&gt; so adjacent or CJK-punctuated links stay separate).
+    html = html.replace(/&lt;(https?:\/\/(?:(?!&(?:lt|gt);)[^<>\s])+)&gt;/g, (whole, url) => {
       const rawUrl = resolveRawUrl(url, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
       if (!isSafeUrl(rawUrl)) return whole;
       return stashTag(`<a href="${escapeHtml(rawUrl)}">${escapeHtml(rawUrl)}</a>`);
@@ -490,6 +490,11 @@
           }
           current += '\\'.repeat(bs);
           i += bs;
+          continue;
+        }
+        if (line[i + bs] === '`' && bs % 2 === 1) {
+          current += line.slice(i, i + bs + 1);
+          i += bs + 1;
           continue;
         }
         current += '\\'.repeat(bs);
@@ -967,18 +972,21 @@
       const anchors = core.computeAnchors(items);
       let compact = '';
       try {
-        const originalHolder = typeof container.querySelector === 'function'
-          ? container.querySelector(`.${FULL_DOC_HOLDER_CLASS}`)
+        const children = container.children ? Array.from(container.children) : [];
+        const hasDocHolder = children.some((el) => el.classList?.contains?.(FULL_DOC_CLASS));
+        const originalHolder = hasDocHolder
+          ? (children.find((el) => el.classList?.contains?.(FULL_DOC_HOLDER_CLASS)) || null)
           : null;
+        const stripSelector = `${FAST_RENDERED_SELECTOR}, .elm-math-full-rendered, .elm-math-full-block`;
         if (originalHolder) {
           compact = (originalHolder.textContent || '').replace(/\s+/g, '');
         } else if (
           typeof container.cloneNode === 'function' &&
           typeof container.querySelector === 'function' &&
-          container.querySelector(FAST_RENDERED_SELECTOR)
+          container.querySelector(stripSelector)
         ) {
           const clone = container.cloneNode(true);
-          clone.querySelectorAll?.(FAST_RENDERED_SELECTOR).forEach((node) => node.remove());
+          clone.querySelectorAll?.(stripSelector).forEach((node) => node.remove());
           compact = (clone.textContent || '').replace(/\s+/g, '');
         } else {
           compact = (container.textContent || '').replace(/\s+/g, '');
