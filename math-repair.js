@@ -1606,6 +1606,59 @@
     }
   }
 
+  // Scoped variant of restoreAllRescuedMath for one container (no scroll
+  // handling, synchronous). Used by the full/raw-anchored pipeline to rebuild
+  // from a clean DOM base before raw-anchored replacement.
+  function restoreContainerRescuedMath(container) {
+    if (!container?.isConnected && container !== document) return;
+    const root = container === document ? document : container;
+    root.querySelectorAll('.elm-math-local-chain, .elm-math-native-brace-repair').forEach((el) => {
+      if (el.classList.contains('elm-math-local-chain')) restoreLocalMathChain(el);
+      else restoreNativeBraceRepair(el);
+    });
+    root.querySelectorAll('.elm-math-hidden-original').forEach((hiddenOriginal) => {
+      const el = hiddenOriginal.parentElement;
+      if (!el || !root.contains(el)) return;
+      const wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
+      restoreSingleLineElement(el, hiddenOriginal, wrapper);
+    });
+    root.querySelectorAll('.elm-math-code-unescaped').forEach((el) => {
+      if ('elmMathOriginalText' in el.dataset) {
+        el.textContent = el.dataset.elmMathOriginalText;
+        delete el.dataset.elmMathOriginalText;
+      }
+      el.classList.remove('elm-math-code-unescaped');
+    });
+    root.querySelectorAll('.elm-math-rescued-code, .elm-math-rescued-text, .elm-math-boundary-space').forEach((host) => {
+      if (host.classList.contains('elm-math-rescued-code')) {
+        const original = host.querySelector(':scope > code.elm-math-code-original');
+        if (original) {
+          original.style.display = original.dataset.elmMathOriginalDisplay || '';
+          delete original.dataset.elmMathOriginalDisplay;
+          original.classList.remove('elm-math-code-original');
+          host.replaceWith(original);
+          return;
+        }
+        const fallback = document.createElement('code');
+        fallback.textContent = host.dataset.rawText || '';
+        host.replaceWith(fallback);
+      } else if (host.classList.contains('elm-math-rescued-text')) {
+        host.replaceWith(document.createTextNode(host.dataset.rawText || ''));
+      } else {
+        const parent = host.parentNode;
+        host.replaceWith(document.createTextNode(host.dataset.originalWhitespace || ' '));
+        parent?.normalize();
+      }
+    });
+    root.querySelectorAll('.elm-math-rescued-block, .elm-math-split-original').forEach((el) => {
+      if (el.classList.contains('elm-math-rescued-block')) el.remove();
+      else restoreSplitOriginal(el);
+    });
+    if (root !== document) root.classList.remove('elm-math-rescued-container');
+    else root.querySelectorAll('.elm-math-rescued-container').forEach((el) => el.classList.remove('elm-math-rescued-container'));
+    root.normalize?.();
+  }
+
   function restoreAllRescuedMath(options = {}) {
     const token = ++restoreToken;
     const savedScroll = options.preserveScroll ? captureScrollAnchor() : null;
@@ -2128,6 +2181,7 @@
   globalThis.ELMMathFixerRepair = {
     processContainer,
     restoreAllRescuedMath,
+    restoreContainerRescuedMath,
     captureScrollAnchor,
     restoreScrollAnchor,
     cancelPendingRestores

@@ -1,0 +1,346 @@
+// Raw pairing thresholds (node-only, no browser): CJK-anchored and strong
+// English-head matches pair with the raw reply; short-head English-only
+// matches must fall back to local heuristics (null) on the single-container
+// path. Order-backed batch alignment relaxes weak pairs only with
+// corroboration; math-skeleton pairing covers zero-prose containers.
+// Standalone: node tests/raw-score.test.js
+const path = require('path');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertDeepEqual(actual, expected, message) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${message}: got ${a}, want ${b}`);
+}
+
+const LONG_PROSE = 'Introduction to the theory of linear operators on finite dimensional spaces';
+const LONG_RAW = `${LONG_PROSE} with $x_1$ and $y_2$.`;
+const SHORT_RAW = 'Note $x$ ok.';
+const CJK_RAW = '中文指纹甲乙丙丁散文内容 with $L_n(z_1)$ 结束';
+
+globalThis.location = {
+  protocol: 'https:',
+  hostname: 'elm.edina.ac.uk',
+  href: 'https://elm.edina.ac.uk/c/score-case'
+};
+globalThis.fetch = async () => ({
+  status: 200,
+  json: async () => ({
+    chatId: 'chat-score',
+    reply: [
+      { reply: SHORT_RAW, id: 'r-short', replyType: 'assistant', modelId: 'm', timestamp: 1 },
+      { reply: LONG_RAW, id: 'r-long', replyType: 'assistant', modelId: 'm', timestamp: 2 },
+      { reply: CJK_RAW, id: 'r-cjk', replyType: 'assistant', modelId: 'm', timestamp: 3 }
+    ]
+  })
+});
+
+require(path.join(__dirname, '..', 'raw-source.js'));
+const raw = globalThis.ELMMathFixerRaw;
+assert(raw, 'ELMMathFixerRaw did not load');
+
+const box = (textContent) => ({ isConnected: true, textContent });
+
+// Rich box with surviving KaTeX annotations (what the DOM keeps after
+// rendering damage elsewhere).
+const richBox = (textContent, annotations = []) => ({
+  isConnected: true,
+  textContent,
+  querySelectorAll: (selector) => {
+    if (String(selector).includes('annotation')) {
+      return annotations.map((text) => ({ textContent: text }));
+    }
+    return [];
+  }
+});
+
+const phase1 = (async () => {
+  await raw.ensureRaw();
+  assert(/^chat-score:3:r-cjk:\d+$/.test(raw.getCacheKey()), `unexpected cache key: ${raw.getCacheKey()}`);
+
+  // CJK-anchored container pairs.
+  const cjkHit = raw.getRawForContainer(box('中文指纹甲乙丙丁散文内容 with Ln(z1) 结束'));
+  assert(cjkHit === CJK_RAW, 'CJK-anchored container did not pair with its raw reply');
+
+  // Strong English head (long distinctive prose, math damaged away) pairs,
+  // routing to the long reply.
+  const longHit = raw.getRawForContainer(box(`${LONG_PROSE} with and .`));
+  assert(longHit === LONG_RAW, `strong English head did not pair: ${longHit}`);
+
+  // Short-head English-only mutual include must NOT pair (below threshold).
+  // At the old threshold this prose-only container paired with SHORT_RAW.
+  const shortMiss = raw.getRawForContainer(box('Note ok.'));
+  assert(shortMiss === null, `short English head wrongly paired: ${shortMiss}`);
+
+  // Unrelated text pairs with nothing.
+  const unrelated = raw.getRawForContainer(box('Completely unrelated weather report about rain.'));
+  assert(unrelated === null, `unrelated text wrongly paired: ${unrelated}`);
+
+  console.log('Raw-score tests passed: cjk/long pair, short/unrelated fall back.');
+})();
+phase1.catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+
+// Order-backed batch alignment, math skeleton, tolerant shapes, stickiness.
+// Runs after phase 1 (both swap the global fetch stub).
+phase1.then(async () => {
+  const R1 = '甲乙丙丁第一条散文内容很长很长 $a_1$ 结束';
+  const R2 = 'Note ok $b_1$ fine.';
+  const R3 = '甲乙丙丁第三条散文内容很长很长 $c_3$ 结束';
+  const orderFetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-order',
+      reply: [
+        { reply: R1, id: 'o1', replyType: 'assistant', modelId: 'm', timestamp: 1 },
+        { reply: R2, id: 'o2', replyType: 'assistant', modelId: 'm', timestamp: 2 },
+        { reply: R3, id: 'o3', replyType: 'assistant', modelId: 'm', timestamp: 3 }
+      ]
+    })
+  });
+  globalThis.fetch = orderFetch;
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(/^chat-order:3:o3:\d+$/.test(raw.getCacheKey()), `unexpected order key: ${raw.getCacheKey()}`);
+
+  // Weak middle (legacy 45) is accepted when strong neighbors corroborate.
+  const weakBox = box('Note ok fine.');
+  assert(raw.getRawForContainer(weakBox) === null, 'single path must still reject the weak head');
+  const aligned = raw.getRawForContainerBatch([
+    box('甲乙丙丁第一条散文内容很长很长 a1 结束'),
+    weakBox,
+    box('甲乙丙丁第三条散文内容很长很长 c3 结束')
+  ]);
+  assert(aligned.size === 3, `batch should pair all three, got ${aligned.size}`);
+  const weakHit = aligned.get(weakBox);
+  assert(weakHit && weakHit.raw === R2, 'order-backed weak pair missed its reply');
+  assert(weakHit.orderOk === true && weakHit.score === 45, `weak pair flags wrong: ${JSON.stringify(weakHit)}`);
+
+  // Same weak box placed where it violates order is still rejected.
+  // (Fresh object: reusing weakBox would hit the sticky table, which is
+  // correct production behavior — stable pairing for the same element.)
+  const shuffledWeak = box('Note ok fine.');
+  const shuffled = raw.getRawForContainerBatch([
+    box('甲乙丙丁第一条散文内容很长很长 a1 结束'),
+    box('甲乙丙丁第三条散文内容很长很长 c3 结束'),
+    shuffledWeak
+  ]);
+  assert(shuffled.size === 2, `shuffled weak must stay unpaired, got ${shuffled.size}`);
+  assert(!shuffled.has(shuffledWeak), 'order-violating weak pair was accepted');
+
+  // Sticky: the same element re-queries from the sticky table.
+  const stickyBox = box('甲乙丙丁第一条散文内容很长很长 a1 结束');
+  assert(raw.getRawForContainer(stickyBox) === R1, 'sticky box did not pair');
+  const stickyBatch = raw.getRawForContainerBatch([stickyBox]);
+  assert(stickyBatch.get(stickyBox)?.sticky === true, 'sticky fast path missed');
+  const stickyReport = raw.getPairingReport();
+  assert(stickyReport.decisions.length === 1, 'all-sticky batch must replace previous diagnostic rows');
+  assertDeepEqual(
+    [stickyReport.decisions[0].replyId, stickyReport.decisions[0].paired, stickyReport.decisions[0].orderOk],
+    ['o1', true, false],
+    'sticky single match must retain its ID and actual order evidence'
+  );
+  const weakSticky = raw.getRawForContainerBatch([weakBox]).get(weakBox);
+  assertDeepEqual(
+    [weakSticky.replyId, weakSticky.score, weakSticky.fpScore, weakSticky.mathScore, weakSticky.orderOk],
+    ['o2', 45, 45, 0, true],
+    'weak sticky must preserve original match scores'
+  );
+  assert(raw.getRawForContainer(weakBox) === R2, 'sticky single lookup must return raw text');
+  const weakReport = raw.getPairingReport().decisions[0];
+  assertDeepEqual(
+    [weakReport.replyId, weakReport.paired, weakReport.score, weakReport.fpScore, weakReport.orderOk, weakReport.sticky],
+    ['o2', true, 45, 45, true, true],
+    'sticky single diagnostics must retain actual match metadata'
+  );
+
+  // Math skeleton pairs zero-prose containers via surviving annotations.
+  const RM = 'See $$\\omega_{\\mathrm{dR}}(V) + \\operatorname{Ext}^1$$ end.';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-math', reply: [{ reply: RM, id: 'm1' }] })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const mathBox = richBox('Hi', ['\\omega_{\\mathrm{dR}}(V)', '\\operatorname{Ext}^1']);
+  const mathHit = raw.getRawForContainer(mathBox);
+  assert(mathHit === RM, 'math-skeleton pair missed a zero-prose container');
+  const mathSticky = raw.getRawForContainerBatch([mathBox]).get(mathBox);
+  assertDeepEqual(
+    [mathSticky.replyId, mathSticky.score, mathSticky.fpScore, mathSticky.mathScore, mathSticky.orderOk],
+    ['m1', 90, 0, 90, false],
+    'math sticky must retain skeleton evidence without fabricated prose or order scores'
+  );
+  const mathMiss = raw.getRawForContainer(richBox('Hi', ['\\alpha+\\beta']));
+  assert(mathMiss === null, 'unrelated formula skeleton wrongly paired');
+
+  // Tolerant shapes: alternate field names.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-alt',
+      messages: [{ content: CJK_RAW, messageId: 'alt-1', role: 'assistant' }]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  // Derive the damaged container from the constant itself: retyping CJK in
+  // two places risks silent drift (identical-looking strings that differ).
+  const damagedCjk = CJK_RAW.replace('$L_n(z_1)$', 'Ln(z1)');
+  assert(
+    raw.getRawForContainer(box(damagedCjk)) === CJK_RAW,
+    'alternate messages/content shape did not pair'
+  );
+
+  // Tolerant shapes: top-level array on a chat URL.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => [{ reply: CJK_RAW, id: 'top-1' }]
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(
+    raw.getRawForContainer(box(damagedCjk)) === CJK_RAW,
+    'top-level array on chat URL did not pair'
+  );
+
+  // Untrusted shape off a chat URL stays rejected (no cross-chat leakage).
+  const savedHref = globalThis.location.href;
+  globalThis.location.href = 'https://elm.edina.ac.uk/chats';
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(
+    raw.getRawForContainer(box(damagedCjk)) === null,
+    'top-level array off chat URL must not pair'
+  );
+  globalThis.location.href = savedHref;
+
+  // Garbage shape yields null without throwing.
+  globalThis.fetch = async () => ({ status: 200, json: async () => ({ foo: 1 }) });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(raw.getCacheKey() === null, 'garbage shape should leave no cache');
+
+  assertDeepEqual(
+    [raw.getPairingReport().fetch.status, raw.getPairingReport().fetch.error],
+    [200, 'shape-mismatch'],
+    'unusable HTTP 200 must retain its status'
+  );
+
+  const diagnosticFetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'diagnostics', reply: [{ reply: LONG_RAW }] })
+  });
+  globalThis.fetch = diagnosticFetch;
+  await raw.ensureRaw({ force: true });
+  const noIdBox = box(`${LONG_PROSE} with and .`);
+  assert(raw.getRawForContainer(noIdBox) === LONG_RAW, 'missing ID single match must pair');
+  let decision = raw.getPairingReport().decisions[0];
+  assertDeepEqual([decision.replyId, decision.paired, decision.score], [null, true, 60], 'missing ID single diagnostics');
+  raw.getRawForContainerBatch([noIdBox, box('unrelated')]);
+  assertDeepEqual(
+    raw.getPairingReport().decisions.map(({ replyId, paired }) => [replyId, paired]),
+    [[null, true], [null, false]],
+    'batch paired flags must not depend on reply IDs'
+  );
+  raw.clearCache();
+  assertDeepEqual(
+    [raw.getPairingReport().cache, raw.getPairingReport().fetch, raw.getPairingReport().decisions],
+    [null, null, []],
+    'clearCache must reset all diagnostics'
+  );
+
+  const failures = [
+    [async () => ({ status: 503 }), 503, 'http-503'],
+    [async () => { throw new Error('offline'); }, null, 'fetch-threw:offline'],
+    [async () => ({ status: 200, json: async () => { throw new Error('invalid'); } }), 200, 'bad-json'],
+    [async () => ({ status: 200, json: async () => ({ foo: 1 }) }), 200, 'shape-mismatch'],
+    [async () => ({ status: 200, json: async () => ({ reply: [{}] }) }), 200, 'empty-replies']
+  ];
+  for (const [fetchFailure, status, error] of failures) {
+    globalThis.fetch = diagnosticFetch;
+    await raw.ensureRaw({ force: true });
+    raw.getRawForContainer(noIdBox);
+    globalThis.fetch = fetchFailure;
+    assert(await raw.ensureRaw({ force: true }) === null, 'failed forced refresh must return null');
+    let report = raw.getPairingReport();
+    assertDeepEqual([report.cache, report.decisions, raw.getRawReplies()], [null, [], []], 'failed forced refresh must discard old cache and rows');
+    assert(raw.getRawForContainer(noIdBox) === null, 'failed forced refresh must disable cache-only pairing');
+    assertDeepEqual([report.fetch.status, report.fetch.error, report.fetch.source], [status, error, 'network'], 'network failure diagnostics');
+    globalThis.document = {
+      querySelectorAll: () => [{ textContent: JSON.stringify({ reply: [{ reply: LONG_RAW, id: 'embedded' }] }) }]
+    };
+    assert(await raw.ensureRaw({ force: true }) !== null, 'embedded fallback must recover failed fetch');
+    report = raw.getPairingReport();
+    assertDeepEqual(
+      [report.fetch.status, report.fetch.error, report.fetch.source, report.fetch.shape],
+      [status, error, 'embedded', 'embedded'],
+      'embedded fallback must preserve network failure diagnostics'
+    );
+    delete globalThis.document;
+  }
+
+  const pending = [];
+  globalThis.fetch = () => new Promise((resolve) => pending.push(resolve));
+  const response = (id) => ({ status: 200, json: async () => ({ chatId: id, reply: [{ reply: LONG_RAW, id }] }) });
+  raw.clearCache();
+  const oldRequest = raw.ensureRaw();
+  const sameRequest = raw.ensureRaw();
+  assert(pending.length === 1, 'same-URL fetches must share their inflight request without a cache');
+  globalThis.location.href = savedHref + '-new';
+  const newRequest = raw.ensureRaw();
+  assert(pending.length === 2, 'chat switch must start a new request immediately');
+  pending[0]({ status: 503 });
+  assert(await oldRequest === null && await sameRequest === null, 'stale requests must return null');
+  assert(raw.getPairingReport().fetch === null, 'stale errors must not publish diagnostics');
+  const joinedNewRequest = raw.ensureRaw();
+  assert(pending.length === 2, 'old request cleanup must not clear the new inflight request');
+  pending[1](response('new'));
+  await Promise.all([newRequest, joinedNewRequest]);
+  assert(raw.getPairingReport().cache.chatId === 'new', 'new chat must own the cache');
+
+  raw.clearCache();
+  const clearedRequest = raw.ensureRaw();
+  raw.clearCache();
+  const replacementRequest = raw.ensureRaw();
+  assert(pending.length === 4, 'clearCache must permit a new same-URL request');
+  pending[3](response('replacement'));
+  await replacementRequest;
+  const replacementReport = raw.getPairingReport();
+  pending[2](response('cleared'));
+  assert(await clearedRequest === null, 'cleared generation must not return data');
+  assertDeepEqual(raw.getPairingReport().fetch, replacementReport.fetch, 'cleared generation must not overwrite fetch metadata');
+  assert(raw.getPairingReport().cache.chatId === 'replacement', 'cleared generation must not overwrite cache');
+
+  const supersededRequest = raw.ensureRaw({ force: true });
+  const forcedRequest = raw.ensureRaw({ force: true });
+  pending[5]({ status: 503 });
+  assert(await forcedRequest === null, 'latest forced request failure must return null');
+  pending[4](response('superseded'));
+  assert(await supersededRequest === null, 'superseded force must not resurrect cache');
+  assertDeepEqual(
+    [raw.getPairingReport().cache, raw.getPairingReport().fetch.status],
+    [null, 503],
+    'failed latest force must retain its diagnostics and discarded cache'
+  );
+
+  const navigatedRequest = raw.ensureRaw();
+  globalThis.location.href = savedHref;
+  pending[6]({ status: 401 });
+  assert(await navigatedRequest === null, 'URL change without a new fetch must reject old response');
+  assertDeepEqual(
+    [raw.getPairingReport().cache, raw.getPairingReport().fetch, raw.getPairingReport().decisions],
+    [null, null, []],
+    'report must not expose another URL diagnostics'
+  );
+
+  console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
+}).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

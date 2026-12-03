@@ -13,7 +13,7 @@ ELM Math Fixer is a small Chrome extension that improves KaTeX math rendering on
 
 For best results, use the included Math Rendering Fix prompt alongside the extension, although it is not required.
 
-Extension version: 1.4.2.
+Extension version: 1.4.3.
 
 Bundled KaTeX version: [0.17.0](https://github.com/KaTeX/KaTeX).
 
@@ -34,6 +34,8 @@ In short: if a formula ends up split, unrendered, or shown as plain text, the ex
 
 It also adds a small prompt picker to the ELM chat page, so you can copy recommended math-formatting prompts without changing your ELM account automatically.
 
+The Fixer switch has three positions: **Off** (original page), **Fast** (heuristic repairs), and **Full** (raw-anchored re-render, the default). Full mode reads the page's own chat history as ground truth and rebuilds the message in one pass from the raw Markdown, emitting plain tags so ELM's own styling applies; only formulas the bundled KaTeX can render are re-rendered, the rest stays literal text. The read is memory-only and never leaves your browser. When no raw text pairs with a message, Full automatically falls back to Fast and marks the switch with a dot.
+
 ## How to Use
 
 **Chrome Web Store (stable):** Install the extension directly from the [Chrome Web Store](https://chromewebstore.google.com/detail/elm-math-fixer/llkakngbkhmnfopiidofpnfacmiboddd).
@@ -51,7 +53,7 @@ No setup is needed — the extension works automatically after you refresh ELM.
 
 ## Privacy
 
-This extension runs only on `https://elm.edina.ac.uk/`. It does not collect, store, transmit, sell, or share user data. All rendering fixes happen locally in your browser.
+This extension runs only on `https://elm.edina.ac.uk/`. It does not collect, store, transmit, sell, or share user data. All rendering fixes happen locally in your browser. In Full mode it additionally reads the first-party chat history described above; the raw text stays in memory, is cleared when you switch chats, and is never transmitted anywhere.
 
 </details>
 
@@ -66,7 +68,7 @@ ELM Math Fixer 是一个小型 Chrome 扩展，用于改善爱丁堡大学 [ELM 
 
 为获得最佳效果，建议将插件与内置的 Math Rendering Fix 提示词配合使用，但这不是必需的。
 
-插件版本：1.4.2。
+插件版本：1.4.3。
 
 内置 KaTeX 版本：[0.17.0](https://github.com/KaTeX/KaTeX)。
 
@@ -87,6 +89,8 @@ ELM 平台看起来会先解析 Markdown，再交给 KaTeX，因此公式可能�
 
 它也会在 ELM 聊天页面添加一个小型提示词选择器，方便你复制推荐的数学格式提示词；插件不会自动修改你的 ELM 账号设置。
 
+Fixer 开关有三个挡位：**关**（原始页面）、**快速**（启发式修复）、**完全**（按原文重排，默认）。完全挡以聊天记录原文为依据整块重建消息，只输出普通标签以沿用 ELM 自身样式；只有自带 KaTeX 能渲染的公式才重渲染，其余保留原文。读取只在内存中进行，不会离开你的浏览器。某条消息配不上原文时，完全挡自动回退到快速挡，并在开关上打点提示。
+
 ## 如何使用
 
 **Chrome 应用商店（稳定版）：** 直接从 [Chrome 应用商店](https://chromewebstore.google.com/detail/elm-math-fixer/llkakngbkhmnfopiidofpnfacmiboddd) 安装。
@@ -104,6 +108,6 @@ ELM 平台看起来会先解析 Markdown，再交给 KaTeX，因此公式可能�
 
 ## 隐私
 
-这个插件只在 `https://elm.edina.ac.uk/` 上运行。它不会收集、存储、传输、出售或分享用户数据。所有公式修复都只发生在你的本地浏览器中。
+这个插件只在 `https://elm.edina.ac.uk/` 上运行。它不会收集、存储、传输、出售或分享用户数据。所有公式修复都只发生在你的本地浏览器中。完全挡会额外读取上文所述的第一方聊天记录；原文只存内存、切换聊天即清空，不会传到任何地方。
 
 </details>

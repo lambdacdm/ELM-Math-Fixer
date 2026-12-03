@@ -1,4 +1,12 @@
-# ELM Math Fixer v1.4.2
+# ELM Math Fixer v1.4.3
+
+## What's New since v1.4.2
+
+### Features
+- **Full mode and Off / Fast / Full switch** (v1.4.3): replaced the boolean toggle with a three-position switch (**Off** / **Fast** / **Full**, defaulting to **Full**). Full mode reads the page's own first-party chat history in memory as ground truth and rebuilds the message in one pass (`full-doc`) with gap-patching fallback (`full-math`) and automatic Fast fallback + degraded dot when raw text is unavailable, plus an `Alt+click` diagnostics panel.
+
+### Fixes
+- **Prevented Full mode from dropping prose text** (v1.4.3): Markdown-formatted prose anchors and dense-math short-prose messages now align cleanly with `full-doc`, `full-math` refuses to overwrite containers or gaps containing unanchored prose, and unanchored containers cleanly fall back to Fast.
 
 ## What's New since v1.4.1
 
@@ -20,4 +28,4 @@
 
 ## Install
 
-See [README](https://github.com/lambdacdm/ELM-Math-Fixer) for installation instructions. The packaged zip is attached below as `ELM-Math-Fixer-v1.4.2.zip`.
+See [README](https://github.com/lambdacdm/ELM-Math-Fixer) for installation instructions. The packaged zip is attached below as `ELM-Math-Fixer-v1.4.3.zip`.

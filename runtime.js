@@ -10,7 +10,7 @@
   const QUIET_MS = 1500;
   const QUIET_POLL_MS = 200;
   const QUIET_MAX_WAIT_MS = 8000;
-  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-rescued-container, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original';
+  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc';
   const OBSERVER_OPTIONS = {
     childList: true,
     characterData: true,
@@ -20,6 +20,9 @@
   };
   const MATH_REPAIR = globalThis.ELMMathFixerRepair;
   const UI = globalThis.ELMMathFixerUI;
+  const RAW = globalThis.ELMMathFixerRaw || null;
+  const FULL = globalThis.ELMMathFixerFull || null;
+  const FULLDOC = globalThis.ELMMathFixerFullDoc || null;
 
   if (!MATH_REPAIR) throw new Error('ELM Math Fixer repair engine failed to load.');
   if (!UI) throw new Error('ELM Math Fixer UI module failed to load.');
@@ -78,15 +81,26 @@
     }));
   }
 
-  function scan(roots = [document], refreshUi = true) {
+  function restoreEverything() {
+    try {
+      FULL?.restoreAllFull?.();
+    } catch {
+      // Full teardown is best-effort; the fast restore below still runs.
+    }
+    restoreAllRescuedMath();
+  }
+
+  function scan(roots = [document], refreshUi = true, options = {}) {
     return runUnobserved(() => {
       if (refreshUi) UI.ensurePromptLauncher();
-      if (!UI.isFixerEnabled()) {
+      const mode = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
+      if (mode === 'off') {
         // During active streaming, per-tick restores would thrash on every token;
         // skip here and let the toggle's quiet-gated restore do a single
         // scroll-correcting pass once the page settles.
         if (!isMathQuiet()) return;
-        restoreAllRescuedMath();
+        restoreEverything();
+        recordScanReport({ kind: 'off-restore', mode, jobs: 0, degraded: false, decisions: [] });
         return;
       }
 
@@ -97,9 +111,218 @@
 
       const jobs = collectScanJobs(roots);
       log('matched scan jobs:', jobs.length);
+      if (mode === 'full' && FULL && RAW) {
+        scanFullJobs(jobs, options);
+        return;
+      }
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
       });
+      recordScanReport({ kind: 'fast', mode, jobs: jobs.length, degraded: mode === 'full', decisions: [] });
+      if (mode === 'full') UI.setFullDegraded?.(true);
+    });
+  }
+
+  // Last scan summary for the dev panel (memory-only, never throws).
+  let lastScanReport = null;
+
+  function previewText(container) {
+    try {
+      return String(container.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 16);
+    } catch {
+      return '';
+    }
+  }
+
+  function recordScanReport(report) {
+    try {
+      lastScanReport = { at: Date.now(), url: location.href, ...report };
+    } catch {
+      // Diagnostics never break scanning.
+    }
+  }
+
+  function getScanReport() {
+    try {
+      if (lastScanReport?.url !== location.href) lastScanReport = null;
+      if (!lastScanReport) return null;
+      return JSON.parse(JSON.stringify(lastScanReport));
+    } catch {
+      return null;
+    }
+  }
+
+  // Full-mode upgrades are async (they wait on the raw fetch). Chain them so
+  // two overlapping scans can never interleave: the later run always builds
+  // its DOM model after the earlier one finished (and sees its stamp).
+  let fullChain = Promise.resolve();
+
+  // Full mode: raw-anchored replacement wins wherever the raw reply pairs;
+  // containers without raw fall back to the fast heuristic pipeline and flag
+  // the toggle with a degraded dot. While streaming, run only the cheap fast
+  // pass incrementally and let the settle scan do the full upgrade.
+  function scanFullJobs(jobs, options = {}) {
+    if (jobs.length === 0) {
+      // No math containers in this scan: leave the degraded dot untouched.
+      // Clearing here is what made the dot flicker on unrelated UI ticks
+      // (e.g. top-bar hover re-renders with zero math jobs).
+      return;
+    }
+    if (!isMathQuiet()) {
+      jobs.forEach(({ container, roots: affectedRoots }) => {
+        processContainer(container, affectedRoots);
+      });
+      recordScanReport({ kind: 'streaming-fast', mode: 'full', jobs: jobs.length, degraded: null, decisions: [] });
+      return;
+    }
+    const scanUrl = location.href;
+    let ensure;
+    try {
+      ensure = RAW.ensureRaw({ force: options.rawForce === true });
+    } catch {
+      ensure = null;
+    }
+    if (!ensure || typeof ensure.then !== 'function') {
+      jobs.forEach(({ container, roots: affectedRoots }) => {
+        processContainer(container, affectedRoots);
+      });
+      recordScanReport({ kind: 'full-ensure-failed', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+      UI.setFullDegraded?.(true);
+      return;
+    }
+    ensure.then((cache) => {
+      fullChain = fullChain.then(() => {
+        runUnobserved(() => {
+          if (location.href !== scanUrl) return;
+          if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+        if (!cache) {
+          jobs.forEach(({ container, roots: affectedRoots }) => {
+            if (!container.isConnected) return;
+            processContainer(container, affectedRoots);
+          });
+          recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+          UI.setFullDegraded?.(true);
+          return;
+        }
+        let key = null;
+        try {
+          key = RAW.getCacheKey();
+        } catch {
+          key = null;
+        }
+        let degraded = false;
+        const decisions = [];
+        // Order-backed batch pairing first (DOM order strengthens weak
+        // matches); per-container legacy lookup only where batch is silent.
+        let paired = null;
+        try {
+          const ordered = Array.from(new Set(jobs.map((job) => job.container)))
+            .filter((el) => {
+              try {
+                return Boolean(el && el.isConnected);
+              } catch {
+                return false;
+              }
+            });
+          try {
+            ordered.sort((a, b) => {
+              if (a === b) return 0;
+              const position = a.compareDocumentPosition(b);
+              const FOLLOWING = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+              return (position & FOLLOWING) !== 0 ? -1 : 1;
+            });
+          } catch {
+            // Keep collection order when position comparison is unavailable.
+          }
+          paired = typeof RAW.getRawForContainerBatch === 'function'
+            ? RAW.getRawForContainerBatch(ordered)
+            : null;
+        } catch {
+          paired = null;
+        }
+        const rawFor = (container) => {
+          try {
+            const hit = paired && paired.get(container);
+            if (hit && hit.raw) return hit.raw;
+          } catch {
+            // fall through to legacy lookup
+          }
+          try {
+            return RAW.getRawForContainer(container);
+          } catch {
+            return null;
+          }
+        };
+        jobs.forEach(({ container }) => {
+          if (!container.isConnected) return;
+          const entry = { preview: previewText(container), paired: false, foreign: false, engine: 'fast' };
+          const raw = rawFor(container);
+          if (raw) {
+            entry.paired = true;
+            // Doc rebuild first (one big vanilla-tag block reusing ELM's own
+            // stylesheet); gap patching stays as the fallback for ambiguous
+            // containers, then fast heuristics as the last resort.
+            // Containers carrying ELM-injected chrome skip full surgery
+            // entirely: only fast (which never hides foreign nodes) runs.
+            if (FULLDOC?.hasForeignContent?.(container)) {
+              entry.foreign = true;
+              entry.engine = 'fast-foreign';
+              processContainer(container, null);
+              decisions.push(entry);
+              return;
+            }
+            let done = false;
+            if (FULLDOC) {
+              try {
+                const status = FULLDOC.renderContainerDoc(container, raw, key);
+                done = status === 'rendered' || status === 'stamped';
+                if (done) entry.engine = 'doc';
+              } catch (error) {
+                warn('full-doc rebuild failed, falling back to gaps:', error);
+              }
+            }
+            if (!done) {
+              try {
+                const status = FULL.processContainerFull(container, raw, key);
+                entry.gapResult = status ?? null;
+                if (status === 'rendered' || status === 'stamped') {
+                  entry.engine = 'gaps';
+                } else if (status === 'no-math') {
+                  entry.engine = 'gaps-no-op';
+                } else {
+                  processContainer(container, null);
+                  entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
+                  degraded = true;
+                }
+              } catch (error) {
+                warn('full-mode repair failed, falling back to fast:', error);
+                processContainer(container, null);
+                entry.engine = 'fast-fallback';
+                degraded = true;
+              }
+            }
+          } else {
+            processContainer(container, null);
+            degraded = true;
+          }
+          decisions.push(entry);
+        });
+        recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, decisions });
+        UI.setFullDegraded?.(degraded);
+        });
+      });
+    }).catch((error) => {
+      if (location.href !== scanUrl) return;
+      if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+      warn('raw fetch failed, falling back to fast:', error);
+      recordScanReport({ kind: 'full-fetch-failed', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+      runUnobserved(() => {
+        jobs.forEach(({ container }) => {
+          if (!container.isConnected) return;
+          processContainer(container, null);
+        });
+      });
+      UI.setFullDegraded?.(true);
     });
   }
 
@@ -230,6 +453,11 @@
   }
 
   function handleMutation(mutation) {
+    const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
+    const isDevPanelNode = (node) => Boolean(getRootElement(node)?.closest?.(devPanelSelector));
+    if (isDevPanelNode(mutation.target)) return;
+    const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
+    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isDevPanelNode)) return;
     pendingScanRoots.add(mutation.target);
     if (mutation.addedNodes.length > 0) {
       mutation.addedNodes.forEach((node) => pendingScanRoots.add(node));
@@ -242,12 +470,10 @@
     // page growth either, or one toggle would defer the next toggle's work.
     if (mutation.type === 'childList' || mutation.type === 'characterData') {
       if (isInsideMathContent(mutation.target) && !isSelfMutationNode(mutation.target)) {
-        const isSelfDomNode = (node) => node.nodeType === Node.ELEMENT_NODE &&
-          (node.matches?.(SELF_MUTATION_SELECTOR) || isSelfMutationNode(node));
-        let selfChanged = false;
-        mutation.addedNodes.forEach((node) => { if (isSelfDomNode(node)) selfChanged = true; });
-        mutation.removedNodes.forEach((node) => { if (isSelfDomNode(node)) selfChanged = true; });
-        if (!selfChanged) noteMathContentMutation();
+        if (mutation.type === 'characterData' ||
+          changedNodes.some((node) => !isSelfMutationNode(node) && !isDevPanelNode(node))) {
+          noteMathContentMutation();
+        }
       }
     }
     if (mutation.type === 'attributes' && affectsMathVisibility(mutation.target)) {
@@ -274,6 +500,18 @@
       lastObservedUrl = location.href;
       pendingFullScan = true;
       pendingSettleScan = true;
+      try {
+        RAW?.clearCache?.();
+      } catch {
+        // Cache clear is best-effort.
+      }
+      // A new chat starts with a clean degraded state; the next scan with
+      // math jobs recomputes it.
+      try {
+        UI.setFullDegraded?.(false);
+      } catch {
+        // UI refresh is best-effort.
+      }
     }
 
     mutations.forEach(handleMutation);
@@ -308,7 +546,9 @@
           observer.takeRecords().forEach(handleMutation);
           observer.disconnect();
           try {
-            scan(settleRoots, false);
+            // Settle pass refreshes the raw cache so just-settled streaming
+            // replies are included in the full-mode upgrade.
+            scan(settleRoots, false, { rawForce: true });
           } finally {
             observePage();
           }
@@ -317,7 +557,7 @@
     }, SCAN_DELAY_MS);
   });
 
-  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved };
+  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport };
   log('runtime module loaded');
   scan();
   observePage();
