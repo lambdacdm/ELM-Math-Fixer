@@ -168,6 +168,34 @@ function loadSettingsEnv() {
     prompts[0].prompts[1].text.includes('配合 \\\\ 处理'),
     'prompts.js collapsed \\\\ to single backslash'
   );
+
+  // S1 + UI14: Disabled multi-line macros round-trip cleanly via commented directives,
+  // while ordinary % comments still produce zero errors.
+  const disabledMix = [
+    { name: '\\A', expansion: '\\mathbb{A}', enabled: true },
+    { name: '\\foo', expansion: 'a\nb', enabled: false },
+    { name: '\\opD', expansion: '\\operatorname{Dom}', enabled: false }
+  ];
+  const disabledPreamble = `% Ordinary comment\n% \\newcommand{\\broken}{unclosed\n${S.formatMacrosAsPreamble(disabledMix)}`;
+  const parsedDisabled = S.parsePreambleToMacros(disabledPreamble);
+  assert(parsedDisabled.errors.length === 0, `unexpected preamble errors on commented macros: ${JSON.stringify(parsedDisabled.errors)}`);
+  assert(parsedDisabled.macros.length === 3, `expected 3 round-tripped macros, got ${parsedDisabled.macros.length}`);
+  assert(parsedDisabled.macros[0].enabled === true && parsedDisabled.macros[1].enabled === false && parsedDisabled.macros[2].enabled === false,
+    'disabled flag lost in preamble round-trip');
+  assert(parsedDisabled.macros[1].expansion === 'a\nb', `multi-line disabled expansion mismatch: ${JSON.stringify(parsedDisabled.macros[1])}`);
+
+  // S2: Tarjan SCC flags ALL members of interlocking/diamond macro cycles.
+  const diamondCycle = S.validateMacros([
+    { name: '\\nOne', expansion: '\\nTwo + \\nThree', enabled: true },
+    { name: '\\nTwo', expansion: '\\nFour', enabled: true },
+    { name: '\\nThree', expansion: '\\nFour', enabled: true },
+    { name: '\\nFour', expansion: '\\nOne', enabled: true }
+  ]);
+  assert(
+    diamondCycle.length === 4 &&
+    diamondCycle.every((item) => item.valid === false && String(item.error).includes('Recursive')),
+    `S2 diamond cycle missed nodes: ${JSON.stringify(diamondCycle.map((d) => ({ n: d.name, v: d.valid, e: d.error })))}`
+  );
 }
 
 console.log('Settings tests passed.');

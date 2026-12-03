@@ -144,30 +144,45 @@
     }
 
     const cycleNodes = new Set();
-    const state = new Map(); // 0 = unvisited, 1 = visiting, 2 = done
+    let nextIndex = 0;
+    const indices = new Map();
+    const lowlink = new Map();
     const stack = [];
+    const onStack = new Set();
 
-    function dfs(node) {
-      state.set(node, 1);
+    function strongConnect(node) {
+      indices.set(node, nextIndex);
+      lowlink.set(node, nextIndex);
+      nextIndex++;
       stack.push(node);
+      onStack.add(node);
+
       const neighbors = graph.get(node) || [];
       for (const next of neighbors) {
-        const nextState = state.get(next) || 0;
-        if (nextState === 1) {
-          const idx = stack.lastIndexOf(next);
-          for (let k = idx; k < stack.length; k++) {
-            cycleNodes.add(stack[k]);
-          }
-        } else if (nextState === 0) {
-          dfs(next);
+        if (!indices.has(next)) {
+          strongConnect(next);
+          lowlink.set(node, Math.min(lowlink.get(node), lowlink.get(next)));
+        } else if (onStack.has(next)) {
+          lowlink.set(node, Math.min(lowlink.get(node), indices.get(next)));
         }
       }
-      stack.pop();
-      state.set(node, 2);
+
+      if (lowlink.get(node) === indices.get(node)) {
+        const component = [];
+        while (true) {
+          const member = stack.pop();
+          onStack.delete(member);
+          component.push(member);
+          if (member === node) break;
+        }
+        if (component.length > 1 || (graph.get(node) || []).includes(node)) {
+          for (const member of component) cycleNodes.add(member);
+        }
+      }
     }
 
     for (const node of graph.keys()) {
-      if ((state.get(node) || 0) === 0) dfs(node);
+      if (!indices.has(node)) strongConnect(node);
     }
     return cycleNodes;
   }
@@ -563,8 +578,25 @@
     return line;
   }
 
-  function parsePreambleToMacros(source) {
-    const cleaned = stripLatexComments(source);
+  function braceBalanceStats(str) {
+    let depth = 0;
+    let sawOpen = false;
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === '\\' && i + 1 < str.length) {
+        i++;
+        continue;
+      }
+      if (str[i] === '{') {
+        depth++;
+        sawOpen = true;
+      } else if (str[i] === '}' && depth > 0) {
+        depth--;
+      }
+    }
+    return { depth, sawOpen };
+  }
+
+  function parseDirectiveBlock(cleaned, lineOffset = 0) {
     const macros = [];
     const errors = [];
     let i = 0;
@@ -576,7 +608,7 @@
       const rest = cleaned.slice(i);
       const newCmdMatch = rest.match(/^\\(?:newcommand|renewcommand|providecommand)\*?(?=[\s{\\])/);
       if (newCmdMatch) {
-        const line = lineNumberAt(cleaned, i);
+        const line = lineOffset + lineNumberAt(cleaned, i);
         let cursor = i + newCmdMatch[0].length;
         const cmd = readCommandToken(cleaned, cursor);
         if (!cmd) {
@@ -612,7 +644,7 @@
 
       const opMatch = rest.match(/^\\DeclareMathOperator(\*?)(?=[\s{\\])/);
       if (opMatch) {
-        const line = lineNumberAt(cleaned, i);
+        const line = lineOffset + lineNumberAt(cleaned, i);
         const starred = opMatch[1] === '*';
         let cursor = i + opMatch[0].length;
         const cmd = readCommandToken(cleaned, cursor);
@@ -642,7 +674,7 @@
 
       const defMatch = rest.match(/^\\(?:def|gdef)(?=[\s\\])/);
       if (defMatch) {
-        const line = lineNumberAt(cleaned, i);
+        const line = lineOffset + lineNumberAt(cleaned, i);
         let cursor = i + defMatch[0].length;
         const cmd = readCommandToken(cleaned, cursor);
         if (!cmd) {
@@ -673,12 +705,63 @@
         continue;
       }
 
-      const line = lineNumberAt(cleaned, i);
+      const line = lineOffset + lineNumberAt(cleaned, i);
       const nl = cleaned.indexOf('\n', i);
       const badLine = cleaned.slice(i, nl === -1 ? cleaned.length : nl).trim();
       errors.push(`Line ${line}: unrecognized directive "${badLine.slice(0, 48)}"`);
       i = nl === -1 ? cleaned.length : nl + 1;
     }
+
+    return { macros, errors };
+  }
+
+  function parsePreambleToMacros(source) {
+    const lines = String(source || '').split(/\r?\n/);
+    const macros = [];
+    const errors = [];
+    const COMMENTED_DIRECTIVE_RE = /^\s*\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|def|gdef)(?=[*\s{\\])/;
+
+    let normalLines = [];
+    let normalStartLine = 0;
+    const flushNormal = () => {
+      if (normalLines.length === 0) return;
+      const cleaned = stripLatexComments(normalLines.join('\n'));
+      const parsed = parseDirectiveBlock(cleaned, normalStartLine);
+      macros.push(...parsed.macros);
+      errors.push(...parsed.errors);
+      normalLines = [];
+    };
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx];
+      const activeDepth = normalLines.length > 0
+        ? braceBalanceStats(stripLatexComments(normalLines.join('\n'))).depth
+        : 0;
+      if (activeDepth === 0 && /^\s*%/.test(line)) {
+        const uncommented = line.replace(/^\s*%+[ \t]?/, '');
+        if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
+          const collected = [uncommented];
+          let j = idx + 1;
+          while (j < lines.length && /^\s*%/.test(lines[j])) {
+            const stats = braceBalanceStats(stripLatexComments(collected.join('\n')));
+            if (stats.sawOpen && stats.depth === 0) break;
+            collected.push(lines[j].replace(/^\s*%+[ \t]?/, ''));
+            j++;
+          }
+          const candidate = stripLatexComments(collected.join('\n'));
+          const parsed = parseDirectiveBlock(candidate, idx);
+          if (parsed.errors.length === 0 && parsed.macros.length === 1) {
+            flushNormal();
+            macros.push({ ...parsed.macros[0], enabled: false });
+            idx = j - 1;
+            continue;
+          }
+        }
+      }
+      if (normalLines.length === 0) normalStartLine = idx;
+      normalLines.push(line);
+    }
+    flushNormal();
 
     return { macros, errors };
   }
@@ -710,7 +793,9 @@
             ? `\\newcommand{${entry.name}}[${argCount}]{${entry.expansion}}`
             : `\\newcommand{${entry.name}}{${entry.expansion}}`;
         }
-        return entry.enabled ? line : `% ${line}`;
+        return entry.enabled
+          ? line
+          : line.split(/\r?\n/).map((part) => `% ${part}`).join('\n');
       })
       .filter(Boolean)
       .join('\n');

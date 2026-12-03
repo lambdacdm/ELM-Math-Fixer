@@ -72,15 +72,22 @@
   function extractReplyList(json) {
     if (!json || typeof json !== 'object') return null;
     if (Array.isArray(json)) return { list: json, trusted: false, via: 'top-array' };
+    let fallback = null;
     for (const field of REPLY_LIST_FIELDS) {
       if (Array.isArray(json[field])) {
-        return { list: json[field], trusted: field === 'reply' || field === 'replies', via: field };
+        const candidate = { list: json[field], trusted: field === 'reply' || field === 'replies', via: field };
+        if (json[field].some((item) => pickReplyText(item) !== null)) return candidate;
+        if (!fallback || (fallback.list.length === 0 && candidate.list.length > 0)) {
+          fallback = candidate;
+        }
       }
     }
     if (json.reply && typeof json.reply === 'object' && !Array.isArray(json.reply)) {
-      return { list: [json.reply], trusted: true, via: 'single' };
+      const single = { list: [json.reply], trusted: true, via: 'single' };
+      if (pickReplyText(json.reply) !== null) return single;
+      if (!fallback) fallback = single;
     }
-    return null;
+    return fallback;
   }
 
   function normalizeList(list) {
@@ -103,7 +110,7 @@
     if (!node || typeof node !== 'object' || depth < 0 || seen.has(node)) return null;
     seen.add(node);
     if (Array.isArray(node)) {
-      if (node.length > 0 && node.length <= MAX_EMBEDDED_ENTRIES && pickReplyText(node[0]) !== null) {
+      if (node.length > 0 && node.length <= MAX_EMBEDDED_ENTRIES && node.some((item) => pickReplyText(item) !== null)) {
         return { list: node, trusted: false };
       }
       for (const item of node) {
@@ -113,7 +120,7 @@
       return null;
     }
     const direct = extractReplyList(node);
-    if (direct && direct.list.length > 0) return direct;
+    if (direct && direct.list.some((item) => pickReplyText(item) !== null)) return direct;
     for (const key of Object.keys(node)) {
       const found = deepFindReplyList(node[key], depth - 1, seen);
       if (found) return found;
@@ -322,6 +329,7 @@
     const hrefAtStart = location.href;
     const reusable = inflight && inflight.href === hrefAtStart && inflight.gen === inflightGen;
     if (reusable && !options.force) return inflight.promise;
+    const prevSameHref = (cache && cache.href === hrefAtStart) ? cache : null;
     if (options.force) {
       clearCache();
       activeHref = hrefAtStart;
@@ -371,12 +379,19 @@
         if (!fetched || !fetched.replies) return null;
         // A stale in-flight response must never populate a new chat's cache.
         if (location.href !== hrefAtStart) return null;
+        const unchanged = Boolean(
+          prevSameHref &&
+          prevSameHref.chatId === fetched.chatId &&
+          prevSameHref.replies.length === fetched.replies.length &&
+          prevSameHref.replies.every((r, i) => r.id === fetched.replies[i].id && r.raw === fetched.replies[i].raw)
+        );
+        const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
         cache = {
           href: hrefAtStart,
           chatId: fetched.chatId,
           replies: fetched.replies,
           fetchedAt: Date.now(),
-          revision: ++cacheRevision
+          revision
         };
         return cache;
       } catch {
@@ -400,6 +415,7 @@
   function getCacheKey() {
     try {
       if (!cache) return null;
+      if (typeof location !== 'undefined' && location.href !== cache.href) return null;
       const last = cache.replies.length > 0 ? cache.replies[cache.replies.length - 1] : null;
       const lastId = last?.id ?? last?.timestamp ?? 'none';
       return `${cache.chatId}:${cache.replies.length}:${lastId}:${cache.revision}`;
@@ -410,7 +426,9 @@
 
   function getRawReplies() {
     try {
-      return cache ? cache.replies.map((reply) => reply.raw) : [];
+      if (!cache) return [];
+      if (typeof location !== 'undefined' && location.href !== cache.href) return [];
+      return cache.replies.map((reply) => reply.raw);
     } catch {
       return [];
     }
@@ -564,7 +582,7 @@
   // Behavior is unchanged; also serves as the fallback for batch leftovers.
   // bestSingleMatch returns the raw best (for diagnostic reasons);
   // pairBestSingle applies the legacy acceptance gate.
-  function bestSingleMatch(container) {
+  function bestSingleMatch(container, blockedReplyIndices = null) {
     const text = safeContainerText(container);
     if (!text.trim()) return { reply: null, score: 0, fpScore: 0, mathScore: 0 };
     const proseText = safeContainerProseText(container);
@@ -573,7 +591,9 @@
     let bestScore = 0;
     let bestFp = 0;
     let bestMath = 0;
-    for (const reply of cache.replies) {
+    for (let idx = 0; idx < cache.replies.length; idx++) {
+      if (blockedReplyIndices && blockedReplyIndices.has(idx)) continue;
+      const reply = cache.replies[idx];
       if (!reply.raw) continue;
       const scored = scorePair(text, domMath, reply, proseText);
       if (scored.combined > bestScore) {
@@ -586,8 +606,8 @@
     return { reply: best, score: bestScore, fpScore: bestFp, mathScore: bestMath };
   }
 
-  function pairBestSingle(container, key) {
-    const found = bestSingleMatch(container);
+  function pairBestSingle(container, key, blockedReplyIndices = null) {
+    const found = bestSingleMatch(container, blockedReplyIndices);
     if (!found.reply || found.score < MATCH_THRESHOLD) return null;
     return found;
   }
@@ -706,8 +726,24 @@
   // reversals are still rejected. A weak pair standing alone can shuffle
   // generic short texts, so it still falls back.
 
-  function alignContainersToReplies(containers, replies) {
-    const scored = containers.map((container) => {
+  function findReplyIndexForSticky(replies, sticky) {
+    if (!Array.isArray(replies) || !sticky) return -1;
+    if (sticky.replyId !== null && sticky.replyId !== undefined && sticky.replyId !== '') {
+      const byId = replies.findIndex((entry) => entry && entry.id === sticky.replyId);
+      if (byId >= 0) return byId;
+    }
+    if (typeof sticky.raw === 'string') {
+      return replies.findIndex((entry) => entry && entry.raw === sticky.raw);
+    }
+    return -1;
+  }
+
+  function alignContainersToReplies(containers, replies, fixedByIndex = null, blockedReplies = null) {
+    const FIXED_ANCHOR_SCORE = 1000;
+    const scored = containers.map((container, idx) => {
+      if (fixedByIndex && fixedByIndex.has(idx)) {
+        return replies.map(() => ({ fp: 0, math: 0, combined: 0 }));
+      }
       const text = safeContainerText(container);
       const proseText = safeContainerProseText(container);
       const domMath = domMathCounts(container);
@@ -721,16 +757,24 @@
     const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
     const take = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(false));
     for (let i = 1; i <= n; i++) {
+      const fixed = fixedByIndex ? fixedByIndex.get(i - 1) : null;
       for (let j = 1; j <= m; j++) {
         let best = dp[i][j - 1];
         let use = false;
         if (dp[i - 1][j] > best) {
           best = dp[i - 1][j];
         }
-        const edge = scored[i - 1][j - 1].combined;
-        if (edge >= ORDER_MATCH_THRESHOLD && dp[i - 1][j - 1] + edge > best) {
-          best = dp[i - 1][j - 1] + edge;
-          use = true;
+        if (fixed) {
+          if (j - 1 === fixed.replyIndex && dp[i - 1][j - 1] + FIXED_ANCHOR_SCORE > best) {
+            best = dp[i - 1][j - 1] + FIXED_ANCHOR_SCORE;
+            use = true;
+          }
+        } else if (!(blockedReplies && blockedReplies.has(j - 1))) {
+          const edge = scored[i - 1][j - 1].combined;
+          if (edge >= ORDER_MATCH_THRESHOLD && dp[i - 1][j - 1] + edge > best) {
+            best = dp[i - 1][j - 1] + edge;
+            use = true;
+          }
         }
         dp[i][j] = best;
         take[i][j] = use;
@@ -753,12 +797,17 @@
     assigned.reverse();
     const strong = new Set(
       assigned
-        .filter(({ containerIndex, replyIndex }) => scored[containerIndex][replyIndex].combined >= MATCH_THRESHOLD)
+        .filter(({ containerIndex, replyIndex }) => {
+          const fixed = fixedByIndex ? fixedByIndex.get(containerIndex) : null;
+          if (fixed) return (fixed.sticky?.score ?? 0) >= MATCH_THRESHOLD;
+          return scored[containerIndex][replyIndex].combined >= MATCH_THRESHOLD;
+        })
         .map(({ containerIndex }) => containerIndex)
     );
     const kept = [];
     assigned.forEach((pair, position) => {
       const { containerIndex, replyIndex } = pair;
+      if (fixedByIndex && fixedByIndex.has(containerIndex)) return;
       const edge = scored[containerIndex][replyIndex];
       if (edge.combined >= MATCH_THRESHOLD) {
         kept.push(pair);
@@ -773,7 +822,10 @@
       // not break corroboration — only direction matters, not index distance.
       const row = scored[containerIndex];
       const uniqueRowBest = row.every(
-        (other, otherReply) => otherReply === replyIndex || other.combined < edge.combined
+        (other, otherReply) =>
+          otherReply === replyIndex ||
+          (blockedReplies && blockedReplies.has(otherReply)) ||
+          other.combined < edge.combined
       );
       if (!uniqueRowBest) return;
       const prev = assigned[position - 1];
@@ -803,8 +855,11 @@
       if (!cache || !Array.isArray(containers) || containers.length === 0) return out;
       if (location.href !== cache.href) return out;
       const key = getCacheKey();
+      const ordered = [];
       const live = [];
       const stickyRows = [];
+      const fixedByIndex = new Map();
+      const claimedReplies = new Set();
       containers.forEach((container) => {
         let connected = false;
         try {
@@ -813,9 +868,16 @@
           connected = false;
         }
         if (!connected) return;
+        const pos = ordered.length;
+        ordered.push(container);
         const sticky = readSticky(container, key);
         if (sticky !== null) {
           out.set(container, sticky);
+          const replyIndex = findReplyIndexForSticky(cache.replies, sticky);
+          if (replyIndex >= 0) {
+            fixedByIndex.set(pos, { sticky, replyIndex });
+            claimedReplies.add(replyIndex);
+          }
           stickyRows.push({
             el: container,
             preview: previewOf(container),
@@ -838,7 +900,7 @@
         lastDecisionKey = key;
         return out;
       }
-      const aligned = alignContainersToReplies(live, cache.replies);
+      const aligned = alignContainersToReplies(ordered, cache.replies, fixedByIndex, claimedReplies);
       const rows = [];
       const note = (container, outcome) => {
         rows.push({
@@ -857,6 +919,7 @@
       };
       aligned.forEach(({ container, reply, replyIndex, fpScore, mathScore, combined, orderOk }) => {
         out.set(container, { raw: reply.raw, replyId: reply.id, score: combined, orderOk, fpScore, mathScore });
+        claimedReplies.add(replyIndex);
         writeSticky(container, key, reply, { score: combined, orderOk, fpScore, mathScore });
         note(container, {
           replyId: reply.id, score: combined, orderOk, fpScore, mathScore,
@@ -865,8 +928,10 @@
       });
       live.forEach((container) => {
         if (out.has(container)) return;
-        const paired = pairBestSingle(container, key);
+        const paired = pairBestSingle(container, key, claimedReplies);
         if (paired) {
+          const replyIndex = cache.replies.indexOf(paired.reply);
+          if (replyIndex >= 0) claimedReplies.add(replyIndex);
           out.set(container, {
             raw: paired.reply.raw,
             replyId: paired.reply.id,
@@ -882,7 +947,7 @@
           });
           return;
         }
-        const best = bestSingleMatch(container);
+        const best = bestSingleMatch(container, claimedReplies);
         note(container, {
           replyId: null, score: best.score, orderOk: false,
           fpScore: best.fpScore, mathScore: best.mathScore,

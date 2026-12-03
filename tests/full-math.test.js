@@ -190,4 +190,30 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   assert(maths('Empty $$$$ and \\[\\] and \\(\\) end.').length === 0, 'empty math delimiters were accepted');
 }
 
+// 16. FM5 & FM8: Strict monotonic anchor filter and code-block matching ignoring copy buttons.
+{
+  const filtered = full._debug.filterMonotonicAnchors([
+    { itemIndex: 0, startVirtual: 0, endVirtual: 10 },
+    { itemIndex: 1, startVirtual: 50, endVirtual: 60 },
+    { itemIndex: 2, startVirtual: 20, endVirtual: 30 },
+    { itemIndex: 3, startVirtual: 40, endVirtual: 45 }
+  ]);
+  for (let k = 1; k < filtered.length; k++) {
+    assert(filtered[k].startVirtual >= filtered[k - 1].endVirtual, `non-monotonic anchors survived: ${JSON.stringify(filtered)}`);
+  }
+  assert(filtered.length === 3, `expected LIS length 3, got ${JSON.stringify(filtered)}`);
+
+  const preEl = {
+    textContent: 'Copyx = 1',
+    closest: () => null,
+    querySelector: (sel) => (sel === 'code' ? { textContent: 'x = 1' } : null)
+  };
+  const containerMock = {
+    querySelectorAll: (sel) => (sel === 'pre' ? [preEl] : [])
+  };
+  const { items, fences } = full.splitRaw('```python\nx = 1\n```\nNext.');
+  const matched = full._debug.matchCodeBlocks(containerMock, fences, items);
+  assert(matched.length === 1 && matched[0].fence.lang === 'python', `matchCodeBlocks failed to use <code> or non-fixable lang: ${JSON.stringify(matched)}`);
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

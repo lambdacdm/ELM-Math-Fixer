@@ -158,7 +158,7 @@
     return normalizePairedEscapedSetBraces(commands);
   }
 
-  function unwrapEscapedLatexLayer(source) {
+  function unwrapEscapedLatexLayer(source, options = {}) {
     const runs = [];
     let knownCommands = 0;
     for (let i = 0; i < source.length;) {
@@ -182,13 +182,22 @@
       cursor = start + length;
     });
     candidate += source.slice(cursor);
+    let displayMode = Boolean(options.displayMode);
     let validationSource = candidate;
-    if (/^\$\$[\s\S]+\$\$$/.test(candidate) || /^\\\[[\s\S]+\\\]$/.test(candidate) || /^\\\([\s\S]+\\\)$/.test(candidate)) {
+    if (/^\$\$[\s\S]+\$\$$/.test(candidate) || /^\\\[[\s\S]+\\\]$/.test(candidate)) {
+      displayMode = true;
+      validationSource = candidate.slice(2, -2);
+    } else if (/^\\\([\s\S]+\\\)$/.test(candidate)) {
+      displayMode = false;
       validationSource = candidate.slice(2, -2);
     } else if (/^\$(?!\$)[^$\r\n]+\$$/.test(candidate)) {
+      displayMode = false;
       validationSource = candidate.slice(1, -1);
     }
-    return validateWithLiteralUnknownCommands(validationSource).ok ? candidate : source;
+    if (/\\begin\{(?:align|alignat|flalign|gather|multline|equation)\*?\}/.test(validationSource)) {
+      displayMode = true;
+    }
+    return validateWithLiteralUnknownCommands(validationSource, { displayMode }).ok ? candidate : source;
   }
 
   function collectMultilineImpliedIntervals(source) {
@@ -247,31 +256,53 @@
     return unsafe(source.slice(cursor), cursor);
   }
 
+  function safeTrimMathBody(body) {
+    const trimmedStart = String(body || '').replace(/^\s+/, '');
+    const trimmedEnd = trimmedStart.replace(/\s+$/, '');
+    if (trimmedEnd.length < trimmedStart.length && isEscapedAt(trimmedEnd, trimmedEnd.length)) {
+      return trimmedEnd + ' ';
+    }
+    return trimmedEnd;
+  }
+
   function normalizeDoubledDelimiterSegment(segment) {
-    if (/(?<!\\)\\{2,}(?=[\[\(])/.test(segment.slice(2, -2))) return segment;
-    const unwrapped = unwrapEscapedLatexLayer(segment);
+    const openMatch = segment.match(/^(\\+)([\[\(])/);
+    const closeMatch = segment.match(/(\\+)([\]\)])$/);
+    if (!openMatch || !closeMatch) return segment;
+    if (openMatch[1].length !== closeMatch[1].length || openMatch[1].length % 2 !== 0) return segment;
+    const inner = segment.slice(openMatch[0].length, segment.length - closeMatch[0].length);
+    if (/(?<!\\)\\{2,}(?=[\[\(])/.test(inner)) return segment;
+    const displayMode = openMatch[2] === '[';
+    const unwrapped = unwrapEscapedLatexLayer(segment, { displayMode });
     if (unwrapped !== segment) {
+      if (/^\\{2,}[\[\(]/.test(unwrapped)) {
+        return normalizeDoubledDelimiterSegment(unwrapped);
+      }
       return `${unwrapped.slice(0, 2)}${normalizeLatexBackslashes(unwrapped.slice(2, -2))}${unwrapped.slice(-2)}`;
     }
-    const runs = segment.match(/\\{2,}/g) || [];
+    const runs = segment.match(/\\+/g) || [];
     if (runs.length !== 2 || runs.some((run) => run.length % 2 !== 0)) return segment;
     const candidate = segment.replace(/(\\+)/g, (match) => '\\'.repeat(match.length / 2));
+    if (/^\\{2,}[\[\(]/.test(candidate)) {
+      return normalizeDoubledDelimiterSegment(candidate);
+    }
     const body = candidate.slice(2, -2);
     if (!/^[\d\s\-+*/=<>.,;:!?()\[\]{}^_\u00a0]+$/.test(body)) return segment;
-    return validateWithLiteralUnknownCommands(body).ok ? candidate : segment;
+    return validateWithLiteralUnknownCommands(body, { displayMode }).ok ? candidate : segment;
   }
 
   function normalizeMathBackslashes(text) {
     const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\r\n]*?\$/g;
     return text.replace(pattern, (segment) => {
-      if (segment.startsWith('\\\\[') || segment.startsWith('\\\\(')) {
+      if (/^\\{2,}[\[\(]/.test(segment)) {
         return normalizeDoubledDelimiterSegment(segment);
       }
       if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
-        return `${segment.slice(0, 2)}${normalizeLatexBackslashes(unwrapEscapedLatexLayer(segment.slice(2, -2)))}${segment.slice(-2)}`;
+        const displayMode = segment.startsWith('\\[');
+        return `${segment.slice(0, 2)}${normalizeLatexBackslashes(unwrapEscapedLatexLayer(segment.slice(2, -2), { displayMode }))}${segment.slice(-2)}`;
       }
       if (segment.startsWith('$$')) {
-        return `$$${normalizeLatexBackslashes(unwrapEscapedLatexLayer(segment.slice(2, -2)))}$$`;
+        return `$$${normalizeLatexBackslashes(unwrapEscapedLatexLayer(segment.slice(2, -2), { displayMode: true }))}$$`;
       }
       return `$${normalizeLatexBackslashes(unwrapEscapedLatexLayer(segment.slice(1, -1)))}$`;
     });
@@ -281,10 +312,24 @@
     return normalizeLatexBackslashes(normalizeMathBackslashes(text));
   }
 
+  const ROW_BREAK_DIMEN_RE = /^\[[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[ \t]*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu)[ \t]*\]/;
+
   function normalizeCodeBlockLatexLayer(text) {
+    const impliedIntervals = collectMultilineImpliedIntervals(text);
     return text.replace(
       /(?<!\\)((?:\\{2})+)(?=[A-Za-z\[\]\(\)\{\}])/g,
-      (match) => '\\'.repeat(match.length / 2)
+      (match, slashes, offset) => {
+        if (slashes.length === 2) {
+          if (
+            ROW_BREAK_DIMEN_RE.test(text.slice(offset + 2)) ||
+            isInsideUnescapedMultilineAt(text, offset) ||
+            impliedIntervals.some(([start, end]) => offset >= start && offset < end)
+          ) {
+            return match;
+          }
+        }
+        return '\\'.repeat(slashes.length / 2);
+      }
     );
   }
 
@@ -293,9 +338,9 @@
     return text.replace(pattern, (segment) => {
       const length = segment.startsWith('$$') ? 2 : 1;
       if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
-        return `${segment.slice(0, 2)}${segment.slice(2, -2).trim()}${segment.slice(-2)}`;
+        return `${segment.slice(0, 2)}${safeTrimMathBody(segment.slice(2, -2))}${segment.slice(-2)}`;
       }
-      return `${segment.slice(0, length)}${segment.slice(length, -length).trim()}${segment.slice(-length)}`;
+      return `${segment.slice(0, length)}${safeTrimMathBody(segment.slice(length, -length))}${segment.slice(-length)}`;
     });
   }
 
@@ -350,6 +395,7 @@
         const closing = match.index + segment.length - 1;
         const singleDollar = segment.startsWith('$') && !segment.startsWith('$$');
         if (segment.startsWith('$') && (isEscapedAt(text, match.index) || isEscapedAt(text, closing))) return false;
+        if ((segment.startsWith('\\[') || segment.startsWith('\\(')) && isEscapedAt(text, match.index)) return false;
         const { body, displayMode } = getMathSegmentDetails(segment);
         if (!body.trim()) return false;
         const following = text[match.index + segment.length] || '';

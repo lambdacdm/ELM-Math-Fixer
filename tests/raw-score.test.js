@@ -443,6 +443,89 @@ phase1.then(async () => {
     'unrelated 1-token math skeleton wrongly paired'
   );
 
+  // R4: Sticky containers act as order anchors and block duplicate live claims.
+  {
+    const S1 = '甲乙丙丁第一条散文内容很长很长 s1 结束';
+    const S2 = 'Note ok fine.';
+    const S3 = '甲乙丙丁第三条散文内容很长很长 s3 结束';
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'chat-r4-sticky',
+        reply: [
+          { id: 'st-1', reply: S1 },
+          { id: 'st-2', reply: S2 },
+          { id: 'st-3', reply: S3 }
+        ]
+      })
+    });
+    raw.clearCache();
+    await raw.ensureRaw();
+    const c1 = box(S1);
+    const c3 = box(S3);
+    assert(raw.getRawForContainer(c1) === S1 && raw.getRawForContainer(c3) === S3, 'sticky setup failed');
+    const weakMid = box(S2);
+    const dupFirst = box(S1);
+    const batch = raw.getRawForContainerBatch([c1, weakMid, dupFirst, c3]);
+    assert(batch.get(weakMid)?.raw === S2, 'sticky neighbors failed to corroborate weak live container');
+    assert(!batch.has(dupFirst), 'live duplicate container stole reply already claimed by sticky');
+  }
+
+  // R5: getCacheKey & getRawReplies respect location.href changes immediately.
+  globalThis.location.href = savedHref + '-r5-other';
+  assert(raw.getCacheKey() === null, 'getCacheKey exposed stale chat after href change');
+  assert(raw.getRawReplies().length === 0, 'getRawReplies exposed stale replies after href change');
+  globalThis.location.href = savedHref;
+
+  // R6: Empty reply array yields to populated alternate field, and embedded unrelated arrays do not short-circuit.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-r6-alt',
+      reply: [],
+      messages: [{ id: 'm-real', content: CJK_RAW }]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(raw.getRawForContainer(box(damagedCjk)) === CJK_RAW, 'empty reply[] shadowed populated messages[]');
+
+  globalThis.fetch = async () => ({ status: 503 });
+  globalThis.document = {
+    querySelectorAll: () => [{
+      textContent: JSON.stringify({ data: [1, 2, 3], nested: { replies: [{ reply: CJK_RAW, id: 'emb-nested' }] } })
+    }]
+  };
+  raw.clearCache();
+  await raw.ensureRaw({ force: true });
+  assert(raw.getRawForContainer(box(damagedCjk)) === CJK_RAW, 'unrelated data array short-circuited deepFindReplyList');
+  delete globalThis.document;
+
+  // Unchanged forced refresh preserves cache revision so full-doc keeps its stamp,
+  // while changed content or explicit clearCache() bumps revision.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-rev', reply: [{ reply: CJK_RAW, id: 'rv-1' }] })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const revKey1 = raw.getCacheKey();
+  assert(typeof revKey1 === 'string' && revKey1.startsWith('chat-rev:1:rv-1:'), `unexpected revKey1: ${revKey1}`);
+  await raw.ensureRaw({ force: true });
+  assert(raw.getCacheKey() === revKey1, `unchanged force refresh bumped cache revision: ${revKey1} -> ${raw.getCacheKey()}`);
+
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-rev', reply: [{ reply: CJK_RAW + ' v2', id: 'rv-1' }] })
+  });
+  await raw.ensureRaw({ force: true });
+  const revKey2 = raw.getCacheKey();
+  assert(revKey2 !== revKey1, 'changed force refresh must bump cache revision');
+
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(raw.getCacheKey() !== revKey2, 'explicit clearCache must bump cache revision');
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

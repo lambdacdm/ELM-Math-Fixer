@@ -610,14 +610,63 @@
     return false;
   }
 
+  const CROSS_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div';
+
+  function boundaryBlockElement(boundary) {
+    const node = boundary?.node || boundary?.before || boundary?.after || null;
+    const el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+    return el?.closest?.(CROSS_BLOCK_SELECTOR) || null;
+  }
+
+  function restoreHolderNode(holder) {
+    if (!holder) return;
+    const parent = holder.parentNode;
+    if (!parent) {
+      holder.remove();
+      return;
+    }
+    if (holder.dataset?.crossBlock === '1' && holder.parentElement?.matches?.(CROSS_BLOCK_SELECTOR)) {
+      const startBlock = holder.parentElement;
+      const tailBlock = startBlock.nextElementSibling;
+      const firstEl = holder.firstElementChild;
+      if (firstEl && firstEl === holder.firstChild && firstEl.tagName === startBlock.tagName) {
+        while (firstEl.firstChild) parent.insertBefore(firstEl.firstChild, holder);
+        firstEl.remove();
+      }
+      const lastEl = holder.lastElementChild;
+      if (lastEl && lastEl === holder.lastChild && tailBlock && lastEl.tagName === tailBlock.tagName) {
+        while (lastEl.lastChild) tailBlock.insertBefore(lastEl.lastChild, tailBlock.firstChild);
+        lastEl.remove();
+      }
+      const blockParent = startBlock.parentNode;
+      const insertAnchor = tailBlock || startBlock.nextSibling;
+      while (holder.firstChild) {
+        const node = holder.firstChild;
+        if (node.nodeType === 1 && blockParent && startBlock.matches('p, h1, h2, h3, h4, h5, h6')) {
+          blockParent.insertBefore(node, insertAnchor);
+        } else {
+          parent.insertBefore(node, holder);
+        }
+      }
+      holder.remove();
+      return;
+    }
+    while (holder.firstChild) parent.insertBefore(holder.firstChild, holder);
+    holder.remove();
+  }
+
   // Insert-first extraction: the holder is anchored at the live start point
   // BEFORE anything is removed, because Chromium collapses a cross-block
   // extractContents() range up to the common ancestor (inserting afterwards
   // would strand the replacement at container level).
   function extractRangeToHolder(doc, startBoundary, endBoundary) {
+    const startBlock = boundaryBlockElement(startBoundary);
+    const endBlock = boundaryBlockElement(endBoundary);
+    const crossBlock = Boolean(startBlock && endBlock && startBlock !== endBlock);
     const holder = doc.createElement('span');
     holder.className = FULL_ORIGINAL_CLASS;
     holder.style.display = 'none';
+    if (crossBlock) holder.dataset.crossBlock = '1';
     const anchorRange = doc.createRange();
     try {
       setRangePoint(anchorRange, startBoundary, false);
@@ -718,7 +767,7 @@
   function hideEmptiedBlocks(container) {
     container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li').forEach((el) => {
       if (el.classList.contains(FULL_HIDDEN_CLASS)) return;
-      if (el.querySelector(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .katex`)) return;
+      if (el.querySelector(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .katex, img, svg, video, audio, canvas, iframe, hr, input, object, embed, math`)) return;
       if ((el.textContent || '').trim()) return;
       el.dataset.elmMathOriginalDisplay = el.style.display;
       el.classList.add(FULL_HIDDEN_CLASS);
@@ -740,9 +789,13 @@
     const holder = extractRangeToHolder(doc, startBoundary, endBoundary);
     if (!holder) return false;
     const isDisplay = mathItems.some((item) => item.display) || /^\s*(\$\$|\\\[)/.test(combined);
-    const rendered = doc.createElement(isDisplay ? 'div' : 'span');
+    const insideTextBlock = Boolean(holder.parentElement?.matches?.('p, h1, h2, h3, h4, h5, h6'));
+    const rendered = doc.createElement(isDisplay && !insideTextBlock ? 'div' : 'span');
     rendered.className = isDisplay ? FULL_BLOCK_CLASS : FULL_RENDERED_CLASS;
-    if (isDisplay) rendered.style.margin = '1em 0';
+    if (isDisplay) {
+      if (insideTextBlock) rendered.style.display = 'block';
+      rendered.style.margin = '1em 0';
+    }
     rendered.dataset.rawText = combined;
     rendered.dataset.fullGen = cacheKey;
     rendered.textContent = combined;
@@ -751,13 +804,12 @@
       renderMathIntoNode(rendered);
     } catch {
       rendered.remove();
-      holder.replaceWith(...Array.from(holder.childNodes));
+      restoreHolderNode(holder);
       return false;
     }
     if (!hasAcceptableFullResult(rendered)) {
       rendered.remove();
-      holder.replaceWith(...Array.from(holder.childNodes));
-      container.normalize?.();
+      restoreHolderNode(holder);
       return false;
     }
     hideEmptiedBlocks(container);
@@ -821,14 +873,35 @@
     return map;
   }
 
+  function filterMonotonicAnchors(list) {
+    if (!Array.isArray(list) || list.length <= 1) return list ? list.slice() : [];
+    const n = list.length;
+    const dp = new Array(n).fill(1);
+    const prev = new Array(n).fill(-1);
+    let bestEnd = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < i; j++) {
+        if (list[j].endVirtual <= list[i].startVirtual && dp[j] + 1 > dp[i]) {
+          dp[i] = dp[j] + 1;
+          prev[i] = j;
+        }
+      }
+      if (dp[i] > dp[bestEnd]) bestEnd = i;
+    }
+    const kept = [];
+    for (let cur = bestEnd; cur !== -1; cur = prev[cur]) kept.push(list[cur]);
+    kept.reverse();
+    return kept;
+  }
+
   // Match raw fences to live <pre> blocks (stripped equality: whitespace and
   // backslash doubling ignored). Matches double as code landmarks so math gaps
   // never span across code, and as the basis for text-only code correction.
   function matchCodeBlocks(container, fences, items) {
-    const fixable = (fences || [])
+    const candidates = (fences || [])
       .map((fence, fenceIndex) => ({ ...fence, fenceIndex }))
-      .filter((fence) => CODE_FENCE_FIXABLE_LANGS.has(fence.lang) && fence.body);
-    if (fixable.length === 0) return [];
+      .filter((fence) => Boolean(fence.body));
+    if (candidates.length === 0) return [];
     const pres = Array.from(container.querySelectorAll('pre')).filter(
       (el) => !el.closest?.(`.${FULL_ORIGINAL_CLASS}, .${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}`)
     );
@@ -837,16 +910,17 @@
     const used = new Set();
     const matches = [];
     pres.forEach((pre) => {
-      const current = pre.textContent || '';
-      for (const fence of fixable) {
+      const codeEl = pre.querySelector?.('code') || pre;
+      const current = codeEl.textContent || '';
+      for (const fence of candidates) {
         if (used.has(fence.fenceIndex)) continue;
         if (
           current === fence.body ||
           (current.includes('\\') && strippedCode(current) === strippedCode(fence.body))
         ) {
           const itemIndex = byFence.get(fence.fenceIndex);
-          // Exact-equal blocks still landmark (split gaps) even though they
-          // need no text fix.
+          // Exact-equal and non-fixable blocks still landmark (split gaps)
+          // even though they need no text fix.
           if (itemIndex !== undefined) matches.push({ pre, fence, itemIndex });
           used.add(fence.fenceIndex);
           return;
@@ -859,6 +933,7 @@
   function fixCodeBlocks(container, matches) {
     let fixed = 0;
     (matches || []).forEach(({ pre, fence }) => {
+      if (!CODE_FENCE_FIXABLE_LANGS.has(fence.lang)) return;
       const code = pre.querySelector?.('code') || pre;
       if (code.dataset.fullCodeOriginal) return;
       const current = code.textContent || '';
@@ -873,13 +948,7 @@
 
   function restoreContainerFull(container) {
     if (!container) return;
-    container.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach((holder) => {
-      const parent = holder.parentNode;
-      if (parent) {
-        while (holder.firstChild) parent.insertBefore(holder.firstChild, holder);
-      }
-      holder.remove();
-    });
+    container.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
     container.querySelectorAll(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc`).forEach((el) => el.remove());
     container.querySelectorAll(`.${FULL_HIDDEN_CLASS}`).forEach((el) => {
       el.style.display = el.dataset.elmMathOriginalDisplay || '';
@@ -898,13 +967,7 @@
   function restoreAllFull(root) {
     const scope = root || (typeof document !== 'undefined' ? document : null);
     if (!scope) return;
-    scope.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach((holder) => {
-      const parent = holder.parentNode;
-      if (parent) {
-        while (holder.firstChild) parent.insertBefore(holder.firstChild, holder);
-      }
-      holder.remove();
-    });
+    scope.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
     scope.querySelectorAll(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc`).forEach((el) => el.remove());
     scope.querySelectorAll(`.${FULL_HIDDEN_CLASS}`).forEach((el) => {
       el.style.display = el.dataset.elmMathOriginalDisplay || '';
@@ -957,9 +1020,9 @@
     // Raw order decides math distribution; drop anchors that violate DOM
     // monotonicity (should not happen unless ELM reordered content).
     good.sort((a, b) => a.itemIndex - b.itemIndex || a.startVirtual - b.startVirtual);
-    for (let i = good.length - 1; i > 0; i--) {
-      if (good[i].startVirtual < good[i - 1].endVirtual) good.splice(i, 1);
-    }
+    const monotonic = filterMonotonicAnchors(good);
+    good.length = 0;
+    good.push(...monotonic);
     if (good.length === 0 && mathItems.length > 0) {
       if (hasNonEmptyProse(items)) {
         if (codeFixed > 0) restoreContainerFull(container);
@@ -983,6 +1046,7 @@
     });
     let renderedAny = false;
     let skippedMathGap = false;
+    let needsNormalize = false;
     const gaps = [];
     gaps.push(makeGap(0, good[0].startVirtual, -1, good[0].itemIndex));
     for (let i = 0; i + 1 < good.length; i++) {
@@ -1009,6 +1073,7 @@
         renderedAny = true;
       } else {
         skippedMathGap = true;
+        needsNormalize = true;
       }
     };
     // Replace from the end so earlier virtual offsets stay valid: each
@@ -1026,6 +1091,7 @@
       }
       for (let j = subGaps.length - 1; j >= 0; j--) renderOneGap(subGaps[j]);
     }
+    if (needsNormalize) container.normalize?.();
     if (mathItems.length === 0) {
       container.dataset.fullGen = key;
       return codeFixed > 0 ? 'rendered' : 'no-math';
@@ -1057,6 +1123,7 @@
       renderGapMath,
       splitGapByShortProse,
       matchCodeBlocks,
+      filterMonotonicAnchors,
       hasAcceptableFullResult
     }
   };

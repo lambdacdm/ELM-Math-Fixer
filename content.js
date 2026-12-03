@@ -391,6 +391,10 @@
     }
   }
 
+  function setStyleIfChanged(styleObj, prop, value) {
+    if (styleObj[prop] !== value) styleObj[prop] = value;
+  }
+
   function syncFixerToggleFont(toggle) {
     // Labels are only visible when docked (which implies a native anchor exists);
     // in compact/fallback the labels shrink, so early-return is exact.
@@ -400,11 +404,11 @@
     const labels = toggle.querySelectorAll('.elm-mf-switch-label');
     if (labels.length === 0) return;
     labels.forEach((label) => {
-      label.style.fontFamily = font.fontFamily;
-      label.style.fontSize = font.fontSize;
-      label.style.fontWeight = font.fontWeight;
-      label.style.lineHeight = font.lineHeight;
-      label.style.letterSpacing = font.letterSpacing;
+      setStyleIfChanged(label.style, 'fontFamily', font.fontFamily);
+      setStyleIfChanged(label.style, 'fontSize', font.fontSize);
+      setStyleIfChanged(label.style, 'fontWeight', font.fontWeight);
+      setStyleIfChanged(label.style, 'lineHeight', font.lineHeight);
+      setStyleIfChanged(label.style, 'letterSpacing', font.letterSpacing);
     });
   }
 
@@ -772,43 +776,49 @@
     const launcherIcon = button.querySelector('.elm-mf-launcher-icon');
     const isCompactPill = pillRect.width > 0 && pillRect.width < parentRect.width - 16;
 
-    button.style.height = `${pillRect.height}px`;
-    button.style.minHeight = `${pillRect.height}px`;
-    button.style.width = isCompactPill ? 'fit-content' : '100%';
-    button.style.alignSelf = isCompactPill ? 'flex-start' : 'stretch';
-    button.style.paddingTop = pillStyle.paddingTop;
-    button.style.paddingBottom = pillStyle.paddingBottom;
-    button.style.paddingLeft = pillStyle.paddingLeft;
-    button.style.paddingRight = pillStyle.paddingRight !== '0px'
+    setStyleIfChanged(button.style, 'height', `${pillRect.height}px`);
+    setStyleIfChanged(button.style, 'minHeight', `${pillRect.height}px`);
+    setStyleIfChanged(button.style, 'width', isCompactPill ? 'fit-content' : '100%');
+    setStyleIfChanged(button.style, 'alignSelf', isCompactPill ? 'flex-start' : 'stretch');
+    setStyleIfChanged(button.style, 'paddingTop', pillStyle.paddingTop);
+    setStyleIfChanged(button.style, 'paddingBottom', pillStyle.paddingBottom);
+    setStyleIfChanged(button.style, 'paddingRight', pillStyle.paddingRight !== '0px'
       ? pillStyle.paddingRight
-      : (isCompactPill ? '12px' : pillStyle.paddingRight);
-    button.style.borderRadius = pillStyle.borderRadius && pillStyle.borderRadius !== '0px'
+      : (isCompactPill ? '12px' : pillStyle.paddingRight));
+    setStyleIfChanged(button.style, 'borderRadius', pillStyle.borderRadius && pillStyle.borderRadius !== '0px'
       ? pillStyle.borderRadius
-      : '8px';
+      : '8px');
     if (pillEl === mount.promptsItem) {
-      button.style.marginTop = pillStyle.marginTop;
-      button.style.marginBottom = pillStyle.marginBottom;
-      button.style.marginLeft = pillStyle.marginLeft;
+      setStyleIfChanged(button.style, 'marginTop', pillStyle.marginTop);
+      setStyleIfChanged(button.style, 'marginBottom', pillStyle.marginBottom);
+      setStyleIfChanged(button.style, 'marginLeft', pillStyle.marginLeft);
     } else {
-      button.style.marginTop = `${Math.max(0, pillRect.top - itemRect.top)}px`;
-      button.style.marginBottom = `${Math.max(0, itemRect.bottom - pillRect.bottom)}px`;
-      button.style.marginLeft = `${Math.max(0, pillRect.left - itemRect.left)}px`;
+      setStyleIfChanged(button.style, 'marginTop', `${Math.max(0, pillRect.top - itemRect.top)}px`);
+      setStyleIfChanged(button.style, 'marginBottom', `${Math.max(0, itemRect.bottom - pillRect.bottom)}px`);
+      setStyleIfChanged(button.style, 'marginLeft', `${Math.max(0, pillRect.left - itemRect.left)}px`);
     }
-    button.style.fontFamily = labelStyle.fontFamily;
-    button.style.fontSize = labelStyle.fontSize;
-    button.style.fontWeight = labelStyle.fontWeight;
-    button.style.lineHeight = labelStyle.lineHeight;
-    button.style.letterSpacing = labelStyle.letterSpacing;
-    button.style.color = labelStyle.color;
+    if (button.style.marginRight) button.style.removeProperty('margin-right');
+    setStyleIfChanged(button.style, 'fontFamily', labelStyle.fontFamily);
+    setStyleIfChanged(button.style, 'fontSize', labelStyle.fontSize);
+    setStyleIfChanged(button.style, 'fontWeight', labelStyle.fontWeight);
+    setStyleIfChanged(button.style, 'lineHeight', labelStyle.lineHeight);
+    setStyleIfChanged(button.style, 'letterSpacing', labelStyle.letterSpacing);
+    setStyleIfChanged(button.style, 'color', labelStyle.color);
 
+    let targetPaddingLeft = pillStyle.paddingLeft;
     if (nativeIcon && launcherIcon) {
       const iconRect = nativeIcon.getBoundingClientRect();
       const labelRect = mount.promptsLabel.getBoundingClientRect();
-      button.style.paddingLeft = `${Math.max(0, iconRect.left - pillRect.left)}px`;
-      button.style.gap = `${Math.max(6, labelRect.left - iconRect.right)}px`;
-      launcherIcon.style.width = `${iconRect.width}px`;
-      launcherIcon.style.height = `${iconRect.height}px`;
+      targetPaddingLeft = `${Math.max(0, iconRect.left - pillRect.left)}px`;
+      setStyleIfChanged(button.style, 'gap', `${Math.max(6, labelRect.left - iconRect.right)}px`);
+      setStyleIfChanged(launcherIcon.style, 'width', `${iconRect.width}px`);
+      setStyleIfChanged(launcherIcon.style, 'height', `${iconRect.height}px`);
+    } else if (launcherIcon) {
+      if (launcherIcon.style.width) launcherIcon.style.removeProperty('width');
+      if (launcherIcon.style.height) launcherIcon.style.removeProperty('height');
+      if (button.style.gap) button.style.removeProperty('gap');
     }
+    setStyleIfChanged(button.style, 'paddingLeft', targetPaddingLeft);
   }
 
   function clearSidebarPromptStyle(button) {
@@ -826,15 +836,16 @@
 
   function placePromptButton(button) {
     const sidebarMount = findSidebarPromptMount();
-    clearSidebarPromptStyle(button);
 
     if (sidebarMount) {
-      button.classList.remove('elm-mf-fallback', 'elm-mf-compact');
-      button.classList.add('elm-mf-sidebar');
-      button.style.left = '';
-      button.style.top = '';
-      button.style.right = '';
-      button.style.bottom = '';
+      if (button.classList.contains('elm-mf-fallback') || button.classList.contains('elm-mf-compact') || button.classList.contains('elm-mf-hidden')) {
+        button.classList.remove('elm-mf-fallback', 'elm-mf-compact', 'elm-mf-hidden');
+      }
+      if (!button.classList.contains('elm-mf-sidebar')) button.classList.add('elm-mf-sidebar');
+      setStyleIfChanged(button.style, 'left', '');
+      setStyleIfChanged(button.style, 'top', '');
+      setStyleIfChanged(button.style, 'right', '');
+      setStyleIfChanged(button.style, 'bottom', '');
       if (button.parentElement !== sidebarMount.commonParent || button.nextSibling !== sidebarMount.promptsItem) {
         sidebarMount.commonParent.insertBefore(button, sidebarMount.promptsItem);
       }
@@ -842,12 +853,13 @@
       return;
     }
 
+    clearSidebarPromptStyle(button);
     button.classList.remove('elm-mf-fallback', 'elm-mf-compact');
     button.classList.add('elm-mf-hidden');
-    button.style.left = '';
-    button.style.top = '';
-    button.style.right = '';
-    button.style.bottom = '';
+    setStyleIfChanged(button.style, 'left', '');
+    setStyleIfChanged(button.style, 'top', '');
+    setStyleIfChanged(button.style, 'right', '');
+    setStyleIfChanged(button.style, 'bottom', '');
     if (button.parentElement !== document.body) document.body.appendChild(button);
   }
 
@@ -925,11 +937,13 @@
         // never take this path, or it would return before ever being inserted.
         if (isToggleDocked(toggle)) return;
       } else {
-        toggle.classList.remove('elm-mf-fallback', 'elm-mf-compact');
-        toggle.style.left = '';
-        toggle.style.top = '';
-        toggle.style.right = '';
-        toggle.style.bottom = '';
+        if (toggle.classList.contains('elm-mf-fallback') || toggle.classList.contains('elm-mf-compact')) {
+          toggle.classList.remove('elm-mf-fallback', 'elm-mf-compact');
+        }
+        setStyleIfChanged(toggle.style, 'left', '');
+        setStyleIfChanged(toggle.style, 'top', '');
+        setStyleIfChanged(toggle.style, 'right', '');
+        setStyleIfChanged(toggle.style, 'bottom', '');
         const parent = usableLeftmost.parentElement;
         if (toggle.parentElement !== parent || toggle.nextSibling !== usableLeftmost) {
           parent.insertBefore(toggle, usableLeftmost);
@@ -1034,10 +1048,19 @@
         return;
       }
       const runScan = () => globalThis.ELMMathFixerRuntime?.scan([document], true, { rawForce: 'auto' });
+      const runAndRefresh = () => {
+        const res = runScan();
+        if (res && typeof res.then === 'function') {
+          res.then(refreshOpenDevViews, refreshOpenDevViews);
+        } else {
+          refreshOpenDevViews();
+        }
+        return res;
+      };
       if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
         toggleScrollMemory = null;
         scrollWatch.stop();
-        runScan();
+        runAndRefresh();
         return;
       }
       requestAnimationFrame(() => {
@@ -1048,7 +1071,7 @@
         if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
           toggleScrollMemory = null;
           scrollWatch.stop();
-          runScan();
+          runAndRefresh();
           return;
         }
         const saved = MATH_REPAIR.captureScrollAnchor?.();
@@ -1060,6 +1083,7 @@
         const maybePromise = runScan();
         if (maybePromise && typeof maybePromise.then === 'function') {
           maybePromise.then(() => {
+            refreshOpenDevViews();
             if (clickToken !== toggleScrollToken || !saved || scrollWatch.wasInteracted()) {
               scrollWatch.stop();
               return;
@@ -1076,9 +1100,13 @@
               recordToggleMemory(toKey, saved);
               scheduleSettledScrollVerify(saved, clickToken, scrollWatch, verifyOpts);
             });
-          }, () => scrollWatch.stop());
+          }, () => {
+            refreshOpenDevViews();
+            scrollWatch.stop();
+          });
           return;
         }
+        refreshOpenDevViews();
         if (saved) requestAnimationFrame(() => {
           if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
             scrollWatch.stop();
@@ -1260,8 +1288,7 @@
       (el) => !el.parentElement?.closest?.('.katex, .katex-display')
     );
     for (const el of nodes) {
-      const isDisplay = el.classList.contains('katex-display') ||
-        Boolean(el.closest?.('.elm-math-full-block, .elm-math-rescued-block'));
+      const isDisplay = el.classList.contains('katex-display') || Boolean(el.closest?.('.katex-display'));
       const tex = formatCopiedTex(extractKatexTex(el), isDisplay, delimiters);
       if (!tex) continue;
       el.replaceWith(document.createTextNode(tex));
@@ -1290,7 +1317,9 @@
         return;
       }
       if (tag === 'PRE') {
-        parts.push('\n\n', node.textContent || '', '\n\n');
+        parts.push('\n\n');
+        for (let child = node.firstChild; child; child = child.nextSibling) walk(child);
+        parts.push('\n\n');
         return;
       }
       if (tag === 'TR') {
@@ -1346,8 +1375,7 @@
       const singleKatex = commonEl?.closest?.('.katex-display, .katex');
       if (singleKatex) {
         const outer = singleKatex.closest('.katex-display') || singleKatex;
-        const isDisplay = outer.classList.contains('katex-display') ||
-          Boolean(outer.closest('.elm-math-full-block, .elm-math-rescued-block'));
+        const isDisplay = outer.classList.contains('katex-display');
         const tex = formatCopiedTex(extractKatexTex(outer), isDisplay, delimiters);
         if (tex) {
           katexCount++;
@@ -1364,13 +1392,35 @@
         ? expanded.startContainer
         : expanded.startContainer?.parentElement;
       const startKatex = startEl?.closest?.('.katex-display, .katex');
-      if (startKatex) expanded.setStartBefore(startKatex.closest('.katex-display') || startKatex);
+      if (startKatex) {
+        const outerStart = startKatex.closest('.katex-display') || startKatex;
+        const probe = document.createRange();
+        probe.setStart(expanded.startContainer, expanded.startOffset);
+        probe.setEndAfter(outerStart);
+        if (probe.collapsed || !(probe.toString() || '').trim()) {
+          expanded.setStartAfter(outerStart);
+        } else {
+          expanded.setStartBefore(outerStart);
+        }
+      }
 
       const endEl = expanded.endContainer?.nodeType === 1
         ? expanded.endContainer
         : expanded.endContainer?.parentElement;
       const endKatex = endEl?.closest?.('.katex-display, .katex');
-      if (endKatex) expanded.setEndAfter(endKatex.closest('.katex-display') || endKatex);
+      if (endKatex) {
+        const outerEnd = endKatex.closest('.katex-display') || endKatex;
+        const probe = document.createRange();
+        probe.setStartBefore(outerEnd);
+        probe.setEnd(expanded.endContainer, expanded.endOffset);
+        if (probe.collapsed || !(probe.toString() || '').trim()) {
+          expanded.setEndBefore(outerEnd);
+        } else {
+          expanded.setEndAfter(outerEnd);
+        }
+      }
+
+      if (expanded.collapsed) continue;
 
       const wrapper = document.createElement('div');
       wrapper.appendChild(expanded.cloneContents());
@@ -1510,12 +1560,18 @@
     }
     const userBoxes = document.querySelectorAll('.markdown-user');
     userBoxes.forEach((userBox) => {
+      if (userBox.closest(HIDDEN_COPY_BACKUP_SELECTOR)) return;
       const responseEl = userBox.closest('.response');
-      if (isSystemNoticeResponse(responseEl, userBox)) return;
-      const container = userBox.closest('.markdown-container') || userBox.parentElement;
-      if (!container) return;
+      const existingSlot = userBox.nextElementSibling?.classList?.contains(USER_COPY_SLOT_CLASS)
+        ? userBox.nextElementSibling
+        : null;
+      if (isSystemNoticeResponse(responseEl, userBox)) {
+        if (existingSlot) existingSlot.remove();
+        return;
+      }
+      if (!userBox.parentElement) return;
 
-      let slot = Array.from(container.children).find((el) => el.classList?.contains(USER_COPY_SLOT_CLASS)) || null;
+      let slot = existingSlot;
       if (!slot) {
         slot = document.createElement('div');
         slot.className = USER_COPY_SLOT_CLASS;
@@ -1562,16 +1618,19 @@
 
     if (button.classList.contains('elm-mf-sidebar')) {
       const left = Math.max(16, Math.min(rect.right + margin, window.innerWidth - panelWidth - 16));
-      const top = Math.max(16, Math.min(rect.top, window.innerHeight - estimatedHeight - 16));
+      const finalTop = Math.max(16, Math.min(rect.top, window.innerHeight - estimatedHeight - 16));
       panel.style.left = `${left}px`;
-      panel.style.top = `${top}px`;
+      panel.style.top = `${finalTop}px`;
+      panel.style.maxHeight = `${Math.max(160, Math.floor(window.innerHeight - finalTop - 16))}px`;
       return;
     }
 
     const left = Math.max(16, Math.min(rect.right - panelWidth, window.innerWidth - panelWidth - 16));
     panel.style.left = `${left}px`;
     const top = rect.top - estimatedHeight - margin;
-    panel.style.top = `${top > 16 ? top : rect.bottom + margin}px`;
+    const finalTop = top > 16 ? top : rect.bottom + margin;
+    panel.style.top = `${finalTop}px`;
+    panel.style.maxHeight = `${Math.max(160, Math.floor(window.innerHeight - finalTop - 16))}px`;
   }
 
   const DEV_REASONS = {
@@ -1841,9 +1900,14 @@
     if (!btn) return;
     const workspace = document.getElementById(WORKSPACE_ID);
     const isOpen = Boolean(workspace && !workspace.hidden);
-    btn.classList.toggle('elm-mf-sidebar-active', isOpen);
-    if (isOpen) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
+    if (btn.classList.contains('elm-mf-sidebar-active') !== isOpen) {
+      btn.classList.toggle('elm-mf-sidebar-active', isOpen);
+    }
+    if (isOpen) {
+      if (btn.getAttribute('aria-current') !== 'page') btn.setAttribute('aria-current', 'page');
+    } else if (btn.hasAttribute('aria-current')) {
+      btn.removeAttribute('aria-current');
+    }
   }
 
   function positionWorkspace(workspace) {
@@ -1942,12 +2006,16 @@
   }
 
   function notifySettingsChanged(rerenderMath) {
+    let pending = null;
     try {
-      globalThis.ELMMathFixerRuntime?.reapplyForSettingsChange?.({ rerenderMath: Boolean(rerenderMath) });
+      pending = globalThis.ELMMathFixerRuntime?.reapplyForSettingsChange?.({ rerenderMath: Boolean(rerenderMath) });
     } catch (error) {
       warn('failed to reapply settings:', error);
     }
     refreshOpenDevViews();
+    if (pending && typeof pending.then === 'function') {
+      pending.then(refreshOpenDevViews, refreshOpenDevViews);
+    }
   }
 
   function refreshOpenDevViews() {
@@ -1956,7 +2024,11 @@
     const workspace = document.getElementById(WORKSPACE_ID);
     if (workspace && !workspace.hidden && workspaceActiveTab === 'developer') {
       const panel = workspace.querySelector('.elm-mf-ws-tabpanel');
-      if (panel) renderWorkspaceDeveloperTab(panel);
+      if (panel) {
+        const existingBody = panel.querySelector('.elm-mf-devbody');
+        if (existingBody) renderDiagnosticsDashboard(existingBody, { compact: false });
+        else renderWorkspaceDeveloperTab(panel);
+      }
     }
   }
 
@@ -1965,8 +2037,9 @@
     btn.className = 'elm-mf-copy';
     btn.type = 'button';
     btn.textContent = label;
+    let resetTimer = null;
     btn.addEventListener('click', async () => {
-      const original = btn.textContent;
+      clearTimeout(resetTimer);
       try {
         await copyText(getText());
         btn.textContent = 'Copied';
@@ -1974,8 +2047,9 @@
         warn('failed to copy text:', error);
         btn.textContent = 'Copy failed';
       } finally {
-        window.setTimeout(() => {
-          btn.textContent = original;
+        resetTimer = window.setTimeout(() => {
+          resetTimer = null;
+          btn.textContent = label;
         }, 1600);
       }
     });
@@ -3011,7 +3085,7 @@
     rescanButton.type = 'button';
     rescanButton.addEventListener('click', () => {
       try {
-        globalThis.ELMMathFixerRuntime?.scan?.([document], true, { rawForce: true });
+        globalThis.ELMMathFixerRuntime?.scan?.([document], true, { rawForce: true, explicitRescan: true });
       } catch (error) {
         warn('dev rescan failed:', error);
       }
@@ -3084,10 +3158,12 @@
     if (preview) {
       const exactIdx = pool.findIndex((item) => item.preview === preview || item.cleanPreview === preview || item.rawPreview === preview);
       if (exactIdx >= 0) return pool.splice(exactIdx, 1)[0];
-      const prefixIdx = pool.findIndex((item) => {
-        const p = item.cleanPreview || item.rawPreview || item.preview || '';
-        return p && (preview.startsWith(p.slice(0, 10)) || p.startsWith(preview.slice(0, 10)));
-      });
+      const prefixIdx = preview.length >= 10
+        ? pool.findIndex((item) => {
+            const p = item.cleanPreview || item.rawPreview || item.preview || '';
+            return p.length >= 10 && (preview.startsWith(p.slice(0, 10)) || p.startsWith(preview.slice(0, 10)));
+          })
+        : -1;
       if (prefixIdx >= 0) return pool.splice(prefixIdx, 1)[0];
       return null;
     }
@@ -3170,9 +3246,17 @@
 
   function renderDiagnosticsDashboard(body, options = {}) {
     const compact = options.compact === true;
+    const savedOpen = new Map();
+    body.querySelectorAll('details[data-dev-section]').forEach((details) => {
+      if (details.dataset.devSection) savedOpen.set(details.dataset.devSection, details.open);
+    });
+    const scroller = body.closest?.(`#${DEV_PANEL_ID}, #${WORKSPACE_ID}`) || null;
+    const savedScrollTop = scroller ? scroller.scrollTop : 0;
+    const savedBodyScrollTop = body.scrollTop;
+
     const analysis = analyzePageMathRepairs();
     const report = collectDevReport(analysis);
-    body.replaceChildren();
+    const frag = document.createDocumentFragment();
 
     const rep = report.repairs || { total: 0, rescued: 0, errorsCleared: 0, rewritten: 0, repairedReplies: 0, remainingErrors: 0 };
     const perf = report.perf;
@@ -3205,7 +3289,7 @@
     if (metaParts.length > 0) {
       contextBar.appendChild(devEl('span', 'elm-mf-dev-context-meta', metaParts.join(' · ')));
     }
-    body.appendChild(contextBar);
+    frag.appendChild(contextBar);
 
     // 1. KPI Summary Strip
     const kpiGrid = devEl('div', 'elm-mf-dev-kpi-grid');
@@ -3262,7 +3346,7 @@
     const cacheSub = `LRU ${mc ? `${mc.validationEntries}/${mc.limit}` : 'n/a'} · Heap ${heap ? formatBytes(heap.usedBytes) : 'n/a'}`;
     kpiGrid.appendChild(createDevKpiCard('Memory & Caches', cacheVal, cacheSub, cachePill[0], cachePill[1]));
 
-    body.appendChild(kpiGrid);
+    frag.appendChild(kpiGrid);
 
     // 2. Structured Detail Cards
     const cardsGrid = devEl('div', 'elm-mf-dev-cards-grid');
@@ -3350,12 +3434,15 @@
     perfMemCard.appendChild(perfMemKv);
     cardsGrid.appendChild(perfMemCard);
 
-    body.appendChild(cardsGrid);
+    frag.appendChild(cardsGrid);
 
     // 3. Message Breakdown (unified scan + pairing + per-reply fixes)
     const mergedRows = buildMessageBreakdownRows(report, analysis.byPreview);
     const msgDetails = devEl('details', 'elm-mf-card elm-mf-dev-details');
-    msgDetails.open = compact ? scan?.degraded === true : mergedRows.length > 0;
+    msgDetails.dataset.devSection = 'messages';
+    msgDetails.open = savedOpen.has('messages')
+      ? savedOpen.get('messages')
+      : (compact ? scan?.degraded === true : mergedRows.length > 0);
     const msgSummary = devEl('summary', 'elm-mf-dev-summary');
     const msgSummaryLeft = devEl('span', 'elm-mf-dev-summary-title', 'Message breakdown');
     const msgBadges = devEl('span', 'elm-mf-dev-summary-badges');
@@ -3409,12 +3496,15 @@
         msgDetails.appendChild(devEl('div', 'elm-mf-card-desc', `${mergedRows.length - 30} additional rows omitted.`));
       }
     }
-    body.appendChild(msgDetails);
+    frag.appendChild(msgDetails);
 
     // 4. Collapsible Raw Fetch & Scan Internals (no private content; open by default in full view)
     const rawDetails = devEl('details', 'elm-mf-card elm-mf-dev-details');
+    rawDetails.dataset.devSection = 'internals';
     const hasFetchProblem = Boolean(fetchMeta?.error) || scan?.degraded === true;
-    rawDetails.open = compact ? hasFetchProblem : true;
+    rawDetails.open = savedOpen.has('internals')
+      ? savedOpen.get('internals')
+      : (compact ? hasFetchProblem : true);
     const rawSummary = devEl('summary', 'elm-mf-dev-summary');
     rawSummary.appendChild(devEl('span', 'elm-mf-dev-summary-title', 'Raw fetch & scan internals'));
     const rawBadge = fetchMeta?.error
@@ -3458,7 +3548,10 @@
     internalsGrid.appendChild(scanKv);
 
     rawDetails.appendChild(internalsGrid);
-    body.appendChild(rawDetails);
+    frag.appendChild(rawDetails);
+    body.replaceChildren(frag);
+    if (scroller) scroller.scrollTop = savedScrollTop;
+    body.scrollTop = savedBodyScrollTop;
   }
 
   function renderWorkspaceDeveloperTab(panel) {
@@ -3923,6 +4016,7 @@
     setFullDegraded,
     toggleDevPanel,
     toggleWorkspace,
+    refreshOpenDevViews,
     isDevEnabled,
     promptButtonId: PROMPT_BUTTON_ID,
     fixerToggleId: FIXER_TOGGLE_ID,

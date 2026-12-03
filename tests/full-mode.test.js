@@ -125,14 +125,18 @@ async function setupPage(browser, apiHandler) {
   try {
     // Case 1: raw pairs — full-mode replacement per raw, shells preserved.
     let currentRaw = RAW_MD;
-    const hitPage = await setupPage(browser, (route) => route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        chatId: 'chat-1',
-        reply: [{ reply: currentRaw, id: 'r1', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
-      })
-    }));
+    let hitFetchCount = 0;
+    const hitPage = await setupPage(browser, (route) => {
+      hitFetchCount += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          chatId: 'chat-1',
+          reply: [{ reply: currentRaw, id: 'r1', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
+        })
+      });
+    });
     await hitPage.waitForFunction(
       () => {
         const key = globalThis.ELMMathFixerRaw?.getCacheKey();
@@ -176,6 +180,39 @@ async function setupPage(browser, apiHandler) {
     assert(hit.mode === 'full' && hit.degraded === 'false', `mode/degraded wrong: ${hit.mode}/${hit.degraded}`);
     assert(hit.switchRole === 'switch' && hit.ariaChecked === 'true' && hit.enabledAttr === 'true',
       `single switch not active: ${hit.switchRole}/${hit.ariaChecked}/${hit.enabledAttr}`);
+
+    // Unrelated DOM mutations (body tooltip, body/header class/style changes) must not
+    // trigger redundant raw fetches, perfStats.scans bumps, cache revisions, or doc rebuilds.
+    const idleBaseline = await hitPage.evaluate(() => {
+      window.__docRefBeforeUnrelated = document.querySelector('#full-fixture > .elm-math-full-doc');
+      return {
+        scans: globalThis.ELMMathFixerRuntime?.getPerfStats?.()?.scans || 0,
+        key: globalThis.ELMMathFixerRaw?.getCacheKey?.() || null
+      };
+    });
+    const fetchCountBeforeUnrelated = hitFetchCount;
+    await hitPage.evaluate(() => {
+      const tip = document.createElement('div');
+      tip.id = 'unrelated-elm-tooltip';
+      tip.textContent = 'Hover tip';
+      document.body.appendChild(tip);
+      document.body.classList.toggle('elm-idle-hover');
+      document.querySelector('header').style.opacity = '0.99';
+      tip.remove();
+    });
+    await hitPage.waitForTimeout(1100);
+    const afterUnrelated = await hitPage.evaluate(() => ({
+      scans: globalThis.ELMMathFixerRuntime?.getPerfStats?.()?.scans || 0,
+      key: globalThis.ELMMathFixerRaw?.getCacheKey?.() || null,
+      sameDocRef: document.querySelector('#full-fixture > .elm-math-full-doc') === window.__docRefBeforeUnrelated
+    }));
+    assert(hitFetchCount === fetchCountBeforeUnrelated,
+      `unrelated DOM activity triggered extra raw fetches: ${fetchCountBeforeUnrelated} -> ${hitFetchCount}`);
+    assert(afterUnrelated.scans === idleBaseline.scans,
+      `unrelated DOM activity incremented perfStats.scans: ${idleBaseline.scans} -> ${afterUnrelated.scans}`);
+    assert(afterUnrelated.key === idleBaseline.key,
+      `unrelated DOM activity changed cache key: ${idleBaseline.key} -> ${afterUnrelated.key}`);
+    assert(afterUnrelated.sameDocRef, 'unrelated DOM activity rebuilt .elm-math-full-doc');
 
     const previousStamp = await hitPage.locator('#full-fixture').getAttribute('data-full-gen');
     assert(previousStamp != null, 'initial full stamp missing before raw refresh');
@@ -2231,6 +2268,54 @@ async function setupPage(browser, apiHandler) {
       narrowLayoutCheck.kpiCols === 2 &&
       narrowLayoutCheck.cardsCols === 1,
       `Developer dashboard failed narrow viewport container query layout: ${JSON.stringify(narrowLayoutCheck)}`
+    );
+
+    // Developer workspace tab & Alt+click popup preserve scroll position and <details> state across refreshes.
+    const wsScrollPreserve = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const internals = ws?.querySelector('details[data-dev-section="internals"]');
+      if (internals) internals.open = false;
+      const targetScroll = Math.max(0, Math.min(180, (ws?.scrollHeight || 0) - (ws?.clientHeight || 0)));
+      if (ws) ws.scrollTop = targetScroll;
+      globalThis.ELMMathFixerUI?.refreshOpenDevViews?.();
+      const wsAfter = document.querySelector('#elm-math-fixer-workspace');
+      const internalsAfter = wsAfter?.querySelector('details[data-dev-section="internals"]');
+      return {
+        targetScroll,
+        scrollAfter: wsAfter?.scrollTop || 0,
+        internalsOpenAfter: internalsAfter?.open
+      };
+    });
+    assert(
+      wsScrollPreserve.targetScroll > 20 &&
+      Math.abs(wsScrollPreserve.scrollAfter - wsScrollPreserve.targetScroll) <= 2 &&
+      wsScrollPreserve.internalsOpenAfter === false,
+      `Workspace Developer tab lost scrollTop or <details> state on refresh: ${JSON.stringify(wsScrollPreserve)}`
+    );
+
+    await wsPage.keyboard.press('Escape');
+    await wsPage.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
+    const popupPreserve = await wsPage.evaluate(async () => {
+      const panel = document.querySelector('#elm-math-fixer-dev-panel');
+      const internals = panel?.querySelector('details[data-dev-section="internals"]');
+      if (internals) internals.open = true;
+      const targetScroll = Math.max(0, Math.min(140, (panel?.scrollHeight || 0) - (panel?.clientHeight || 0)));
+      if (panel) panel.scrollTop = targetScroll;
+      globalThis.ELMMathFixerUI?.refreshOpenDevViews?.();
+      await globalThis.ELMMathFixerRuntime?.scan?.([document], true, { rawForce: true, explicitRescan: true });
+      const panelAfter = document.querySelector('#elm-math-fixer-dev-panel');
+      const internalsAfter = panelAfter?.querySelector('details[data-dev-section="internals"]');
+      return {
+        targetScroll,
+        scrollAfter: panelAfter?.scrollTop || 0,
+        internalsOpenAfter: internalsAfter?.open
+      };
+    });
+    assert(
+      popupPreserve.targetScroll > 20 &&
+      Math.abs(popupPreserve.scrollAfter - popupPreserve.targetScroll) <= 2 &&
+      popupPreserve.internalsOpenAfter === true,
+      `Alt+click Dev popup lost scrollTop or expanded <details> state on refresh: ${JSON.stringify(popupPreserve)}`
     );
     await wsPage.close();
 

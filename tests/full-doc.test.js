@@ -267,4 +267,122 @@ check(
     html.includes('\\\\R')
 );
 
+// 39. FD2: Math/code placeholders stay literal in attributes while links preserve KaTeX labels.
+check(
+  'attr-safe-math-and-link-label-katex',
+  '![val $x$](https://example.com/i.png) [定理 $A_1$](https://example.com/$y$)',
+  (html) =>
+    html.includes('alt="val $x$"') &&
+    !html.includes('alt="val <span') &&
+    html.includes('<a href="https://example.com/$y$">定理 <span class="katex">')
+);
+
+// 40. FD3: Indented code block keeps $...$ literal rather than splicing KaTeX HTML.
+check(
+  'indented-code-literal-math',
+  '    const price = $a + b$;',
+  (html) =>
+    html.includes('<pre><code>const price = $a + b$;</code></pre>') &&
+    !html.includes('class="katex"')
+);
+
+// 41. FD4: Private-use placeholder markers in user input never hijack rendered tokens.
+check(
+  'pua-marker-collision-safe',
+  'Price $x_1$ and literal \uE000M1\uE001 and \\*star plus \uE000E0\uE001 end.',
+  (html) =>
+    (html.match(/class="katex"/g) || []).length === 1 &&
+    html.includes('\uE000M1\uE001') &&
+    html.includes('\uE000E0\uE001') &&
+    html.includes('*star')
+);
+
+// 42. FD6 + FD7: Linked images and links wrapping inline code render cleanly.
+check(
+  'linked-image-and-code-in-link',
+  '[![alt](https://example.com/i.png)](https://example.com) and [`foo`](https://example.com/code)',
+  (html) =>
+    html.includes('<a href="https://example.com"><img src="https://example.com/i.png" alt="alt"></a>') &&
+    html.includes('<a href="https://example.com/code"><code>foo</code></a>') &&
+    !html.includes('\uE000')
+);
+
+// 43. FD8: Table pipe in code, escaped backslash before pipe, and Setext vs pipe disambiguation.
+check(
+  'table-pipes-and-setext',
+  '| A | B | C |\n| - | - | - |\n| `a|b` | foo\\\\|bar |\n\nHeader | Title\n---',
+  (html) =>
+    html.includes('<td><code>a|b</code></td>') &&
+    html.includes('<td>foo\\</td><td>bar</td>') &&
+    html.includes('<h2>Header | Title</h2>')
+);
+
+// 44. FD9: Ampersand titles, autolinks, intraword __, spaced *, multiline inline, bold display math, # C#, 4-space code, and tight-list tables.
+check(
+  'markdown-edge-cases',
+  [
+    '[ok](https://example.com "x & y") and <https://example.com/q?a=1&b=2>',
+    '',
+    'foo__bar__baz and 2 * 3 + 4 * 5',
+    '',
+    '# C#',
+    '',
+    '**multi\nline** and **head $$x_1$$ tail**',
+    '',
+    '    - not a list',
+    '',
+    '- item',
+    '  | K | V |',
+    '  | - | - |',
+    '  | a | b |'
+  ].join('\n'),
+  (html) =>
+    html.includes('<a href="https://example.com">ok</a>') &&
+    html.includes('<a href="https://example.com/q?a=1&amp;b=2">https://example.com/q?a=1&amp;b=2</a>') &&
+    html.includes('foo__bar__baz') &&
+    !html.includes('<em> 3 + 4 </em>') &&
+    html.includes('<h1>C#</h1>') &&
+    html.includes('<strong>multi\nline</strong>') &&
+    html.includes('<strong>head </strong></p><div') &&
+    html.includes('<p><strong> tail</strong></p>') &&
+    html.includes('<pre><code>- not a list</code></pre>') &&
+    html.includes('<li>item<table>')
+);
+
+// 45. MC2-MC7: Math-core delimiter normalization, displayMode unwrap, trailing backslash-space trim,
+// escaped bracket guards, and LaTeX code-block dimension/environment preservation.
+{
+  const mc = globalThis.ELMMathFixerCore;
+  assert(mc, 'ELMMathFixerCore did not load');
+
+  // MC2: 3+ backslashes must not fall through into $...$ mangling.
+  const mc2Odd = mc.normalizeMathBackslashes('\\\\\\[x+1\\\\\\]');
+  assert(!mc2Odd.startsWith('$') && !mc2Odd.endsWith('$'), `MC2 3-backslash fell into $...$: ${mc2Odd}`);
+
+  // MC3: Single backslashes inside \\[ \\{1, 2\\} \\] must not be erased.
+  const mc3Set = mc.normalizeMathBackslashes('\\\\[ \\{1, 2\\} \\\\]');
+  assert(mc3Set === '\\\\[ \\{1, 2\\} \\\\]', `MC3 erased single backslashes: ${mc3Set}`);
+  const mc3Plain = mc.normalizeMathBackslashes('\\\\[ 24+42+3=69 \\\\]');
+  assert(mc3Plain === '\\[ 24+42+3=69 \\]', `MC3 broke plain doubled delimiters: ${mc3Plain}`);
+
+  // MC4: Doubled display align environments validate in displayMode=true.
+  const mc4 = mc.unwrapEscapedLatexLayer('$$\\\\begin{align}a &= \\\\frac{1}{2} \\\\\\\\ b &= \\\\frac{3}{4}\\\\end{align}$$');
+  assert(mc4 === '$$\\begin{align}a &= \\frac{1}{2} \\\\ b &= \\frac{3}{4}\\end{align}$$', `MC4 failed align display unwrap: ${mc4}`);
+
+  // MC5: Trailing LaTeX control space `\ ` must survive trim.
+  const mc5 = mc.normalizeMathDelimiterWhitespace('$x\\ $ and $$y\\ $$');
+  assert(mc5 === '$x\\ $ and $$y\\ $$' && mc.isSafeMixedTextMath('$x\\ $'), `MC5 corrupted trailing \\ : ${mc5}`);
+
+  // MC6: Escaped \\[ / \\( rejected while intentional \\$ safety guard remains active.
+  assert(mc.isSafeMixedTextMath('\\\\[x+1\\]') === false, 'MC6 allowed escaped \\[');
+  assert(mc.isSafeMixedTextMath('Price \\$5 and $x+1$') === false, 'MC6 intentional \\$ safety guard was broken');
+
+  // MC7: Preserve \\[6pt] and single-backslash multiline row breaks inside code blocks.
+  const mc7Clean = '\\begin{aligned} a &= b \\\\[6pt] c &= d \\end{aligned}';
+  assert(mc.normalizeCodeBlockLatexLayer(mc7Clean) === mc7Clean, `MC7 corrupted \\[6pt]: ${mc.normalizeCodeBlockLatexLayer(mc7Clean)}`);
+  const mc7Compact = '\\begin{aligned} a &= b \\\\x &= y \\end{aligned}';
+  assert(mc.normalizeCodeBlockLatexLayer(mc7Compact) === mc7Compact, `MC7 corrupted compact row break: ${mc.normalizeCodeBlockLatexLayer(mc7Compact)}`);
+  passed++;
+}
+
 console.log(`Full-doc tests passed: ${passed} cases.`);

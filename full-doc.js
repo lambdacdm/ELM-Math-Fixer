@@ -21,6 +21,7 @@
   // Invisible delimiters as named constants (57344=U+E000, 57345=U+E001).
   const MARK0 = String.fromCharCode(57344);
   const MARK1 = String.fromCharCode(57345);
+  const DEFAULT_MARKERS = { m0: MARK0, m1: MARK1 };
   const FULL_DOC_HOLDER_CLASS = 'elm-math-full-original';
   const FOREIGN_RES = [
     /search results used for answer/i,
@@ -125,11 +126,27 @@
 
   // ---- placeholder pipeline (pure, node-testable) ----
 
-  function toPlaceholderText(raw, items) {
+  function escapeRegex(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function pickMarkerPair(source) {
+    const str = String(source || '');
+    let salt = 0;
+    while (true) {
+      const m0 = salt === 0 ? MARK0 : `${MARK0}${salt}:`;
+      const m1 = salt === 0 ? MARK1 : `:${salt}${MARK1}`;
+      if (!str.includes(m0) && !str.includes(m1)) return { m0, m1 };
+      salt++;
+    }
+  }
+
+  function toPlaceholderText(raw, items, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
     const marks = [];
     items.forEach((item, index) => {
-      if (item.kind === 'math') marks.push({ start: item.start, end: item.end, token: MARK0 + 'M' + index + MARK1 });
-      else if (item.kind === 'code') marks.push({ start: item.start, end: item.end, token: MARK0 + 'F' + item.fenceIndex + MARK1 });
+      if (item.kind === 'math') marks.push({ start: item.start, end: item.end, token: m0 + 'M' + index + m1 });
+      else if (item.kind === 'code') marks.push({ start: item.start, end: item.end, token: m0 + 'F' + item.fenceIndex + m1 });
     });
     marks.sort((a, b) => a.start - b.start);
     let out = '';
@@ -147,16 +164,64 @@
 
   const ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 
-  function stashEscapes(text, stash) {
+  function stashEscapes(text, stash, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
     return String(text).replace(ESCAPE_RE, (whole, char) => {
-      const token = MARK0 + 'E' + stash.length + MARK1;
+      const token = m0 + 'E' + stash.length + m1;
       stash.push(char);
       return token;
     });
   }
 
-  function restoreEscapes(html, stash) {
-    return String(html).replace(new RegExp(MARK0 + 'E([0-9]+)' + MARK1, 'g'), (whole, index) => escapeHtml(stash[Number(index)] || ''));
+  function restoreEscapes(html, stash, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    const re = new RegExp(escapeRegex(m0) + 'E([0-9]+)' + escapeRegex(m1), 'g');
+    return String(html).replace(re, (whole, index) => escapeHtml(stash[Number(index)] || ''));
+  }
+
+  function resolveRawPlaceholders(value, mathByIndex, fenceByIndex, codeStash, escapeStash, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    const m0Re = escapeRegex(m0);
+    const m1Re = escapeRegex(m1);
+    let out = String(value || '');
+    out = out.replace(new RegExp(m0Re + 'E([0-9]+)' + m1Re, 'g'), (_, index) => escapeStash?.[Number(index)] || '');
+    out = out.replace(new RegExp(m0Re + 'C([0-9]+)' + m1Re, 'g'), (_, index) => codeStash?.[Number(index)]?.raw || '');
+    out = out.replace(new RegExp(m0Re + 'M([0-9]+)' + m1Re, 'g'), (whole) => {
+      const entry = mathByIndex?.get(whole);
+      return entry ? entry.literal : whole;
+    });
+    out = out.replace(new RegExp(m0Re + 'F([0-9]+)' + m1Re, 'g'), (whole) => {
+      const fence = fenceByIndex?.get(whole);
+      return fence ? (fence.full || fence.body || '') : whole;
+    });
+    return out;
+  }
+
+  function resolveAttrTokens(escapedValue, mathByIndex, fenceByIndex, codeStash, escapeStash, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    const m0Re = escapeRegex(m0);
+    const m1Re = escapeRegex(m1);
+    let out = String(escapedValue || '');
+    out = out.replace(new RegExp(m0Re + 'E([0-9]+)' + m1Re, 'g'), (_, index) => escapeHtml(escapeStash?.[Number(index)] || ''));
+    out = out.replace(new RegExp(m0Re + 'C([0-9]+)' + m1Re, 'g'), (_, index) => escapeHtml(codeStash?.[Number(index)]?.raw || ''));
+    out = out.replace(new RegExp(m0Re + 'M([0-9]+)' + m1Re, 'g'), (whole) => {
+      const entry = mathByIndex?.get(whole);
+      return entry ? escapeHtml(entry.literal) : whole;
+    });
+    out = out.replace(new RegExp(m0Re + 'F([0-9]+)' + m1Re, 'g'), (whole) => {
+      const fence = fenceByIndex?.get(whole);
+      return fence ? escapeHtml(fence.body) : whole;
+    });
+    return out;
+  }
+
+  function resolveRawUrl(escapedUrl, mathByIndex, fenceByIndex, codeStash, escapeStash, markers) {
+    const unescaped = String(escapedUrl || '')
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    return resolveRawPlaceholders(unescaped, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
   }
 
   function isSafeUrl(url) {
@@ -269,72 +334,95 @@
     return false;
   }
 
-  function renderInline(text, mathByIndex, fenceByIndex) {
-    const flushRich = (plain) => {
-      if (!plain) return '';
-      const stash = [];
-      const withEscapes = stashEscapes(plain, stash);
-      return restoreEscapes(renderInlineRich(withEscapes, mathByIndex, fenceByIndex), stash);
-    };
-    let out = '';
+  function renderInline(text, mathByIndex, fenceByIndex, markers) {
+    const activeMarkers = markers || (
+      ((mathByIndex && mathByIndex.size > 0) || (fenceByIndex && fenceByIndex.size > 0))
+        ? DEFAULT_MARKERS
+        : pickMarkerPair(text)
+    );
+    const { m0, m1 } = activeMarkers;
+    const codeStash = [];
+    let withCodeTokens = '';
     scanInlineCodeSpans(
       text,
       (plain) => {
-        out += flushRich(plain);
+        withCodeTokens += plain;
       },
       (codeBody, n) => {
         const renderedCodeMath = n === 1 ? tryRenderCodeWrappedMath(codeBody) : null;
-        out += renderedCodeMath !== null ? renderedCodeMath : `<code>${escapeHtml(codeBody)}</code>`;
+        const html = renderedCodeMath !== null ? renderedCodeMath : `<code>${escapeHtml(codeBody)}</code>`;
+        const token = m0 + 'C' + codeStash.length + m1;
+        codeStash.push({ html, raw: codeBody });
+        withCodeTokens += token;
       }
     );
-    return out;
+    if (!withCodeTokens) return '';
+    const escapeStash = [];
+    const withEscapes = stashEscapes(withCodeTokens, escapeStash, activeMarkers);
+    const rich = renderInlineRich(withEscapes, mathByIndex, fenceByIndex, codeStash, escapeStash, activeMarkers);
+    return restoreEscapes(rich, escapeStash, activeMarkers);
   }
 
   function applyInlineEmphasis(html) {
     let out = String(html);
-    out = out.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-    out = out.replace(/___(.+?)___/g, '<strong><em>$1</em></strong>');
-    out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/__(.+?)__/g, '<strong>$1</strong>');
-    out = out.replace(/~~(.+?)~~/g, '<del>$1</del>');
-    out = out.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '<em>$1</em>');
-    out = out.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '<em>$1</em>');
+    out = out.replace(/\*\*\*(?!\s)((?:(?!\*\*\*)[\s\S])+?)(?<!\s)\*\*\*/g, '<strong><em>$1</em></strong>');
+    out = out.replace(/(?<![A-Za-z0-9_])___(?!\s)((?:(?!___)[\s\S])+?)(?<!\s)___(?![A-Za-z0-9_])/g, '<strong><em>$1</em></strong>');
+    out = out.replace(/\*\*(?!\s)((?:(?!\*\*)[\s\S])+?)(?<!\s)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(?<![A-Za-z0-9_])__(?!\s)((?:(?!__)[\s\S])+?)(?<!\s)__(?![A-Za-z0-9_])/g, '<strong>$1</strong>');
+    out = out.replace(/~~(?!\s)((?:(?!~~)[\s\S])+?)(?<!\s)~~/g, '<del>$1</del>');
+    out = out.replace(/(?<!\*)\*(?!\*)(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, '<em>$1</em>');
+    out = out.replace(/(?<![A-Za-z0-9_])_(?!_)(?!\s)([^_]+?)(?<!\s)_(?!_)(?![A-Za-z0-9_])/g, '<em>$1</em>');
     return out;
   }
 
-  function renderInlineRich(segment, mathByIndex, fenceByIndex) {
+  function renderInlineRich(segment, mathByIndex, fenceByIndex, codeStash = [], escapeStash = [], markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    const m0Re = escapeRegex(m0);
+    const m1Re = escapeRegex(m1);
     let html = escapeHtml(segment);
     const tagStash = [];
     const stashTag = (tagHtml) => {
-      const token = MARK0 + 'T' + tagStash.length + MARK1;
+      const token = m0 + 'T' + tagStash.length + m1;
       tagStash.push(tagHtml);
       return token;
     };
-    // Images (http/https/relative only).
-    html = html.replace(/!\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;[^&]*?&quot;)?\s*\)/g, (whole, alt, src) => {
-      const rawSrc = src.replace(/&amp;/g, '&');
+    // Images (http/https/relative only). Attributes never expand KaTeX HTML.
+    html = html.replace(/!\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;(?:(?!&quot;)[\s\S])*?&quot;)?\s*\)/g, (whole, alt, src) => {
+      const rawSrc = resolveRawUrl(src, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
       if (!isSafeUrl(rawSrc)) return whole;
-      return stashTag(`<img src="${escapeHtml(rawSrc)}" alt="${alt}">`);
+      const safeAlt = resolveAttrTokens(alt, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
+      return stashTag(`<img src="${escapeHtml(rawSrc)}" alt="${safeAlt}">`);
     });
-    // Links.
-    html = html.replace(/\[([^\]]+)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;[^&]*?&quot;)?\s*\)/g, (whole, label, href) => {
-      const rawHref = href.replace(/&amp;/g, '&');
+    // Links (labels preserve math, code, and nested image tags).
+    html = html.replace(/\[([^\]]+)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;(?:(?!&quot;)[\s\S])*?&quot;)?\s*\)/g, (whole, label, href) => {
+      const rawHref = resolveRawUrl(href, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
       if (!isSafeUrl(rawHref)) return label;
       return stashTag(`<a href="${escapeHtml(rawHref)}">${applyInlineEmphasis(label)}</a>`);
     });
     // Autolinks.
-    html = html.replace(/&lt;(https?:[^<>\s]+)&gt;/g, (whole, url) => {
-      const rawUrl = url.replace(/&amp;/g, '&');
+    html = html.replace(/&lt;(https?:\/\/[^<>\s]+)&gt;/g, (whole, url) => {
+      const rawUrl = resolveRawUrl(url, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
+      if (!isSafeUrl(rawUrl)) return whole;
       return stashTag(`<a href="${escapeHtml(rawUrl)}">${escapeHtml(rawUrl)}</a>`);
     });
-    // Strong / emphasis / strike while math, fence, and link tags are opaque
-    // placeholders, so `*`/`_` inside formulas or URLs can never be mangled.
+    // Strong / emphasis / strike while math, fence, code, and link tags are
+    // opaque placeholders, so `*`/`_` inside formulas, code, or URLs cannot mangle.
     html = applyInlineEmphasis(html);
-    html = html.replace(new RegExp(MARK0 + 'T([0-9]+)' + MARK1, 'g'), (whole, index) => tagStash[Number(index)] || '');
-    // Expand math and fence placeholders last.
-    html = html.replace(new RegExp(MARK0 + 'M([0-9]+)' + MARK1, 'g'), (whole) => renderInlineMath(whole, mathByIndex));
-    html = html.replace(new RegExp(MARK0 + 'F([0-9]+)' + MARK1, 'g'), (whole, index) => {
-      const fence = fenceByIndex.get(MARK0 + 'F' + index + MARK1);
+    const tRe = new RegExp(m0Re + 'T([0-9]+)' + m1Re, 'g');
+    for (let pass = 0; pass < 8 && tRe.test(html); pass++) {
+      tRe.lastIndex = 0;
+      html = html.replace(tRe, (whole, index) => tagStash[Number(index)] || '');
+    }
+    // Expand inline code, math, and fence placeholders last.
+    if (codeStash && codeStash.length > 0) {
+      html = html.replace(new RegExp(m0Re + 'C([0-9]+)' + m1Re, 'g'), (whole, index) => {
+        const entry = codeStash[Number(index)];
+        return entry ? entry.html : escapeHtml(whole);
+      });
+    }
+    html = html.replace(new RegExp(m0Re + 'M([0-9]+)' + m1Re, 'g'), (whole) => renderInlineMath(whole, mathByIndex));
+    html = html.replace(new RegExp(m0Re + 'F([0-9]+)' + m1Re, 'g'), (whole, index) => {
+      const fence = fenceByIndex.get(m0 + 'F' + index + m1);
       return fence ? `<code>${escapeHtml(fence.body)}</code>` : escapeHtml(whole);
     });
     return html;
@@ -342,34 +430,80 @@
 
   // ---- block parsing (placeholder text) ----
 
-  function isFenceTokenLine(line) {
-    return new RegExp('^' + MARK0 + 'F[0-9]+' + MARK1 + '$').test(line.trim());
+  function isFenceTokenLine(line, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    return new RegExp('^' + escapeRegex(m0) + 'F[0-9]+' + escapeRegex(m1) + '$').test(line.trim());
   }
 
-  function isMathTokenLine(line) {
-    return new RegExp('^' + MARK0 + 'M[0-9]+' + MARK1 + '$').test(line.trim());
+  function isMathTokenLine(line, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    return new RegExp('^' + escapeRegex(m0) + 'M[0-9]+' + escapeRegex(m1) + '$').test(line.trim());
   }
 
-  function isPlaceholderTokenLine(line) {
-    return new RegExp('^' + MARK0 + '[MF][0-9]+' + MARK1 + '$').test(line.trim());
+  function isPlaceholderTokenLine(line, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    return new RegExp('^' + escapeRegex(m0) + '[MF][0-9]+' + escapeRegex(m1) + '$').test(line.trim());
+  }
+
+  function hasClosingBackticks(line, from, tickCount) {
+    let i = from;
+    while (i < line.length) {
+      if (line[i] === '`') {
+        let run = 1;
+        while (line[i + run] === '`') run++;
+        if (run === tickCount) return true;
+        i += run;
+        continue;
+      }
+      i++;
+    }
+    return false;
   }
 
   function splitTableRow(line) {
     const cells = [];
     let current = '';
-    for (let i = 0; i < line.length; i++) {
+    let codeTickLen = 0;
+    let i = 0;
+    while (i < line.length) {
       const char = line[i];
-      if (char === '\\' && line[i + 1] === '|') {
-        current += '|';
+      if (char === '`') {
+        let run = 1;
+        while (line[i + run] === '`') run++;
+        if (codeTickLen === 0) {
+          if (hasClosingBackticks(line, i + run, run)) codeTickLen = run;
+        } else if (run === codeTickLen) {
+          codeTickLen = 0;
+        }
+        current += line.slice(i, i + run);
+        i += run;
+        continue;
+      }
+      if (codeTickLen === 0 && char === '\\') {
+        let bs = 1;
+        while (line[i + bs] === '\\') bs++;
+        if (line[i + bs] === '|') {
+          if (bs % 2 === 1) {
+            current += '\\'.repeat(bs - 1) + '|';
+            i += bs + 1;
+            continue;
+          }
+          current += '\\'.repeat(bs);
+          i += bs;
+          continue;
+        }
+        current += '\\'.repeat(bs);
+        i += bs;
+        continue;
+      }
+      if (codeTickLen === 0 && char === '|') {
+        cells.push(current);
+        current = '';
         i++;
         continue;
       }
-      if (char === '|') {
-        cells.push(current);
-        current = '';
-        continue;
-      }
       current += char;
+      i++;
     }
     cells.push(current);
     if (cells.length > 0 && cells[0].trim() === '') cells.shift();
@@ -383,6 +517,8 @@
   }
 
   function parseBlocks(lines, ctx) {
+    const markers = ctx?.markers || DEFAULT_MARKERS;
+    const fenceLineRe = new RegExp('^' + escapeRegex(markers.m0) + 'F([0-9]+)' + escapeRegex(markers.m1) + '$');
     const blocks = [];
     let paragraph = [];
     const flushParagraph = () => {
@@ -398,14 +534,14 @@
         i++;
         continue;
       }
-      const fenceMatch = line.trim().match(new RegExp('^' + MARK0 + 'F([0-9]+)' + MARK1 + '$'));
+      const fenceMatch = line.trim().match(fenceLineRe);
       if (fenceMatch) {
         flushParagraph();
         blocks.push({ type: 'fence', index: fenceMatch[1] });
         i++;
         continue;
       }
-      const atx = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+      const atx = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/);
       if (atx) {
         flushParagraph();
         blocks.push({ type: 'heading', level: atx[1].length, text: atx[2] });
@@ -440,15 +576,21 @@
         blocks.push({ type: 'quote', children: parseBlocks(quoted, ctx) });
         continue;
       }
-      const listMatch = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
-      if (listMatch && !/^(\s*)\d+[.)]\s*$/.test(line)) {
+      const listMatch = line.match(/^( {0,3})([-*+]|\d+[.)])\s+(.*)$/);
+      if (listMatch && !/^( {0,3})\d+[.)]\s*$/.test(line)) {
         flushParagraph();
         const { node, nextIndex } = parseList(lines, i, ctx);
         blocks.push(node);
         i = nextIndex;
         continue;
       }
-      if (line.includes('|') && next && isDelimiterRow(next)) {
+      if (
+        line.includes('|') &&
+        next &&
+        next.includes('|') &&
+        isDelimiterRow(next) &&
+        splitTableRow(next).length === splitTableRow(line).length
+      ) {
         flushParagraph();
         const header = splitTableRow(line);
         const aligns = splitTableRow(next).map((cell) => {
@@ -467,15 +609,16 @@
         continue;
       }
       const indented = line.match(/^(?:    |\t)(.*)$/);
-      if (indented && paragraph.length === 0 && !isPlaceholderTokenLine(line)) {
+      if (indented && paragraph.length === 0 && !isPlaceholderTokenLine(line, markers)) {
         const code = [];
         while (i < lines.length) {
-          if (isPlaceholderTokenLine(lines[i])) break;
+          if (isPlaceholderTokenLine(lines[i], markers)) break;
           const match = lines[i].match(/^(?:    |\t)(.*)$/);
           if (!match && lines[i].trim()) break;
           code.push(match ? match[1] : '');
           i++;
         }
+        while (code.length > 0 && !code[code.length - 1].trim()) code.pop();
         if (code.length > 0) {
           blocks.push({ type: 'code', text: code.join('\n') });
           continue;
@@ -496,6 +639,7 @@
   }
 
   function parseList(lines, start, ctx) {
+    const markers = ctx?.markers || DEFAULT_MARKERS;
     const first = lines[start].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
     const ordered = /^\d/.test(first[2]);
     const startNum = ordered ? Number.parseInt(first[2], 10) : 1;
@@ -546,12 +690,23 @@
       if (!match) {
         if (line.search(/\S/) > baseIndent && items.length > 0) {
           const item = items[items.length - 1];
+          const nextInList = i + 1 < lines.length ? lines[i + 1] : null;
+          const dedentedLine = dedentSubLine(line, currentContentIndent);
+          const dedentedNext = nextInList !== null ? dedentSubLine(nextInList, currentContentIndent) : '';
+          const isTableStart =
+            dedentedLine.includes('|') &&
+            nextInList !== null &&
+            nextInList.search(/\S/) > baseIndent &&
+            dedentedNext.includes('|') &&
+            isDelimiterRow(dedentedNext) &&
+            splitTableRow(dedentedNext).length === splitTableRow(dedentedLine).length;
           const isBlockLine =
             /^\s*>/.test(line) ||
-            isFenceTokenLine(line) ||
-            isMathTokenLine(line);
+            isFenceTokenLine(line, markers) ||
+            isMathTokenLine(line, markers) ||
+            isTableStart;
           if (isBlockLine || item.subLines.length > 0) {
-            item.subLines.push(dedentSubLine(line, currentContentIndent));
+            item.subLines.push(dedentedLine);
           } else {
             item.lines.push(line.trim());
           }
@@ -582,20 +737,60 @@
   }
 
   // A display-math <div> must never sit inside <p>/<h1>-<h6> (invalid
-  // nesting that parsers silently rewrite). Lift it out, keeping order.
+  // nesting that parsers silently rewrite). Lift it out, balancing inline tags.
   function liftDisplayBlocks(innerHtml, tag) {
     const parts = String(innerHtml).split(/(<div>[\s\S]*?<\/div>)/g);
     let out = '';
+    let openTags = [];
+    const tagRe = /<(\/?)(strong|em|del|a)\b([^>]*)>/gi;
+    const openingHtml = (stack) => stack.map((item) => item.open).join('');
+    const closingHtml = (stack) => stack.slice().reverse().map((item) => `</${item.name}>`).join('');
+    const hasVisibleContent = (fragment) => fragment.replace(/<\/?(?:strong|em|del|a)\b[^>]*>/gi, '').trim().length > 0;
+
     parts.forEach((part) => {
       if (!part) return;
       if (part.indexOf('<div>') === 0) {
         out += part;
         return;
       }
-      if (!part.trim()) return;
-      out += `<${tag}>${part}</${tag}>`;
+      const wrappedPrefix = openingHtml(openTags);
+      const nextStack = openTags.slice();
+      tagRe.lastIndex = 0;
+      let match;
+      while ((match = tagRe.exec(part)) !== null) {
+        const isClose = match[1] === '/';
+        const name = match[2].toLowerCase();
+        if (!isClose) {
+          nextStack.push({ name, open: match[0] });
+        } else {
+          for (let k = nextStack.length - 1; k >= 0; k--) {
+            if (nextStack[k].name === name) {
+              nextStack.splice(k, 1);
+              break;
+            }
+          }
+        }
+      }
+      openTags = nextStack;
+      if (!hasVisibleContent(part)) return;
+      out += `<${tag}>${wrappedPrefix}${part}${closingHtml(openTags)}</${tag}>`;
     });
     return out;
+  }
+
+  function resolveLiteralTokens(text, mathByIndex, fenceByIndex, markers = DEFAULT_MARKERS) {
+    const { m0, m1 } = markers || DEFAULT_MARKERS;
+    const m0Re = escapeRegex(m0);
+    const m1Re = escapeRegex(m1);
+    return String(text || '')
+      .replace(new RegExp(m0Re + 'M([0-9]+)' + m1Re, 'g'), (whole) => {
+        const entry = mathByIndex?.get(whole);
+        return entry ? entry.literal : whole;
+      })
+      .replace(new RegExp(m0Re + 'F([0-9]+)' + m1Re, 'g'), (whole) => {
+        const fence = fenceByIndex?.get(whole);
+        return fence ? (fence.full || fence.body || '') : whole;
+      });
   }
 
   // ---- block rendering ----
@@ -605,13 +800,14 @@
   }
 
   function renderBlock(block, ctx) {
+    const markers = ctx?.markers || DEFAULT_MARKERS;
     switch (block.type) {
       case 'paragraph': {
-        const inner = block.lines.map((line) => renderInline(line, ctx.mathByIndex, ctx.fenceByIndex)).join('\n');
+        const inner = renderInline(block.lines.join('\n'), ctx.mathByIndex, ctx.fenceByIndex, markers);
         return liftDisplayBlocks(inner, 'p');
       }
       case 'heading': {
-        const inner = renderInline(block.text, ctx.mathByIndex, ctx.fenceByIndex);
+        const inner = renderInline(block.text, ctx.mathByIndex, ctx.fenceByIndex, markers);
         return liftDisplayBlocks(inner, `h${block.level}`);
       }
       case 'hr':
@@ -623,7 +819,7 @@
         const openTag = block.ordered && block.start && block.start !== 1 ? `<ol start="${block.start}">` : `<${tag}>`;
         const loose = block.items.some((item) => item.blank);
         const itemsHtml = block.items.map((item) => {
-          const inline = item.lines.map((line) => renderInline(line, ctx.mathByIndex, ctx.fenceByIndex)).join('\n');
+          const inline = renderInline(item.lines.join('\n'), ctx.mathByIndex, ctx.fenceByIndex, markers);
           const sub = item.subLines && item.subLines.length > 0 ? renderBlocks(parseBlocks(item.subLines, ctx), ctx) : '';
           const head = loose ? liftDisplayBlocks(inline, 'p') : inline;
           return `<li>${head}${sub}</li>`;
@@ -633,7 +829,7 @@
       case 'table': {
         const cell = (text, tag, align) => {
           const attr = align ? ` align="${align}"` : '';
-          return `<${tag}${attr}>${renderInline(text.trim(), ctx.mathByIndex, ctx.fenceByIndex)}</${tag}>`;
+          return `<${tag}${attr}>${renderInline(text.trim(), ctx.mathByIndex, ctx.fenceByIndex, markers)}</${tag}>`;
         };
         const head = `<thead><tr>${block.header.map((text, index) => cell(text, 'th', block.aligns[index] || null)).join('')}</tr></thead>`;
         const body = block.rows.length > 0
@@ -648,8 +844,10 @@
         const cls = LANG_RE.test(lang) && lang ? ` class="language-${escapeHtml(lang)}"` : '';
         return `<pre><code${cls}>${escapeHtml(fence.body)}</code></pre>`;
       }
-      case 'code':
-        return `<pre><code>${escapeHtml(block.text)}</code></pre>`;
+      case 'code': {
+        const rawCode = resolveLiteralTokens(block.text, ctx.mathByIndex, ctx.fenceByIndex, markers);
+        return `<pre><code>${escapeHtml(rawCode)}</code></pre>`;
+      }
       default:
         return '';
     }
@@ -660,15 +858,18 @@
   function renderDocHtml(raw) {
     const core = getCore();
     if (!core || typeof core.splitRaw !== 'function') return null;
-    const { items, fences } = core.splitRaw(String(raw || ''));
+    const rawStr = String(raw || '');
+    const markers = pickMarkerPair(rawStr);
+    const { m0, m1 } = markers;
+    const { items, fences } = core.splitRaw(rawStr);
     const mathByIndex = new Map();
     const fenceByIndex = new Map();
     fences.forEach((fence, fenceIndex) => {
-      fenceByIndex.set(MARK0 + 'F' + fenceIndex + MARK1, fence);
+      fenceByIndex.set(m0 + 'F' + fenceIndex + m1, fence);
     });
     items.forEach((item, index) => {
       if (item.kind !== 'math') return;
-      const token = MARK0 + 'M' + index + MARK1;
+      const token = m0 + 'M' + index + m1;
       const normalizedBody = normalizeMathBody(item.body);
       if (oracleRenderable(normalizedBody, item.display)) {
         let html = null;
@@ -684,14 +885,16 @@
         mathByIndex.set(token, { body: normalizedBody, displayMode: item.display, literal: item.text });
       }
     });
-    const placeholder = toPlaceholderText(String(raw || ''), items);
-    const ctx = { mathByIndex, fenceByIndex, fences };
+    const placeholder = toPlaceholderText(rawStr, items, markers);
+    const ctx = { mathByIndex, fenceByIndex, fences, markers };
     const html = renderBlocks(parseBlocks(placeholder.replace(/\r\n?/g, '\n').split('\n'), ctx), ctx);
     // Safety net: a math or fence placeholder surviving block parsing resolves
     // cleanly instead of leaking private-use characters into output.
+    const m0Re = escapeRegex(m0);
+    const m1Re = escapeRegex(m1);
     return html
-      .replace(new RegExp(MARK0 + 'M([0-9]+)' + MARK1, 'g'), (whole) => renderInlineMath(whole, mathByIndex))
-      .replace(new RegExp(MARK0 + 'F([0-9]+)' + MARK1, 'g'), (whole) => {
+      .replace(new RegExp(m0Re + 'M([0-9]+)' + m1Re, 'g'), (whole) => renderInlineMath(whole, mathByIndex))
+      .replace(new RegExp(m0Re + 'F([0-9]+)' + m1Re, 'g'), (whole) => {
         const fence = fenceByIndex.get(whole);
         return fence ? `<code>${escapeHtml(fence.body)}</code>` : escapeHtml(whole);
       });
@@ -764,7 +967,12 @@
       const anchors = core.computeAnchors(items);
       let compact = '';
       try {
-        if (
+        const originalHolder = typeof container.querySelector === 'function'
+          ? container.querySelector(`.${FULL_DOC_HOLDER_CLASS}`)
+          : null;
+        if (originalHolder) {
+          compact = (originalHolder.textContent || '').replace(/\s+/g, '');
+        } else if (
           typeof container.cloneNode === 'function' &&
           typeof container.querySelector === 'function' &&
           container.querySelector(FAST_RENDERED_SELECTOR)
@@ -954,18 +1162,25 @@
       } catch {
         // best-effort
       }
-      const holder = doc.createElement('span');
-      holder.className = FULL_DOC_HOLDER_CLASS;
-      holder.style.display = 'none';
-      while (container.firstChild) holder.appendChild(container.firstChild);
       const rendered = doc.createElement('div');
       rendered.className = FULL_DOC_CLASS;
       rendered.dataset.fullGen = key;
       rendered.innerHTML = html;
-      hydrateLinksFromOriginal(rendered, holder, doc);
-      container.append(holder, rendered);
-      container.dataset.fullGen = key;
-      return 'rendered';
+      hydrateLinksFromOriginal(rendered, container, doc);
+      const holder = doc.createElement('span');
+      holder.className = FULL_DOC_HOLDER_CLASS;
+      holder.style.display = 'none';
+      try {
+        while (container.firstChild) holder.appendChild(container.firstChild);
+        container.append(holder, rendered);
+        container.dataset.fullGen = key;
+        return 'rendered';
+      } catch {
+        while (holder.firstChild) container.appendChild(holder.firstChild);
+        holder.remove();
+        rendered.remove();
+        return 'fallback';
+      }
     } catch {
       return 'fallback';
     }

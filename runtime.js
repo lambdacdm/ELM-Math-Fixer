@@ -91,6 +91,7 @@
   }
 
   function restoreEverything() {
+    degradedContainers.clear();
     try {
       FULL?.restoreAllFull?.();
     } catch {
@@ -132,7 +133,10 @@
       const renderMs = roundMs(nowMs() - fastStart);
       if (jobs.length > 0) recordPerfTiming('fast', renderMs, null);
       recordScanReport({ kind: 'fast', mode, jobs: jobs.length, degraded: mode === 'full', renderMs, fetchMs: null, decisions: [] });
-      if (mode === 'full') UI.setFullDegraded?.(true);
+      if (mode === 'full') {
+        jobs.forEach(({ container }) => markContainerDegraded(container, true));
+        syncPageDegradedState(true);
+      }
     });
   }
 
@@ -200,9 +204,23 @@
     }
   }
 
+  const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-code-original, .elm-math-native-brace-original';
+
   function previewText(container) {
     try {
-      return String(container.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 16);
+      let text = '';
+      if (
+        typeof container?.cloneNode === 'function' &&
+        typeof container?.querySelector === 'function' &&
+        container.querySelector(HIDDEN_BACKUP_SELECTOR)
+      ) {
+        const clone = container.cloneNode(true);
+        clone.querySelectorAll?.(HIDDEN_BACKUP_SELECTOR).forEach((node) => node.remove());
+        text = clone.textContent || '';
+      } else {
+        text = container.textContent || '';
+      }
+      return String(text).replace(/\s+/g, ' ').trim().slice(0, 16);
     } catch {
       return '';
     }
@@ -218,6 +236,7 @@
 
   function noteOffRestore(renderMs = null) {
     clearQuietUpgradeTimer();
+    degradedContainers.clear();
     recordScanReport({
       kind: 'off-restore',
       mode: 'off',
@@ -246,6 +265,22 @@
   let pendingFullWork = 0;
   let quietUpgradeTimer = null;
   let sawMathMutationWhileOff = false;
+  const degradedContainers = new Set();
+
+  function markContainerDegraded(container, isDegraded) {
+    if (!container) return;
+    if (isDegraded && container.isConnected) degradedContainers.add(container);
+    else degradedContainers.delete(container);
+  }
+
+  function syncPageDegradedState(scanDegraded = false) {
+    degradedContainers.forEach((container) => {
+      if (!container?.isConnected) degradedContainers.delete(container);
+    });
+    const anyDegraded = Boolean(scanDegraded) || degradedContainers.size > 0;
+    UI.setFullDegraded?.(anyDegraded);
+    return anyDegraded;
+  }
 
   function clearQuietUpgradeTimer() {
     if (quietUpgradeTimer !== null) {
@@ -270,7 +305,10 @@
   }
 
   function restoreFullBeforeFast(container) {
-    if (container?.dataset?.fullGen || container?.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
+    if (
+      container?.dataset?.fullGen ||
+      container?.querySelector?.('.elm-math-full-doc, .elm-math-full-original, [data-full-code-original]')
+    ) {
       try {
         FULL?.restoreContainerFull?.(container);
       } catch {
@@ -331,11 +369,12 @@
       const fallbackStart = nowMs();
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
+        markContainerDegraded(container, true);
       });
       const renderMs = roundMs(nowMs() - fallbackStart);
       recordPerfTiming('full-ensure-failed', renderMs, null);
       recordScanReport({ kind: 'full-ensure-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs: null, decisions: [] });
-      UI.setFullDegraded?.(true);
+      syncPageDegradedState(true);
       return;
     }
     pendingFullWork++;
@@ -354,11 +393,13 @@
             if (!container.isConnected) return;
             restoreFullBeforeFast(container);
             processContainer(container, affectedRoots);
+            markContainerDegraded(container, true);
           });
           const renderMs = roundMs(nowMs() - renderStart);
           recordPerfTiming('full-no-cache', renderMs, fetchMs);
           recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
-          UI.setFullDegraded?.(true);
+          syncPageDegradedState(true);
+          UI.refreshOpenDevViews?.();
           return;
         }
         let key = null;
@@ -412,9 +453,14 @@
             return null;
           }
         };
+        let anyWorkDone = false;
         jobs.forEach(({ container }) => {
-          if (!container.isConnected) return;
+          if (!container.isConnected) {
+            degradedContainers.delete(container);
+            return;
+          }
           const entry = { preview: previewText(container), paired: false, foreign: false, engine: 'fast' };
+          let entryDegraded = false;
           const raw = rawFor(container);
           if (raw) {
             entry.paired = true;
@@ -426,8 +472,10 @@
             if (FULLDOC?.hasForeignContent?.(container)) {
               entry.foreign = true;
               entry.engine = 'fast-foreign';
+              anyWorkDone = true;
               restoreFullBeforeFast(container);
               processContainer(container, null);
+              markContainerDegraded(container, false);
               decisions.push(entry);
               return;
             }
@@ -436,6 +484,7 @@
               try {
                 const status = FULLDOC.renderContainerDoc(container, raw, renderKey);
                 done = status === 'rendered' || status === 'stamped';
+                if (status === 'rendered') anyWorkDone = true;
                 if (done) entry.engine = 'doc';
               } catch (error) {
                 warn('full-doc rebuild failed, falling back to gaps:', error);
@@ -446,37 +495,55 @@
                 const status = FULL.processContainerFull(container, raw, renderKey);
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
+                  if (status === 'rendered') anyWorkDone = true;
                   entry.engine = 'gaps';
                 } else if (status === 'rendered-partial') {
+                  anyWorkDone = true;
                   processContainer(container, null);
                   entry.engine = 'gaps-partial';
                 } else if (status === 'no-math') {
                   entry.engine = 'gaps-no-op';
                 } else {
+                  anyWorkDone = true;
                   restoreFullBeforeFast(container);
                   processContainer(container, null);
                   entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
+                  entryDegraded = true;
                   degraded = true;
                 }
               } catch (error) {
                 warn('full-mode repair failed, falling back to fast:', error);
+                anyWorkDone = true;
                 restoreFullBeforeFast(container);
                 processContainer(container, null);
                 entry.engine = 'fast-fallback';
+                entryDegraded = true;
                 degraded = true;
               }
             }
           } else {
+            anyWorkDone = true;
             restoreFullBeforeFast(container);
             processContainer(container, null);
+            entryDegraded = true;
             degraded = true;
           }
+          markContainerDegraded(container, entryDegraded);
           decisions.push(entry);
         });
         const renderMs = roundMs(nowMs() - renderStart);
-        recordPerfTiming('full', renderMs, fetchMs);
-        recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, renderMs, fetchMs, decisions });
-        UI.setFullDegraded?.(degraded);
+        const shouldRecordAndRefresh =
+          anyWorkDone ||
+          options.explicitRescan === true ||
+          perfStats.scans === 0 ||
+          !lastScanReport ||
+          lastScanReport.degraded !== degraded;
+        syncPageDegradedState(degraded);
+        if (shouldRecordAndRefresh) {
+          recordPerfTiming('full', renderMs, fetchMs);
+          recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, renderMs, fetchMs, decisions });
+          UI.refreshOpenDevViews?.();
+        }
         });
       });
       fullChain = work.catch(() => {});
@@ -493,12 +560,14 @@
           if (!container.isConnected) return;
           restoreFullBeforeFast(container);
           processContainer(container, null);
+          markContainerDegraded(container, true);
         });
         renderMs = roundMs(nowMs() - renderStart);
       });
       recordPerfTiming('full-fetch-failed', renderMs, fetchMs);
       recordScanReport({ kind: 'full-fetch-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
-      UI.setFullDegraded?.(true);
+      syncPageDegradedState(true);
+      UI.refreshOpenDevViews?.();
     }).finally(finishFullWork);
   }
 
@@ -510,6 +579,8 @@
   let pendingUiRefresh = false;
   let pendingSettleScan = false;
   let pendingFullScan = false;
+  let pendingSettleRawForce = false;
+  let queuedSettleRawForce = false;
   let lastObservedUrl = location.href;
   // Sustained-growth signal (not single bursts): timestamps of math-content
   // text/child mutations in the recent window. A lone history restore or test
@@ -591,7 +662,7 @@
   const SETTLED_MAX_WAIT_MS = 3000;
 
   function isScanSettled() {
-    return debounceTimer === null && settleTimer === null &&
+    return debounceTimer === null && settleTimer === null && quietUpgradeTimer === null &&
       pendingScanRoots.size === 0 && !pendingSettleScan && !pendingFullScan &&
       pendingFullWork === 0;
   }
@@ -633,8 +704,10 @@
     );
   }
 
+  let unobservedDepth = 0;
+
   function observePage() {
-    observer.observe(document.body, OBSERVER_OPTIONS);
+    if (unobservedDepth === 0) observer.observe(document.body, OBSERVER_OPTIONS);
   }
 
   // Runs fn with the page observer disconnected so our own synchronous DOM
@@ -642,68 +715,102 @@
   // node filter can distinguish from genuine edits) — is never observed: it
   // must neither schedule redundant re-scans nor feed the streaming quiet
   // gate. Genuine records queued before the call are still processed first.
-  // Safe to nest (the debounce caller also disconnects around scan()).
+  // Re-entrant via unobservedDepth.
   function runUnobserved(fn) {
-    drainObserverRecords(true);
-    observer.disconnect();
+    if (unobservedDepth === 0) drainObserverRecords(true);
+    const outer = unobservedDepth === 0;
+    if (outer) observer.disconnect();
+    unobservedDepth++;
     try {
       return fn();
     } finally {
-      observePage();
+      unobservedDepth--;
+      if (outer) observePage();
     }
   }
 
   function handleMutation(mutation) {
     const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
     const workspaceSelector = `#${UI.workspaceId || 'elm-math-fixer-workspace'}`;
+    const controlSelector = `#${UI.fixerToggleId || 'elm-math-fixer-toggle'}, #${UI.promptButtonId || 'elm-math-fixer-prompt-button'}`;
     const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
     const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
-    if (isIgnoredUiNode(mutation.target)) return false;
+    const isInsideExtensionControl = (node) => Boolean(getRootElement(node)?.closest?.(controlSelector));
+    if (isIgnoredUiNode(mutation.target) || isInsideExtensionControl(mutation.target)) return false;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
     if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return false;
-    pendingScanRoots.add(mutation.target);
-    if (mutation.addedNodes.length > 0) {
-      mutation.addedNodes.forEach((node) => pendingScanRoots.add(node));
-    }
+
+    const fixerOff = typeof UI.isFixerEnabled === 'function' && !UI.isFixerEnabled();
     // Streaming growth signal: text/child growth inside math content, excluding
     // our own repair DOM so scans do not self-trigger the quiet gate.
     // Attribute mutations (top-bar re-renders, hidden toggles) are excluded.
     // Both added AND removed nodes are checked: toggle-off dismantles our own
     // rescued spans (removals with empty addedNodes), which must not count as
     // page growth either, or one toggle would defer the next toggle's work.
-    if (mutation.type === 'childList' || mutation.type === 'characterData') {
-      if (isInsideMathContent(mutation.target) && !isSelfMutationNode(mutation.target)) {
-        if (mutation.type === 'characterData' ||
+    if (mutation.type === 'childList') {
+      if (isInsideMathContent(mutation.target)) {
+        pendingScanRoots.add(mutation.target);
+        mutation.addedNodes.forEach((node) => {
+          if (!isIgnoredUiNode(node)) pendingScanRoots.add(node);
+        });
+        if (!isSelfMutationNode(mutation.target) &&
           changedNodes.some((node) => !isSelfMutationNode(node) && !isIgnoredUiNode(node))) {
           noteMathContentMutation();
-          if (typeof UI.isFixerEnabled === 'function' && !UI.isFixerEnabled()) {
-            sawMathMutationWhileOff = true;
-          }
+          pendingSettleRawForce = true;
+          if (fixerOff) sawMathMutationWhileOff = true;
         }
-      } else if (
-        mutation.type === 'childList' &&
-        typeof UI.isFixerEnabled === 'function' &&
-        !UI.isFixerEnabled() &&
-        changedNodes.some((node) => !isSelfMutationNode(node) && !isIgnoredUiNode(node) && (isInsideMathContent(node) || affectsMathContainerBoundary(node)))
-      ) {
-        sawMathMutationWhileOff = true;
+      } else {
+        mutation.addedNodes.forEach((node) => {
+          if (!isIgnoredUiNode(node) && !isSelfMutationNode(node) &&
+            (isInsideMathContent(node) || affectsMathContainerBoundary(node))) {
+            pendingScanRoots.add(node);
+            pendingSettleRawForce = true;
+            if (fixerOff) sawMathMutationWhileOff = true;
+          }
+        });
+        if (fixerOff && mutation.removedNodes.length > 0 &&
+          Array.from(mutation.removedNodes).some((node) =>
+            !isSelfMutationNode(node) && !isIgnoredUiNode(node) &&
+            (isInsideMathContent(node) || affectsMathContainerBoundary(node)))) {
+          sawMathMutationWhileOff = true;
+        }
+        pendingUiRefresh = true;
       }
-    }
-    if (mutation.type === 'attributes' && affectsMathVisibility(mutation.target)) {
-      pendingSettleScan = true;
-      if (
-        mutation.attributeName === 'hidden' ||
-        mutation.attributeName === 'aria-hidden' ||
-        affectsMathContainerBoundary(mutation.target)
-      ) {
-        pendingFullScan = true;
-      }
+      return true;
     }
 
-    if (!isInsideMathContent(mutation.target)) pendingUiRefresh = true;
-    mutation.addedNodes.forEach((node) => {
-      if (!isInsideMathContent(node)) pendingUiRefresh = true;
-    });
+    if (mutation.type === 'characterData') {
+      if (isInsideMathContent(mutation.target)) {
+        pendingScanRoots.add(mutation.target);
+        if (!isSelfMutationNode(mutation.target)) {
+          noteMathContentMutation();
+          pendingSettleRawForce = true;
+          if (fixerOff) sawMathMutationWhileOff = true;
+        }
+      } else {
+        pendingUiRefresh = true;
+      }
+      return true;
+    }
+
+    if (mutation.type === 'attributes') {
+      if (
+        (mutation.attributeName === 'hidden' || mutation.attributeName === 'aria-hidden') &&
+        (affectsMathVisibility(mutation.target) || affectsMathContainerBoundary(mutation.target))
+      ) {
+        pendingScanRoots.add(mutation.target);
+        pendingFullScan = true;
+        pendingSettleScan = true;
+        pendingSettleRawForce = true;
+      } else if (affectsMathVisibility(mutation.target)) {
+        pendingScanRoots.add(mutation.target);
+        pendingSettleScan = true;
+      } else {
+        pendingUiRefresh = true;
+      }
+      return true;
+    }
+
     return true;
   }
 
@@ -716,10 +823,13 @@
     mathMutationTimes = [];
     streamingActive = false;
     lastMathMutationAt = 0;
+    degradedContainers.clear();
     pendingSettleRoots.clear();
     pendingSettleFullDoc = false;
     pendingFullScan = true;
     pendingSettleScan = true;
+    pendingSettleRawForce = true;
+    queuedSettleRawForce = false;
     try {
       RAW?.clearCache?.();
     } catch {
@@ -729,6 +839,7 @@
     // math jobs recomputes it.
     try {
       UI.setFullDegraded?.(false);
+      UI.refreshOpenDevViews?.();
     } catch {
       // UI refresh is best-effort.
     }
@@ -775,15 +886,17 @@
         pendingUiRefresh ||
         !document.getElementById(UI.promptButtonId) ||
         !document.getElementById(UI.fixerToggleId);
+      const settleRawForce = pendingSettleRawForce;
       pendingUiRefresh = false;
       pendingFullScan = false;
       pendingSettleScan = false;
-      observer.disconnect();
-      try {
-        scan(roots, refreshUi);
-      } finally {
-        observePage();
+      pendingSettleRawForce = false;
+      if (settleRawForce && (pendingSettleFullDoc || pendingSettleRoots.size > 0)) {
+        queuedSettleRawForce = true;
       }
+      runUnobserved(() => {
+        scan(roots, refreshUi);
+      });
 
       if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
         clearTimeout(settleTimer);
@@ -792,18 +905,17 @@
           const settleTargets = pendingSettleFullDoc
             ? [document]
             : Array.from(pendingSettleRoots).filter((container) => container?.isConnected);
+          const forceRaw = queuedSettleRawForce;
           pendingSettleRoots.clear();
           pendingSettleFullDoc = false;
+          queuedSettleRawForce = false;
           drainObserverRecords(true);
           if (settleTargets.length === 0) return;
-          observer.disconnect();
-          try {
-            // Settle pass refreshes the raw cache so just-settled streaming
-            // replies are included in the full-mode upgrade.
-            scan(settleTargets, false, { rawForce: true });
-          } finally {
-            observePage();
-          }
+          runUnobserved(() => {
+            // Settle pass refreshes the raw cache only when math content or
+            // container visibility changed so just-settled replies upgrade.
+            scan(settleTargets, false, { rawForce: forceRaw });
+          });
         }, SETTLE_SCAN_DELAY_MS);
       }
     }, SCAN_DELAY_MS);
