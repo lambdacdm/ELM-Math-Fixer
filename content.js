@@ -1595,7 +1595,6 @@
   let workspaceListenersAttached = false;
   let cachedNativeSurface = null;
   let cachedNativeBackStyle = null;
-  let cachedNativeInnerMaxWidth = null;
 
   function createChevronLeftIconSvg() {
     return createSvgIcon([
@@ -1778,31 +1777,6 @@
       letterSpacing: st.letterSpacing,
       lineHeight: st.lineHeight
     };
-
-    const { left } = computeWorkspaceBaseBounds();
-    const surfaceLeft = left + (cachedNativeSurface?.leftInset || 0);
-    const surfaceRight = window.innerWidth - (cachedNativeSurface?.rightInset || 0);
-    const surfaceWidth = Math.max(200, surfaceRight - surfaceLeft);
-
-    let node = nativeBack.parentElement;
-    for (let depth = 0; node && node !== document.body && depth < 6; depth++) {
-      const nStyle = getComputedStyle(node);
-      const r = node.getBoundingClientRect();
-      const maxW = Number.parseFloat(nStyle.maxWidth);
-      if (Number.isFinite(maxW) && maxW >= 700 && maxW <= 1280 && r.width < surfaceWidth - 40) {
-        cachedNativeInnerMaxWidth = `${Math.round(maxW)}px`;
-        return;
-      }
-      if (r.width >= 700 && r.width <= 1280 && r.width < surfaceWidth - 40) {
-        const leftGap = r.left - surfaceLeft;
-        const rightGap = surfaceRight - r.right;
-        if (leftGap >= 16 && rightGap >= 16 && Math.abs(leftGap - rightGap) <= 40) {
-          cachedNativeInnerMaxWidth = `${Math.round(r.width)}px`;
-          return;
-        }
-      }
-      node = node.parentElement;
-    }
   }
 
   function syncWorkspaceFont(workspace) {
@@ -1875,12 +1849,6 @@
       el.style.removeProperty('border-top-left-radius');
       el.style.removeProperty('border-top-right-radius');
       el.style.removeProperty('border-left-width');
-    }
-
-    const inner = el.querySelector('.elm-mf-ws-inner');
-    if (inner) {
-      if (cachedNativeInnerMaxWidth) inner.style.maxWidth = cachedNativeInnerMaxWidth;
-      else inner.style.removeProperty('max-width');
     }
   }
 
@@ -2770,8 +2738,6 @@
   const CHROME_STORE_URL = 'https://chromewebstore.google.com/detail/elm-math-fixer/llkakngbkhmnfopiidofpnfacmiboddd';
   const GITHUB_REPO_URL = 'https://github.com/lambdacdm/ELM-Math-Fixer';
   const GITHUB_RELEASES_URL = 'https://github.com/lambdacdm/ELM-Math-Fixer/releases';
-  const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/lambdacdm/ELM-Math-Fixer/releases/latest';
-  let aboutUpdateState = null;
 
   function getInstallSource() {
     try {
@@ -2782,67 +2748,8 @@
     }
   }
 
-  function compareSemver(a, b) {
-    const parse = (v) => String(v || '')
-      .trim()
-      .replace(/^v/i, '')
-      .split('-')[0]
-      .split('.')
-      .map((part) => Number.parseInt(part, 10) || 0);
-    const pa = parse(a);
-    const pb = parse(b);
-    const len = Math.max(pa.length, pb.length);
-    for (let i = 0; i < len; i++) {
-      const na = pa[i] || 0;
-      const nb = pb[i] || 0;
-      if (na < nb) return -1;
-      if (na > nb) return 1;
-    }
-    return 0;
-  }
-
-  async function fetchLatestGithubRelease() {
-    const sendMessage = globalThis.chrome?.runtime?.sendMessage;
-    if (typeof sendMessage === 'function') {
-      const viaWorker = await new Promise((resolve) => {
-        try {
-          sendMessage.call(globalThis.chrome.runtime, { type: 'elm-mf-check-update' }, (res) => {
-            const err = globalThis.chrome?.runtime?.lastError;
-            if (err || !res) resolve(null);
-            else resolve(res);
-          });
-        } catch {
-          resolve(null);
-        }
-      });
-      if (viaWorker) {
-        if (viaWorker.ok) return viaWorker;
-        throw new Error(viaWorker.error || 'Update check failed');
-      }
-    }
-
-    const response = await fetch(GITHUB_LATEST_API_URL, {
-      cache: 'no-store',
-      headers: { Accept: 'application/vnd.github+json' }
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    const tagName = String(data?.tag_name || '').trim();
-    const version = tagName.replace(/^v/i, '');
-    if (!version) throw new Error('Missing release tag');
-    const rawUrl = String(data?.html_url || '');
-    const htmlUrl = rawUrl.startsWith(`${GITHUB_REPO_URL}/`) ? rawUrl : GITHUB_RELEASES_URL;
-    return {
-      ok: true,
-      tagName,
-      version,
-      htmlUrl,
-      publishedAt: data?.published_at || null
-    };
-  }
-
-  function createExternalLink(label, href, primary = false) {
-    const link = devEl('a', primary ? 'elm-mf-link-btn elm-mf-link-btn-primary' : 'elm-mf-link-btn', label);
+  function createExternalLink(label, href) {
+    const link = devEl('a', 'elm-mf-link-btn', label);
     link.href = href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -2857,9 +2764,9 @@
     const katexVersion = (globalThis.katex && globalThis.katex.version) || 'n/a';
     const installSource = getInstallSource();
 
-    // Card 1: Version & Updates
+    // Card 1: Version & Install Source
     const verCard = devEl('section', 'elm-mf-card');
-    verCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Version & Updates'));
+    verCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Version'));
 
     const metaGrid = devEl('div', 'elm-mf-about-meta');
     [
@@ -2873,81 +2780,13 @@
       metaGrid.appendChild(row);
     });
     verCard.appendChild(metaGrid);
-
-    const updateRow = devEl('div', 'elm-mf-setting-row elm-mf-about-update-row');
-    const checkBtn = devEl(
-      'button',
-      'elm-mf-btn-primary',
-      aboutUpdateState?.status === 'checking' ? 'Checking...' : 'Check for updates'
-    );
-    checkBtn.type = 'button';
-    checkBtn.disabled = aboutUpdateState?.status === 'checking';
-    checkBtn.addEventListener('click', async () => {
-      aboutUpdateState = { status: 'checking', data: null, error: null };
-      renderWorkspaceAboutTab(panel);
-      try {
-        const data = await fetchLatestGithubRelease();
-        aboutUpdateState = { status: 'done', data, error: null };
-      } catch (error) {
-        aboutUpdateState = { status: 'error', data: null, error: String(error?.message || error) };
-      }
-      if (workspaceActiveTab === 'about' && panel.isConnected) {
-        renderWorkspaceAboutTab(panel);
-      }
-    });
-    updateRow.appendChild(checkBtn);
-
-    const statusBox = devEl('div', 'elm-mf-update-status');
-    if (!aboutUpdateState || aboutUpdateState.status === 'checking') {
-      statusBox.appendChild(devEl('span', 'elm-mf-card-desc',
-        aboutUpdateState?.status === 'checking'
-          ? 'Checking GitHub Releases...'
-          : 'Checks public GitHub Releases only when clicked (no automatic background requests).'));
-    } else if (aboutUpdateState.status === 'error') {
-      statusBox.appendChild(devEl('span', 'elm-mf-pill elm-mf-pill-error', 'Check failed'));
-      statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
-        `Could not check GitHub Releases automatically (${aboutUpdateState.error || 'network error'}).`));
-      const errActions = devEl('div', 'elm-mf-actions');
-      errActions.appendChild(createExternalLink('Open GitHub Releases', GITHUB_RELEASES_URL));
-      statusBox.appendChild(errActions);
-    } else if (aboutUpdateState.status === 'done' && aboutUpdateState.data) {
-      const latest = aboutUpdateState.data.version;
-      const cmp = compareSemver(currentVersion, latest);
-      if (cmp === 0) {
-        statusBox.appendChild(devEl('span', 'elm-mf-pill', 'Up to date'));
-        statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
-          `You are running the latest public GitHub release (v${latest}).`));
-      } else if (cmp > 0) {
-        statusBox.appendChild(devEl('span', 'elm-mf-badge-muted', 'Local / pre-release'));
-        statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
-          `v${currentVersion} is newer than the latest public GitHub release (v${latest}).`));
-      } else {
-        const pillText = installSource === 'cws'
-          ? `Newer on GitHub: v${latest}`
-          : `Update available: v${latest}`;
-        statusBox.appendChild(devEl('span', 'elm-mf-badge-warn', pillText));
-        statusBox.appendChild(devEl('p', 'elm-mf-card-desc', installSource === 'cws'
-          ? 'GitHub Releases often publish ahead of the Chrome Web Store while Google review is pending. Chrome will auto-update once approved, or you can install the latest ZIP manually from GitHub.'
-          : 'Chrome cannot auto-update unpacked local extensions. Download the latest ZIP from GitHub Releases, replace your local folder, then click Reload in chrome://extensions.'));
-        const updateActions = devEl('div', 'elm-mf-actions');
-        if (installSource === 'cws') {
-          updateActions.appendChild(createExternalLink('Open Chrome Web Store', CHROME_STORE_URL));
-          updateActions.appendChild(createExternalLink(`Download v${latest} on GitHub`, aboutUpdateState.data.htmlUrl, true));
-        } else {
-          updateActions.appendChild(createExternalLink(`Download v${latest} on GitHub`, aboutUpdateState.data.htmlUrl, true));
-        }
-        statusBox.appendChild(updateActions);
-      }
-    }
-    updateRow.appendChild(statusBox);
-    verCard.appendChild(updateRow);
     stack.appendChild(verCard);
 
     // Card 2: Links
     const linksCard = devEl('section', 'elm-mf-card');
     linksCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Links'));
     linksCard.appendChild(devEl('p', 'elm-mf-card-desc',
-      'Note: Chrome Web Store updates require Google review and may briefly trail behind GitHub Releases.'));
+      'Chrome Web Store builds update automatically after Google review and may briefly trail behind GitHub Releases.'));
     const linkActions = devEl('div', 'elm-mf-actions');
     linkActions.appendChild(createExternalLink('Chrome Web Store', CHROME_STORE_URL));
     linkActions.appendChild(createExternalLink('GitHub Repository', GITHUB_REPO_URL));
@@ -2961,7 +2800,7 @@
     privacyCard.appendChild(devEl('p', 'elm-mf-card-desc',
       'ELM Math Fixer is an independent third-party extension and is not developed, maintained, reviewed, endorsed, or affiliated with the University of Edinburgh, EDINA, or the ELM platform.'));
     privacyCard.appendChild(devEl('p', 'elm-mf-card-desc',
-      'All math repairs, copy preferences, and custom LaTeX macros are stored and processed strictly locally in your browser. This extension never collects or transmits user data; the only external network request occurs if you manually click "Check for updates" above (to read the latest public release tag from GitHub).'));
+      'All math repairs, copy preferences, and custom LaTeX macros are stored and processed strictly locally in your browser on https://elm.edina.ac.uk/. This extension requests no extra permissions, makes zero external network requests, and never collects or transmits user data.'));
     stack.appendChild(privacyCard);
 
     panel.appendChild(stack);
@@ -3167,7 +3006,7 @@
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      toggleWorkspace();
+      toggleWorkspace(true);
     });
   }
 

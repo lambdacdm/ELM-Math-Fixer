@@ -1829,17 +1829,6 @@ async function setupPage(browser, apiHandler) {
       }
       return route.fulfill({ status: 200, contentType: 'text/html', body: wsHtml });
     });
-    await wsPage.route('https://api.github.com/repos/lambdacdm/ELM-Math-Fixer/releases/latest', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          tag_name: 'v9.9.9',
-          html_url: 'https://github.com/lambdacdm/ELM-Math-Fixer/releases/tag/v9.9.9',
-          published_at: '2026-12-03T00:00:00Z'
-        })
-      })
-    );
     await wsPage.addInitScript(() => {
       localStorage.setItem('elmMathFixerEnabled', 'true');
       localStorage.removeItem('elmMathFixerSettings');
@@ -1890,7 +1879,7 @@ async function setupPage(browser, apiHandler) {
     assert(wsMeta.open, 'workspace should open on clicking fx Math Fixer');
     assert(wsMeta.beforePrompts, 'fx Math Fixer button should sit above Prompts');
     assert(wsMeta.activeTab === 'macros', `expected LaTeX Macros as default tab, got ${wsMeta.activeTab}`);
-    assert(wsMeta.scrollbarGutter === 'stable', `expected scrollbar-gutter: stable, got ${wsMeta.scrollbarGutter}`);
+    assert(wsMeta.scrollbarGutter === 'stable both-edges', `expected scrollbar-gutter: stable both-edges, got ${wsMeta.scrollbarGutter}`);
     assert(wsMeta.launcherBg === 'rgba(0, 0, 0, 0)', `Math Fixer sidebar button should not keep green active fill, got ${wsMeta.launcherBg}`);
     assert(wsMeta.badge === `v${manifest.version}`, `expected badge v${manifest.version}, got ${wsMeta.badge}`);
     assert(
@@ -1902,6 +1891,11 @@ async function setupPage(browser, apiHandler) {
       `unexpected workspace tabs: ${JSON.stringify(wsMeta.tabs)}`
     );
     assert(wsMeta.top >= 50 && wsMeta.left >= 230, `workspace geometry did not align below header & right of sidebar: ${JSON.stringify(wsMeta)}`);
+
+    // Re-clicking fx Math Fixer while already open stays on the Math Fixer workspace.
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    const stillOpenOnReclick = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace')?.hidden === false);
+    assert(stillOpenOnReclick, 'clicking fx Math Fixer again should remain on the Math Fixer workspace');
 
     // LaTeX Macros tab is already active by default
     const demoChips = await wsPage.evaluate(() =>
@@ -2022,7 +2016,7 @@ async function setupPage(browser, apiHandler) {
     assert(generalAlwaysOff.prevented && generalAlwaysOff.plain === '\\(\\PL(X)\\)',
       `expected \\(\\) delimiter selection copy in Always mode when Off, got ${JSON.stringify(generalAlwaysOff)}`);
 
-    // Developer tab + About tab (manual update check) + Esc close + Sidebar click close + Alt+click shared popup
+    // Developer tab + About tab (no external update check) + Esc close + Sidebar click close + Alt+click shared popup
     await wsPage.click('#elm-math-fixer-prompt-button');
     await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
     const devTabText = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace .elm-mf-devbody')?.textContent || '');
@@ -2030,35 +2024,25 @@ async function setupPage(browser, apiHandler) {
       `Developer tab missing upgraded fields: ${devTabText.slice(0, 300)}`);
 
     await wsPage.click('#elm-math-fixer-workspace [data-tab="about"]');
-    const aboutBefore = await wsPage.evaluate(() => {
+    const aboutCheck = await wsPage.evaluate(() => {
       const panel = document.querySelector('#elm-math-fixer-workspace .elm-mf-ws-tabpanel');
       const links = Array.from(panel?.querySelectorAll('a') || []).map((a) => a.href);
-      return { text: panel?.textContent || '', links };
+      const buttons = Array.from(panel?.querySelectorAll('button') || []).map((b) => b.textContent.trim());
+      return { text: panel?.textContent || '', links, buttons };
     });
     assert(
-      aboutBefore.text.includes(`v${manifest.version}`) && aboutBefore.text.includes('0.17.0'),
-      `About tab missing version or KaTeX version: ${aboutBefore.text.slice(0, 300)}`
+      aboutCheck.text.includes(`v${manifest.version}`) &&
+      aboutCheck.text.includes('0.17.0') &&
+      aboutCheck.text.includes('Local / Unpacked (manual updates)'),
+      `About tab missing version, KaTeX, or install source: ${aboutCheck.text.slice(0, 300)}`
     );
     assert(
-      aboutBefore.links.some((href) => href.includes('chromewebstore.google.com/detail/elm-math-fixer/')) &&
-      aboutBefore.links.some((href) => href === 'https://github.com/lambdacdm/ELM-Math-Fixer'),
-      `About tab missing Chrome Web Store or GitHub links: ${JSON.stringify(aboutBefore.links)}`
+      aboutCheck.links.some((href) => href.includes('chromewebstore.google.com/detail/elm-math-fixer/')) &&
+      aboutCheck.links.some((href) => href === 'https://github.com/lambdacdm/ELM-Math-Fixer') &&
+      aboutCheck.links.some((href) => href === 'https://github.com/lambdacdm/ELM-Math-Fixer/releases'),
+      `About tab missing Chrome Web Store or GitHub links: ${JSON.stringify(aboutCheck.links)}`
     );
-    await wsPage.click('#elm-math-fixer-workspace .elm-mf-about-update-row .elm-mf-btn-primary');
-    await wsPage.waitForFunction(
-      () => (document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status')?.textContent || '').includes('v9.9.9'),
-      null,
-      { timeout: 5000 }
-    );
-    const updateStatus = await wsPage.evaluate(() => ({
-      text: document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status')?.textContent || '',
-      downloadHref: document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status a')?.href || ''
-    }));
-    assert(
-      updateStatus.text.includes('Update available: v9.9.9') &&
-      updateStatus.downloadHref === 'https://github.com/lambdacdm/ELM-Math-Fixer/releases/tag/v9.9.9',
-      `About update check did not render expected v9.9.9 status: ${JSON.stringify(updateStatus)}`
-    );
+    assert(aboutCheck.buttons.length === 0, `About tab should not include external network action buttons: ${JSON.stringify(aboutCheck.buttons)}`);
 
     await wsPage.keyboard.press('Escape');
     const closedOnEsc = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace').hidden === true);

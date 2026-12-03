@@ -5,7 +5,7 @@ Use this file as a working checklist when publishing ELM Math Fixer.
 ## Before Uploading
 
 - Confirm `manifest.json` is at the top level of the ZIP.
-- Confirm the ZIP includes `background.js`, `settings.js`, `content.js`, `runtime.js`, `math-core.js`, `math-repair.js`, `full-math.js`, `full-doc.js`, `raw-source.js`, `prompts.js`, `ui.css`, `katex/`, `icons/`, and `THIRD_PARTY_NOTICES.md`.
+- Confirm the ZIP includes `settings.js`, `content.js`, `runtime.js`, `math-core.js`, `math-repair.js`, `full-math.js`, `full-doc.js`, `raw-source.js`, `prompts.js`, `ui.css`, `katex/`, `icons/`, and `THIRD_PARTY_NOTICES.md`.
 - Confirm the extension loads locally from `chrome://extensions`.
 - Test on `https://elm.edina.ac.uk/`.
 - Run the browser regression tests before packaging.

@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "powershell -NoProfile -ExecutionPolicy Bypass -File ./build.ps1",
-    "check": "node --check background.js && node --check settings.js && node --check math-core.js && node --check raw-source.js && node --check math-repair.js && node --check full-math.js && node --check full-doc.js && node --check prompts.js && node --check content.js && node --check runtime.js && node --check tests/settings.test.js && node --check tests/browser.test.js && node --check tests/metadata.test.js && node --check tests/full-math.test.js && node --check tests/full-doc.test.js && node tests/metadata.test.js && node tests/settings.test.js && node tests/raw-score.test.js && node tests/full-math.test.js && node tests/full-doc.test.js",
+    "check": "node --check settings.js && node --check math-core.js && node --check raw-source.js && node --check math-repair.js && node --check full-math.js && node --check full-doc.js && node --check prompts.js && node --check content.js && node --check runtime.js && node --check tests/settings.test.js && node --check tests/browser.test.js && node --check tests/metadata.test.js && node --check tests/full-math.test.js && node --check tests/full-doc.test.js && node tests/metadata.test.js && node tests/settings.test.js && node tests/raw-score.test.js && node tests/full-math.test.js && node tests/full-doc.test.js",
     "test": "node tests/browser.test.js"
   },
   "devDependencies": {

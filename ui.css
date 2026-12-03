@@ -541,7 +541,7 @@ blockquote .katex-display,
   padding: 24px 36px 48px;
   position: fixed;
   right: 0;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
   top: 0;
   z-index: 900;
 }
@@ -564,7 +564,7 @@ blockquote .katex-display,
 
 .elm-mf-ws-inner {
   margin: 0 auto;
-  max-width: 1024px;
+  max-width: 992px;
 }
 
 .elm-mf-ws-back {
@@ -1119,17 +1119,6 @@ blockquote .katex-display,
   font-weight: 600;
 }
 
-.elm-mf-about-update-row {
-  align-items: flex-start;
-  flex-direction: column;
-}
-
-.elm-mf-update-status {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-}
-
 .elm-mf-link-btn {
   align-items: center;
   background: #ffffff;
@@ -1148,17 +1137,6 @@ blockquote .katex-display,
 .elm-mf-link-btn:hover {
   background: #eef6f2;
   text-decoration: none;
-}
-
-.elm-mf-link-btn-primary {
-  background: var(--elm-mf-accent, #2f6f59);
-  border-color: var(--elm-mf-accent, #2f6f59);
-  color: #ffffff;
-}
-
-.elm-mf-link-btn-primary:hover {
-  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 88%, black);
-  color: #ffffff;
 }
 
 @media (max-width: 720px) {
