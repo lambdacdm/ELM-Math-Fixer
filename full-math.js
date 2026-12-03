@@ -515,6 +515,7 @@
         if (normalized !== textNode.textContent) textNode.textContent = normalized;
       });
     }
+    const macros = globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
     globalThis.renderMathInElement(el, {
       delimiters: [
         { left: '$$', right: '$$', display: true },
@@ -522,7 +523,9 @@
         { left: '\\(', right: '\\)', display: false },
         { left: '$', right: '$', display: false }
       ],
-      throwOnError: false
+      throwOnError: false,
+      macros: { ...macros },
+      maxExpand: 100
     });
   }
 

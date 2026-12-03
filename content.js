@@ -5,7 +5,7 @@
   const DEBUG = false;
   const PROMPT_BUTTON_ID = 'elm-math-fixer-prompt-button';
   const FIXER_TOGGLE_ID = 'elm-math-fixer-toggle';
-  const PROMPT_PANEL_ID = 'elm-math-fixer-prompt-panel';
+  const WORKSPACE_ID = 'elm-math-fixer-workspace';
   const DEV_PANEL_ID = 'elm-math-fixer-dev-panel';
   const USER_COPY_BUTTON_CLASS = 'elm-mf-user-copy';
   const USER_COPY_SLOT_CLASS = 'elm-mf-user-copy-slot';
@@ -327,8 +327,8 @@
   }
 
   function isExtensionToolbarControl(control) {
-    if (control.id === PROMPT_BUTTON_ID || control.id === FIXER_TOGGLE_ID || control.id === PROMPT_PANEL_ID || control.id === DEV_PANEL_ID) return true;
-    return Boolean(control.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}, #${PROMPT_PANEL_ID}, #${DEV_PANEL_ID}`));
+    if (control.id === PROMPT_BUTTON_ID || control.id === FIXER_TOGGLE_ID || control.id === WORKSPACE_ID || control.id === DEV_PANEL_ID) return true;
+    return Boolean(control.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}, #${WORKSPACE_ID}, #${DEV_PANEL_ID}`));
   }
 
   function parseRgbColor(color) {
@@ -741,20 +741,59 @@
       .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0] || null;
   }
 
+  function findSidebarHoverPill(mount, nativeIcon) {
+    const itemRect = mount.promptsItem.getBoundingClientRect();
+    let candidate = mount.promptsLabel.closest?.('button, a, [role="button"]');
+    if (candidate && candidate !== mount.promptsItem && mount.promptsItem.contains(candidate)) {
+      const r = candidate.getBoundingClientRect();
+      if (r.width > 0 && r.width < itemRect.width - 16) return candidate;
+    }
+
+    let node = mount.promptsLabel.parentElement;
+    while (node && node !== mount.promptsItem && mount.promptsItem.contains(node)) {
+      const hasIcon = !nativeIcon || node.contains(nativeIcon);
+      if (hasIcon) {
+        const r = node.getBoundingClientRect();
+        if (r.width > 0 && r.width < itemRect.width - 16) return node;
+      }
+      node = node.parentElement;
+    }
+    return mount.promptsItem;
+  }
+
   function applySidebarPromptStyle(button, mount) {
     const itemRect = mount.promptsItem.getBoundingClientRect();
-    const itemStyle = getComputedStyle(mount.promptsItem);
+    const parentRect = mount.commonParent.getBoundingClientRect();
     const labelStyle = getComputedStyle(mount.promptsLabel);
     const nativeIcon = findSidebarItemIcon(mount.promptsItem, mount.promptsLabel);
+    const pillEl = findSidebarHoverPill(mount, nativeIcon);
+    const pillRect = pillEl.getBoundingClientRect();
+    const pillStyle = getComputedStyle(pillEl);
     const launcherIcon = button.querySelector('.elm-mf-launcher-icon');
+    const isCompactPill = pillRect.width > 0 && pillRect.width < parentRect.width - 16;
 
-    button.style.height = `${itemRect.height}px`;
-    button.style.minHeight = `${itemRect.height}px`;
-    button.style.paddingTop = itemStyle.paddingTop;
-    button.style.paddingRight = itemStyle.paddingRight;
-    button.style.paddingBottom = itemStyle.paddingBottom;
-    button.style.paddingLeft = itemStyle.paddingLeft;
-    button.style.borderRadius = itemStyle.borderRadius;
+    button.style.height = `${pillRect.height}px`;
+    button.style.minHeight = `${pillRect.height}px`;
+    button.style.width = isCompactPill ? 'fit-content' : '100%';
+    button.style.alignSelf = isCompactPill ? 'flex-start' : 'stretch';
+    button.style.paddingTop = pillStyle.paddingTop;
+    button.style.paddingBottom = pillStyle.paddingBottom;
+    button.style.paddingLeft = pillStyle.paddingLeft;
+    button.style.paddingRight = pillStyle.paddingRight !== '0px'
+      ? pillStyle.paddingRight
+      : (isCompactPill ? '12px' : pillStyle.paddingRight);
+    button.style.borderRadius = pillStyle.borderRadius && pillStyle.borderRadius !== '0px'
+      ? pillStyle.borderRadius
+      : '8px';
+    if (pillEl === mount.promptsItem) {
+      button.style.marginTop = pillStyle.marginTop;
+      button.style.marginBottom = pillStyle.marginBottom;
+      button.style.marginLeft = pillStyle.marginLeft;
+    } else {
+      button.style.marginTop = `${Math.max(0, pillRect.top - itemRect.top)}px`;
+      button.style.marginBottom = `${Math.max(0, itemRect.bottom - pillRect.bottom)}px`;
+      button.style.marginLeft = `${Math.max(0, pillRect.left - itemRect.left)}px`;
+    }
     button.style.fontFamily = labelStyle.fontFamily;
     button.style.fontSize = labelStyle.fontSize;
     button.style.fontWeight = labelStyle.fontWeight;
@@ -765,7 +804,7 @@
     if (nativeIcon && launcherIcon) {
       const iconRect = nativeIcon.getBoundingClientRect();
       const labelRect = mount.promptsLabel.getBoundingClientRect();
-      button.style.paddingLeft = `${Math.max(0, iconRect.left - itemRect.left)}px`;
+      button.style.paddingLeft = `${Math.max(0, iconRect.left - pillRect.left)}px`;
       button.style.gap = `${Math.max(6, labelRect.left - iconRect.right)}px`;
       launcherIcon.style.width = `${iconRect.width}px`;
       launcherIcon.style.height = `${iconRect.height}px`;
@@ -777,7 +816,7 @@
     [
       'height', 'min-height', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
       'border-radius', 'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing',
-      'color', 'gap', 'width', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'
+      'color', 'gap', 'width', 'align-self', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'
     ].forEach((property) => button.style.removeProperty(property));
 
     const launcherIcon = button.querySelector('.elm-mf-launcher-icon');
@@ -796,8 +835,8 @@
       button.style.top = '';
       button.style.right = '';
       button.style.bottom = '';
-      if (button.parentElement !== sidebarMount.commonParent || button.nextSibling !== sidebarMount.modelGuideItem) {
-        sidebarMount.commonParent.insertBefore(button, sidebarMount.modelGuideItem);
+      if (button.parentElement !== sidebarMount.commonParent || button.nextSibling !== sidebarMount.promptsItem) {
+        sidebarMount.commonParent.insertBefore(button, sidebarMount.promptsItem);
       }
       applySidebarPromptStyle(button, sidebarMount);
       return;
@@ -975,6 +1014,7 @@
 
     setFixerEnabled(enabled);
     if (toggle) updateFixerToggle(toggle);
+    refreshOpenDevViews();
     // Click-time scroller snapshot for the deferred-fire guard below.
     const clickSnap = snapshotClickScrollers();
     const scrollWatch = startUserScrollWatcher(clickToken);
@@ -1165,14 +1205,45 @@
     return katexEl.dataset?.copytexLatex || '';
   }
 
-  function formatCopiedTex(tex, isDisplay) {
+  function getSettings() {
+    try {
+      const mod = globalThis.ELMMathFixerSettings;
+      if (mod && typeof mod.getSettings === 'function') return mod.getSettings();
+    } catch {
+      // Fallback to defaults if settings module is unavailable.
+    }
+    return {
+      userCopyButton: true,
+      userCopyMode: 'follow',
+      selectionCopyTex: true,
+      selectionCopyMode: 'follow',
+      selectionCopyDelimiters: 'dollar',
+      macros: []
+    };
+  }
+
+  function getExtensionVersion() {
+    try {
+      const manifest = globalThis.chrome?.runtime?.getManifest?.();
+      if (manifest?.version) return String(manifest.version);
+    } catch {
+      // Ignore unavailable runtime manifest in tests.
+    }
+    return '1.4.7';
+  }
+
+  function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
     const trimmed = String(tex || '').trim();
     if (!trimmed) return '';
+    if (delimiters === 'paren') {
+      if (/^\\\[[\s\S]+\\\]$/.test(trimmed) || /^\\\([\s\S]+\\\)$/.test(trimmed)) return trimmed;
+      return isDisplay ? `\\[${trimmed}\\]` : `\\(${trimmed}\\)`;
+    }
     if (/^\$\$[\s\S]+\$\$$/.test(trimmed) || /^\$(?!\$)[\s\S]+\$$/.test(trimmed)) return trimmed;
     return isDisplay ? `$$${trimmed}$$` : `$${trimmed}$`;
   }
 
-  function replaceKatexWithTex(root) {
+  function replaceKatexWithTex(root, delimiters = 'dollar') {
     if (!root) return 0;
     root.querySelectorAll?.(HIDDEN_COPY_BACKUP_SELECTOR).forEach((node) => node.remove());
     let replaced = 0;
@@ -1182,7 +1253,7 @@
     for (const el of nodes) {
       const isDisplay = el.classList.contains('katex-display') ||
         Boolean(el.closest?.('.elm-math-full-block, .elm-math-rescued-block'));
-      const tex = formatCopiedTex(extractKatexTex(el), isDisplay);
+      const tex = formatCopiedTex(extractKatexTex(el), isDisplay, delimiters);
       if (!tex) continue;
       el.replaceWith(document.createTextNode(tex));
       replaced++;
@@ -1244,13 +1315,16 @@
   }
 
   function onDocumentCopy(event) {
-    if (!isFixerEnabled()) return;
+    const settings = getSettings();
+    const active = settings.selectionCopyTex && (settings.selectionCopyMode === 'always' || isFixerEnabled());
+    if (!active) return;
     if (!event?.clipboardData) return;
     if (isEditableElement(document.activeElement)) return;
     const sel = globalThis.getSelection?.();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
     if (isEditableElement(sel.anchorNode)) return;
 
+    const delimiters = settings.selectionCopyDelimiters || 'dollar';
     let katexCount = 0;
     const plainParts = [];
     const htmlParts = [];
@@ -1265,7 +1339,7 @@
         const outer = singleKatex.closest('.katex-display') || singleKatex;
         const isDisplay = outer.classList.contains('katex-display') ||
           Boolean(outer.closest('.elm-math-full-block, .elm-math-rescued-block'));
-        const tex = formatCopiedTex(extractKatexTex(outer), isDisplay);
+        const tex = formatCopiedTex(extractKatexTex(outer), isDisplay, delimiters);
         if (tex) {
           katexCount++;
           plainParts.push(tex);
@@ -1291,7 +1365,7 @@
 
       const wrapper = document.createElement('div');
       wrapper.appendChild(expanded.cloneContents());
-      const replaced = replaceKatexWithTex(wrapper);
+      const replaced = replaceKatexWithTex(wrapper, delimiters);
       katexCount += replaced;
       plainParts.push(serializeFragmentToPlainText(wrapper));
       htmlParts.push(wrapper.innerHTML);
@@ -1379,7 +1453,7 @@
     } else {
       wrapper.appendChild(markdownEl.cloneNode(true));
     }
-    replaceKatexWithTex(wrapper);
+    replaceKatexWithTex(wrapper, 'dollar');
     return serializeFragmentToPlainText(wrapper);
   }
 
@@ -1419,7 +1493,9 @@
   }
 
   function ensureUserCopyButtons() {
-    if (!isFixerEnabled()) {
+    const settings = getSettings();
+    const shouldMount = settings.userCopyButton && (settings.userCopyMode === 'always' || isFixerEnabled());
+    if (!shouldMount) {
       removeUserCopyButtons();
       return;
     }
@@ -1489,152 +1565,6 @@
     panel.style.top = `${top > 16 ? top : rect.bottom + margin}px`;
   }
 
-  function buildPromptPanel(button) {
-    const oldPanel = document.getElementById(PROMPT_PANEL_ID);
-    if (oldPanel) oldPanel.remove();
-
-    const panel = document.createElement('div');
-    panel.id = PROMPT_PANEL_ID;
-    panel.hidden = true;
-
-    const title = document.createElement('div');
-    title.className = 'elm-mf-panel-title';
-    title.textContent = 'Fixer Prompts';
-
-    const closeButton = document.createElement('button');
-    closeButton.className = 'elm-mf-close';
-    closeButton.type = 'button';
-    closeButton.setAttribute('aria-label', 'Close prompt panel');
-    closeButton.textContent = '\u00d7';
-    closeButton.addEventListener('click', () => {
-      panel.hidden = true;
-    });
-    title.appendChild(closeButton);
-    panel.appendChild(title);
-
-    const help = document.createElement('div');
-    help.className = 'elm-mf-help';
-    help.textContent = 'Copy a prompt, then open Prompts in the left-hand Tools sidebar, add a new prompt, paste it, and save. For best results, use the Math Rendering Fix prompt alongside the extension, although it is not required.';
-    panel.appendChild(help);
-
-    PROMPT_GROUPS.forEach((group) => {
-      const item = document.createElement('div');
-      item.className = 'elm-mf-prompt';
-
-      const itemTitle = document.createElement('div');
-      itemTitle.className = 'elm-mf-prompt-title';
-      itemTitle.textContent = group.title;
-
-      const description = document.createElement('div');
-      description.className = 'elm-mf-prompt-desc';
-      description.textContent = group.description;
-
-      const actions = document.createElement('div');
-      actions.className = 'elm-mf-actions';
-
-      group.prompts.forEach((prompt) => {
-        const copyButton = document.createElement('button');
-        copyButton.className = 'elm-mf-copy';
-        copyButton.type = 'button';
-        copyButton.textContent = prompt.label;
-        copyButton.addEventListener('click', async () => {
-          const original = copyButton.textContent;
-          try {
-            await copyText(prompt.text);
-            copyButton.textContent = 'Copied';
-          } catch (error) {
-            warn('failed to copy prompt:', error);
-            copyButton.textContent = 'Copy failed';
-          } finally {
-            window.setTimeout(() => {
-              copyButton.textContent = original;
-            }, 1600);
-          }
-        });
-        actions.appendChild(copyButton);
-      });
-
-      item.appendChild(itemTitle);
-      item.appendChild(description);
-      item.appendChild(actions);
-      panel.appendChild(item);
-    });
-
-    document.body.appendChild(panel);
-
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      panel.hidden = false;
-      positionPromptPanel(panel, button);
-    });
-  }
-
-  function ensurePromptLauncher() {
-    if (!document.body) return;
-    uiTickCache = {};
-    try {
-      ensurePromptLauncherUncached();
-    } finally {
-      uiTickCache = null;
-    }
-  }
-
-  function ensurePromptLauncherUncached() {
-    const hasElmChatUi = document.querySelector(CONTAINER_SELECTOR) ||
-      findSidebarLabel('Prompts') ||
-      getChatInputRect();
-    if (!hasElmChatUi) return;
-
-    let button = document.getElementById(PROMPT_BUTTON_ID);
-    if (!button) {
-      button = document.createElement('button');
-      button.id = PROMPT_BUTTON_ID;
-      button.type = 'button';
-      button.title = 'Fixer Prompts';
-      button.setAttribute('aria-label', 'Fixer Prompts');
-
-      const icon = document.createElement('span');
-      icon.className = 'elm-mf-launcher-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = 'fx';
-
-      const label = document.createElement('span');
-      label.className = 'elm-mf-launcher-label';
-      label.textContent = 'Fixer Prompts';
-
-      button.appendChild(icon);
-      button.appendChild(label);
-      buildPromptPanel(button);
-    }
-
-    placePromptButton(button);
-    ensureFixerToggle(button);
-    ensureUserCopyButtons();
-    if (!devAutoOpened && isDevEnabled()) {
-      devAutoOpened = true;
-      try {
-        toggleDevPanel(true);
-      } catch (error) {
-        warn('dev panel auto-open failed:', error);
-      }
-    }
-  }
-
-  let layoutTimer = null;
-
-  window.addEventListener('resize', () => {
-    clearTimeout(layoutTimer);
-    layoutTimer = setTimeout(() => {
-      ensurePromptLauncher();
-      const button = document.getElementById(PROMPT_BUTTON_ID);
-      const panel = document.getElementById(PROMPT_PANEL_ID);
-      if (button && panel && !panel.hidden) positionPromptPanel(panel, button);
-    }, 120);
-  });
-
-  let devAutoOpened = false;
-
   const DEV_REASONS = {
     'sticky': 'sticky hit',
     'aligned': 'paired >=50',
@@ -1648,6 +1578,7 @@
     'doc': 'doc rebuild',
     'gaps': 'gap patch',
     'gaps-partial': 'gap patch + fast',
+    'gaps-no-op': 'no math in reply',
     'fast': 'fast',
     'fast-foreign': 'fast (foreign chrome)',
     'fast-no-anchors': 'fast (no anchors)',
@@ -1655,13 +1586,888 @@
     'fast-fallback': 'fast (gap threw)'
   };
 
-  function isDevEnabled() {
-    try {
-      return localStorage.getItem(DEV_STORAGE_KEY) === '1';
-    } catch {
+  let workspaceActiveTab = 'macros';
+  let macroViewMode = 'table';
+  let workspaceOpenedUrl = '';
+  let macroDrafts = null;
+  let macroDraftsDirty = false;
+  let macroSaveTimer = null;
+  let workspaceListenersAttached = false;
+  let cachedNativeSurface = null;
+  let cachedNativeBackStyle = null;
+
+  function createChevronLeftIconSvg() {
+    return createSvgIcon([
+      { tag: 'polyline', attrs: { points: '15 18 9 12 15 6' } }
+    ], '1.75');
+  }
+
+  function findSidebarRoot(promptBtn) {
+    if (!promptBtn) return null;
+    const asideOrNav = promptBtn.closest?.('aside, nav');
+    if (asideOrNav && isVisible(asideOrNav)) {
+      const r = asideOrNav.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 460 && r.left <= 60) return asideOrNav;
+    }
+    let root = promptBtn.parentElement;
+    let node = promptBtn.parentElement;
+    for (let depth = 0; node && node !== document.body && node !== document.documentElement && depth < 6; depth++) {
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 460 && r.left <= 60) {
+        root = node;
+        node = node.parentElement;
+      } else {
+        break;
+      }
+    }
+    return root;
+  }
+
+  const BACK_CHAT_SKIP_SELECTOR = `#${WORKSPACE_ID}, #${DEV_PANEL_ID}, #${FIXER_TOGGLE_ID}, #${PROMPT_BUTTON_ID}, script, style, svg, pre, code, markdown, .markdown, .markdown-container, .response, .katex`;
+
+  function matchesBackToCurrentChatText(raw) {
+    if (!raw || raw.length < 18 || raw.length > 48) return false;
+    const normalized = raw.replace(/[\u2039\u203a<>]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return normalized === 'back to current chat';
+  }
+
+  function isValidNativeBackElement(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.closest?.(`#${WORKSPACE_ID}, #${DEV_PANEL_ID}, #${FIXER_TOGGLE_ID}, #${PROMPT_BUTTON_ID}`)) {
       return false;
     }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.height <= 64 && rect.top >= 35 && rect.top <= 280;
   }
+
+  function findNativeBackToChatControl() {
+    // Pass 1: small fast sweep over native interactive controls only (never spans/divs across chat).
+    const interactiveList = document.querySelectorAll('button, a, [role="button"]');
+    for (let i = 0; i < interactiveList.length; i++) {
+      const el = interactiveList[i];
+      if (el.childElementCount > 6) continue;
+      if (!matchesBackToCurrentChatText(el.textContent)) continue;
+      if (isValidNativeBackElement(el)) return el;
+    }
+
+    // Pass 2: tree walk over text nodes, rejecting math/chat/extension subtrees immediately.
+    if (!document.body || typeof document.createTreeWalker !== 'function') return null;
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (node.nodeType === 1) {
+            return node.matches?.(BACK_CHAT_SKIP_SELECTOR) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+          }
+          const text = node.nodeValue || '';
+          return text.length >= 18 && text.length <= 48 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+      }
+    );
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      if (!matchesBackToCurrentChatText(textNode.nodeValue)) continue;
+      const parent = textNode.parentElement;
+      if (!parent) continue;
+      const candidate = parent.closest?.('button, a, [role="button"]') || parent;
+      if (isValidNativeBackElement(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  function computeWorkspaceBaseBounds() {
+    let top = 0;
+    const toggle = document.getElementById(FIXER_TOGGLE_ID);
+    if (toggle && isVisible(toggle) && !toggle.classList.contains('elm-mf-fallback')) {
+      let headerEl = toggle;
+      let node = toggle.parentElement;
+      for (let depth = 0; node && node !== document.body && depth < 6; depth++) {
+        const r = node.getBoundingClientRect();
+        if (r.height > 0 && r.height <= 104 && r.width >= window.innerWidth * 0.55) {
+          headerEl = node;
+        }
+        node = node.parentElement;
+      }
+      const headerRect = headerEl.getBoundingClientRect();
+      if (headerRect.bottom > 0 && headerRect.bottom <= 140) {
+        top = Math.round(headerRect.bottom);
+      }
+    }
+    if (top === 0) {
+      const header = document.querySelector('header, [role="banner"]');
+      if (header && isVisible(header)) {
+        const r = header.getBoundingClientRect();
+        if (r.height > 0 && r.height <= 140) top = Math.max(0, Math.round(r.bottom));
+      }
+    }
+
+    let left = 0;
+    const button = document.getElementById(PROMPT_BUTTON_ID);
+    if (button && button.classList.contains('elm-mf-sidebar') && isVisible(button)) {
+      const sidebarEl = findSidebarRoot(button);
+      if (sidebarEl && isVisible(sidebarEl)) {
+        const sRect = sidebarEl.getBoundingClientRect();
+        if (sRect.width > 0 && sRect.right > 0 && sRect.right < window.innerWidth * 0.55) {
+          left = Math.round(sRect.right);
+        }
+      }
+    }
+    return { top, left };
+  }
+
+  function sampleNativeMainSurface(top, left) {
+    const availW = Math.max(200, window.innerWidth - left);
+    const x = Math.round(left + availW * 0.5);
+    const y = Math.min(window.innerHeight - 40, top + 72);
+    const stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+    const seen = new Set();
+    const candidates = [];
+
+    for (const hit of stack) {
+      let node = hit;
+      for (let depth = 0; node && depth < 8; depth++) {
+        if (seen.has(node)) {
+          node = node.parentElement;
+          continue;
+        }
+        seen.add(node);
+        if (node === document.body || node === document.documentElement) break;
+        if (node.closest?.(`#${WORKSPACE_ID}, #${DEV_PANEL_ID}`)) break;
+        const r = node.getBoundingClientRect();
+        if (r.width >= availW * 0.72 && r.height >= 200) {
+          const st = getComputedStyle(node);
+          const bg = parseRgbColor(st.backgroundColor);
+          if (bg && bg.a > 0.9 && bg.r >= 235 && bg.g >= 235 && bg.b >= 235) {
+            candidates.push({ node, rect: r, st, bg });
+          }
+        }
+        node = node.parentElement;
+      }
+    }
+
+    if (candidates.length === 0) return;
+    // Prefer a rounded card surface or brighter inner sheet over an outer muted wrapper.
+    const chosen = candidates.find((c) => Number.parseFloat(c.st.borderTopLeftRadius) > 0 || (c.bg.r >= 248 && c.bg.g >= 248 && c.bg.b >= 248))
+      || candidates[0];
+    const r = chosen.rect;
+    const topInset = Math.max(0, Math.min(24, Math.round(r.top - top)));
+    const leftInset = Math.max(0, Math.min(28, Math.round(r.left - left)));
+    const rightInset = Math.max(0, Math.min(28, Math.round(window.innerWidth - r.right)));
+
+    cachedNativeSurface = {
+      backgroundColor: chosen.st.backgroundColor,
+      borderTopLeftRadius: chosen.st.borderTopLeftRadius || '0px',
+      borderTopRightRadius: chosen.st.borderTopRightRadius || '0px',
+      topInset,
+      leftInset,
+      rightInset
+    };
+  }
+
+  function sampleNativeBackButtonStyle() {
+    const nativeBack = findNativeBackToChatControl();
+    if (!nativeBack) return;
+    const st = getComputedStyle(nativeBack);
+    cachedNativeBackStyle = {
+      color: st.color,
+      fontFamily: st.fontFamily,
+      fontSize: st.fontSize,
+      fontWeight: st.fontWeight,
+      letterSpacing: st.letterSpacing,
+      lineHeight: st.lineHeight
+    };
+  }
+
+  function syncWorkspaceFont(workspace) {
+    if (!workspace) return;
+    const sample = findSidebarLabel('Prompts') || document.body;
+    if (sample) {
+      const fontFamily = getComputedStyle(sample).fontFamily;
+      if (fontFamily) workspace.style.fontFamily = fontFamily;
+    }
+
+    const backBtn = workspace.querySelector('.elm-mf-ws-back');
+    if (backBtn) {
+      if (cachedNativeBackStyle) {
+        backBtn.style.color = cachedNativeBackStyle.color;
+        backBtn.style.fontFamily = cachedNativeBackStyle.fontFamily;
+        backBtn.style.fontSize = cachedNativeBackStyle.fontSize;
+        backBtn.style.fontWeight = cachedNativeBackStyle.fontWeight;
+        backBtn.style.letterSpacing = cachedNativeBackStyle.letterSpacing;
+        backBtn.style.lineHeight = cachedNativeBackStyle.lineHeight;
+      } else {
+        const promptsLabel = findSidebarLabel('Prompts');
+        if (promptsLabel) {
+          backBtn.style.color = getComputedStyle(promptsLabel).color;
+          backBtn.style.fontFamily = getComputedStyle(promptsLabel).fontFamily;
+        }
+      }
+    }
+  }
+
+  function renderKatexPreview(expr, displayMode = false, extraMacros = null) {
+    const katex = globalThis.katex;
+    if (!katex || typeof katex.renderToString !== 'function') return null;
+    const baseMacros = globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
+    const macros = extraMacros ? { ...baseMacros, ...extraMacros } : { ...baseMacros };
+    return katex.renderToString(expr, {
+      throwOnError: true,
+      strict: 'ignore',
+      displayMode,
+      maxExpand: 100,
+      macros
+    });
+  }
+
+  function updateWorkspaceLauncherState(button) {
+    const btn = button || document.getElementById(PROMPT_BUTTON_ID);
+    if (!btn) return;
+    const workspace = document.getElementById(WORKSPACE_ID);
+    const isOpen = Boolean(workspace && !workspace.hidden);
+    btn.classList.toggle('elm-mf-sidebar-active', isOpen);
+    if (isOpen) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+
+  function positionWorkspace(workspace) {
+    const el = workspace || document.getElementById(WORKSPACE_ID);
+    if (!el || el.hidden) return;
+    syncWorkspaceFont(el);
+
+    const { top, left } = computeWorkspaceBaseBounds();
+    const s = cachedNativeSurface;
+    el.style.top = `${top + (s?.topInset || 0)}px`;
+    el.style.left = `${left + (s?.leftInset || 0)}px`;
+    el.style.right = `${s?.rightInset || 0}px`;
+    if (s?.backgroundColor) el.style.backgroundColor = s.backgroundColor;
+    if (s?.borderTopLeftRadius && s.borderTopLeftRadius !== '0px') {
+      el.style.borderTopLeftRadius = s.borderTopLeftRadius;
+      el.style.borderTopRightRadius = s.borderTopRightRadius || s.borderTopLeftRadius;
+      el.style.borderLeftWidth = '0px';
+    } else {
+      el.style.removeProperty('border-top-left-radius');
+      el.style.removeProperty('border-top-right-radius');
+      el.style.removeProperty('border-left-width');
+    }
+  }
+
+  function onWorkspaceKeyDown(event) {
+    if (event.key !== 'Escape') return;
+    const workspace = document.getElementById(WORKSPACE_ID);
+    if (!workspace || workspace.hidden) return;
+    event.preventDefault();
+    toggleWorkspace(false);
+  }
+
+  function onWorkspaceDocumentClick(event) {
+    const workspace = document.getElementById(WORKSPACE_ID);
+    if (!workspace || workspace.hidden) return;
+    const target = event.target;
+    if (!target || workspace.contains(target)) return;
+    const promptBtn = document.getElementById(PROMPT_BUTTON_ID);
+    if (promptBtn && promptBtn.contains(target)) return;
+    const devPanel = document.getElementById(DEV_PANEL_ID);
+    if (devPanel && devPanel.contains(target)) return;
+    const toggle = document.getElementById(FIXER_TOGGLE_ID);
+    if (toggle && toggle.contains(target)) return;
+
+    // Keep workspace open if user toggles "Close Tools" / "Open Tools" in top bar,
+    // and re-align workspace width once ELM animates/updates the sidebar.
+    const toolsBtn = target.closest?.('button, [role="button"]');
+    const toolsText = ((toolsBtn?.textContent || '') + ' ' + (toolsBtn?.getAttribute?.('aria-label') || '')).trim();
+    if (toolsBtn && /\b(?:close|open|toggle)\s+tools\b/i.test(toolsText)) {
+      setTimeout(() => positionWorkspace(), 80);
+      return;
+    }
+
+    // Sibling item in the exact Tools navigation list (Prompts, Model Guide, Folders, Chat History)
+    const toolsParent = promptBtn?.parentElement;
+    if (toolsParent && toolsParent.contains(target)) {
+      const sibling = childUnderAncestor(target, toolsParent);
+      if (sibling && sibling !== promptBtn) {
+        toggleWorkspace(false);
+        return;
+      }
+    }
+
+    // Any other item in the sidebar container (e.g. Recent Chats, regardless of Angular tag names)
+    const sidebarRoot = findSidebarRoot(promptBtn);
+    if (sidebarRoot && sidebarRoot.contains(target) && target !== sidebarRoot) {
+      const sRect = sidebarRoot.getBoundingClientRect();
+      const isScrollbarClick = event.clientX > 0 && event.clientX >= sRect.right - 14;
+      if (!isScrollbarClick) {
+        toggleWorkspace(false);
+        return;
+      }
+    }
+
+    if (target.closest?.('aside, nav, [role="navigation"]') &&
+      target.closest?.('button, a, [role="button"], [role="menuitem"], .nav-item, li')) {
+      toggleWorkspace(false);
+    }
+  }
+
+  function setWorkspaceGlobalListeners(active) {
+    if (active && !workspaceListenersAttached) {
+      document.addEventListener('keydown', onWorkspaceKeyDown);
+      document.addEventListener('click', onWorkspaceDocumentClick, true);
+      workspaceListenersAttached = true;
+    } else if (!active && workspaceListenersAttached) {
+      document.removeEventListener('keydown', onWorkspaceKeyDown);
+      document.removeEventListener('click', onWorkspaceDocumentClick, true);
+      workspaceListenersAttached = false;
+    }
+  }
+
+  function notifySettingsChanged(rerenderMath) {
+    try {
+      globalThis.ELMMathFixerRuntime?.reapplyForSettingsChange?.({ rerenderMath: Boolean(rerenderMath) });
+    } catch (error) {
+      warn('failed to reapply settings:', error);
+    }
+    refreshOpenDevViews();
+  }
+
+  function refreshOpenDevViews() {
+    const devPanel = document.getElementById(DEV_PANEL_ID);
+    if (devPanel && !devPanel.hidden) renderDevPanel(devPanel);
+    const workspace = document.getElementById(WORKSPACE_ID);
+    if (workspace && !workspace.hidden && workspaceActiveTab === 'developer') {
+      const panel = workspace.querySelector('.elm-mf-ws-tabpanel');
+      if (panel) renderWorkspaceDeveloperTab(panel);
+    }
+  }
+
+  function createCopyActionButton(label, getText) {
+    const btn = document.createElement('button');
+    btn.className = 'elm-mf-copy';
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.addEventListener('click', async () => {
+      const original = btn.textContent;
+      try {
+        await copyText(getText());
+        btn.textContent = 'Copied';
+      } catch (error) {
+        warn('failed to copy text:', error);
+        btn.textContent = 'Copy failed';
+      } finally {
+        window.setTimeout(() => {
+          btn.textContent = original;
+        }, 1600);
+      }
+    });
+    return btn;
+  }
+
+  // ---- Workspace Tab 1: General ----
+
+  function createSegmentedControl(settingKey, options, currentValue, disabled, onSelect) {
+    const group = devEl('div', 'elm-mf-segmented');
+    group.setAttribute('role', 'group');
+    options.forEach((opt) => {
+      const btn = devEl('button', 'elm-mf-seg-btn', opt.label);
+      btn.type = 'button';
+      btn.dataset.setting = settingKey;
+      btn.dataset.value = opt.value;
+      btn.disabled = Boolean(disabled);
+      const selected = currentValue === opt.value;
+      btn.classList.toggle('is-active', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        onSelect(opt.value);
+      });
+      group.appendChild(btn);
+    });
+    return group;
+  }
+
+  function renderWorkspaceCopyToolsTab(panel) {
+    panel.replaceChildren();
+    const SETTINGS = globalThis.ELMMathFixerSettings;
+    const s = getSettings();
+
+    const cards = devEl('div', 'elm-mf-ws-stack');
+
+    // Card 1: User Prompt Copy Button
+    const userCard = devEl('section', 'elm-mf-card');
+    const userHead = devEl('div', 'elm-mf-card-head');
+    const userTitleWrap = devEl('div');
+    userTitleWrap.appendChild(devEl('h2', 'elm-mf-card-title', 'User Prompt Copy Button'));
+    userTitleWrap.appendChild(devEl('p', 'elm-mf-card-desc',
+      'Adds a subtle copy icon below each user prompt bubble to copy the original unformatted message text.'));
+
+    const userToggleLabel = devEl('label', 'elm-mf-inline-switch');
+    const userCheck = document.createElement('input');
+    userCheck.type = 'checkbox';
+    userCheck.checked = s.userCopyButton;
+    userCheck.dataset.setting = 'userCopyButton';
+    userCheck.addEventListener('change', () => {
+      SETTINGS?.updateSettings?.({ userCopyButton: userCheck.checked });
+      notifySettingsChanged(false);
+      renderWorkspaceCopyToolsTab(panel);
+    });
+    userToggleLabel.appendChild(userCheck);
+    userToggleLabel.appendChild(devEl('span', 'elm-mf-inline-switch-track'));
+    userHead.appendChild(userTitleWrap);
+    userHead.appendChild(userToggleLabel);
+    userCard.appendChild(userHead);
+
+    const userRow = devEl('div', 'elm-mf-setting-row');
+    userRow.appendChild(devEl('span', 'elm-mf-setting-label', 'Activation'));
+    userRow.appendChild(createSegmentedControl(
+      'userCopyMode',
+      [
+        { value: 'follow', label: 'Follow Fixer On/Off' },
+        { value: 'always', label: 'Always show' }
+      ],
+      s.userCopyMode,
+      !s.userCopyButton,
+      (value) => {
+        SETTINGS?.updateSettings?.({ userCopyMode: value });
+        notifySettingsChanged(false);
+        renderWorkspaceCopyToolsTab(panel);
+      }
+    ));
+    userCard.appendChild(userRow);
+    cards.appendChild(userCard);
+
+    // Card 2: Selection LaTeX Copy (copy-tex)
+    const copyCard = devEl('section', 'elm-mf-card');
+    const copyHead = devEl('div', 'elm-mf-card-head');
+    const copyTitleWrap = devEl('div');
+    copyTitleWrap.appendChild(devEl('h2', 'elm-mf-card-title', 'Selection LaTeX Copy (copy-tex)'));
+    copyTitleWrap.appendChild(devEl('p', 'elm-mf-card-desc',
+      'When copying highlighted text that includes KaTeX formulas, restores clean LaTeX source delimiters onto the clipboard.'));
+
+    const copyToggleLabel = devEl('label', 'elm-mf-inline-switch');
+    const copyCheck = document.createElement('input');
+    copyCheck.type = 'checkbox';
+    copyCheck.checked = s.selectionCopyTex;
+    copyCheck.dataset.setting = 'selectionCopyTex';
+    copyCheck.addEventListener('change', () => {
+      SETTINGS?.updateSettings?.({ selectionCopyTex: copyCheck.checked });
+      notifySettingsChanged(false);
+      renderWorkspaceCopyToolsTab(panel);
+    });
+    copyToggleLabel.appendChild(copyCheck);
+    copyToggleLabel.appendChild(devEl('span', 'elm-mf-inline-switch-track'));
+    copyHead.appendChild(copyTitleWrap);
+    copyHead.appendChild(copyToggleLabel);
+    copyCard.appendChild(copyHead);
+
+    const copyModeRow = devEl('div', 'elm-mf-setting-row');
+    copyModeRow.appendChild(devEl('span', 'elm-mf-setting-label', 'Activation'));
+    copyModeRow.appendChild(createSegmentedControl(
+      'selectionCopyMode',
+      [
+        { value: 'follow', label: 'Follow Fixer On/Off' },
+        { value: 'always', label: 'Always active' }
+      ],
+      s.selectionCopyMode,
+      !s.selectionCopyTex,
+      (value) => {
+        SETTINGS?.updateSettings?.({ selectionCopyMode: value });
+        notifySettingsChanged(false);
+        renderWorkspaceCopyToolsTab(panel);
+      }
+    ));
+    copyCard.appendChild(copyModeRow);
+
+    const delimRow = devEl('div', 'elm-mf-setting-row');
+    delimRow.appendChild(devEl('span', 'elm-mf-setting-label', 'Copied delimiters'));
+    delimRow.appendChild(createSegmentedControl(
+      'selectionCopyDelimiters',
+      [
+        { value: 'dollar', label: '$...$ / $$...$$' },
+        { value: 'paren', label: '\\(...\\) / \\[...\\]' }
+      ],
+      s.selectionCopyDelimiters,
+      !s.selectionCopyTex,
+      (value) => {
+        SETTINGS?.updateSettings?.({ selectionCopyDelimiters: value });
+        notifySettingsChanged(false);
+        renderWorkspaceCopyToolsTab(panel);
+      }
+    ));
+    copyCard.appendChild(delimRow);
+    cards.appendChild(copyCard);
+
+    // Footer reset
+    const footer = devEl('div', 'elm-mf-ws-footer');
+    const resetBtn = devEl('button', 'elm-mf-btn-secondary', 'Reset to defaults');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+      SETTINGS?.resetGeneralSettings?.();
+      notifySettingsChanged(false);
+      renderWorkspaceCopyToolsTab(panel);
+    });
+    footer.appendChild(resetBtn);
+    cards.appendChild(footer);
+
+    panel.appendChild(cards);
+  }
+
+  // ---- Workspace Tab 2: LaTeX Macros ----
+
+  function commitMacroDrafts(immediate = false) {
+    const SETTINGS = globalThis.ELMMathFixerSettings;
+    if (!SETTINGS || !Array.isArray(macroDrafts)) return;
+    if (!macroDraftsDirty && macroSaveTimer === null) return;
+    const flush = () => {
+      macroSaveTimer = null;
+      macroDraftsDirty = false;
+      const beforeRev = SETTINGS.getMacroRevision();
+      SETTINGS.setMacros(macroDrafts);
+      const afterRev = SETTINGS.getMacroRevision();
+      notifySettingsChanged(beforeRev !== afterRev);
+    };
+    clearTimeout(macroSaveTimer);
+    if (immediate) {
+      flush();
+    } else {
+      macroSaveTimer = setTimeout(flush, 220);
+    }
+  }
+
+  function updateMacroSummaryPill(summaryEl, diag) {
+    if (!summaryEl || !diag) return;
+    summaryEl.replaceChildren();
+    summaryEl.appendChild(devEl('span', 'elm-mf-pill', `${diag.valid} active`));
+    if (diag.invalid > 0) {
+      summaryEl.appendChild(devEl('span', 'elm-mf-pill elm-mf-pill-error', `${diag.invalid} invalid`));
+    }
+  }
+
+  function updateMacroPreviewCell(cell, itemDiag, allActiveMap) {
+    cell.replaceChildren();
+    if (!itemDiag.valid) {
+      cell.appendChild(devEl('div', 'elm-mf-macro-error', itemDiag.error || 'Invalid macro'));
+      return;
+    }
+    const previewWrap = devEl('div', 'elm-mf-macro-preview-inner');
+    const rendered = devEl('span', 'elm-mf-macro-katex');
+    try {
+      const args = itemDiag.argCount > 0 ? '{x}'.repeat(itemDiag.argCount) : '';
+      const html = renderKatexPreview(`${itemDiag.name}${args}`, false, {
+        ...allActiveMap,
+        [itemDiag.name]: itemDiag.expansion
+      });
+      if (html) rendered.innerHTML = html;
+      else rendered.textContent = itemDiag.expansion;
+    } catch (error) {
+      rendered.appendChild(devEl('span', 'elm-mf-macro-error', String(error?.message || error)));
+    }
+    previewWrap.appendChild(rendered);
+    if (itemDiag.overridesBuiltin) {
+      previewWrap.appendChild(devEl('span', 'elm-mf-badge-warn', 'overrides built-in'));
+    }
+    if (!itemDiag.enabled) {
+      previewWrap.appendChild(devEl('span', 'elm-mf-badge-muted', 'disabled'));
+    }
+    cell.appendChild(previewWrap);
+  }
+
+  function renderWorkspaceMacrosTab(panel) {
+    panel.replaceChildren();
+    const SETTINGS = globalThis.ELMMathFixerSettings;
+    if (!SETTINGS) return;
+
+    const toolbar = devEl('div', 'elm-mf-macros-toolbar');
+    const modeSwitch = devEl('div', 'elm-mf-segmented');
+    [
+      { value: 'table', label: 'Table' },
+      { value: 'source', label: 'LaTeX Source' }
+    ].forEach((opt) => {
+      const btn = devEl('button', 'elm-mf-seg-btn', opt.label);
+      btn.type = 'button';
+      btn.dataset.macroView = opt.value;
+      const active = macroViewMode === opt.value;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.addEventListener('click', () => {
+        if (macroViewMode === opt.value) return;
+        if (macroViewMode === 'table') commitMacroDrafts(true);
+        macroViewMode = opt.value;
+        macroDrafts = SETTINGS.getMacros();
+        macroDraftsDirty = false;
+        renderWorkspaceMacrosTab(panel);
+      });
+      modeSwitch.appendChild(btn);
+    });
+
+    const summaryEl = devEl('div', 'elm-mf-macros-summary');
+    updateMacroSummaryPill(summaryEl, SETTINGS.getMacroDiagnostics());
+    toolbar.appendChild(modeSwitch);
+    toolbar.appendChild(summaryEl);
+    panel.appendChild(toolbar);
+
+    // Quick examples row: strictly \R, \Q, \Z, \C
+    const demoBar = devEl('div', 'elm-mf-demo-bar');
+    demoBar.appendChild(devEl('span', 'elm-mf-demo-label', 'Quick examples:'));
+    const currentMacros = SETTINGS.getMacros();
+    SETTINGS.DEMO_MACROS.forEach((demo) => {
+      const exists = currentMacros.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'elm-mf-demo-chip';
+      chip.dataset.demoMacro = demo.name;
+      chip.disabled = exists;
+      chip.setAttribute('aria-pressed', String(exists));
+      chip.title = `${demo.name} \u2192 ${demo.expansion}`;
+
+      chip.appendChild(devEl('code', null, exists ? `\u2713 ${demo.name}` : `+ ${demo.name}`));
+      const prev = devEl('span', 'elm-mf-chip-preview');
+      try {
+        const html = renderKatexPreview(demo.expansion, false);
+        if (html) prev.innerHTML = html;
+      } catch {
+        prev.textContent = '';
+      }
+      if (prev.firstChild) chip.appendChild(prev);
+
+      chip.addEventListener('click', () => {
+        const latest = SETTINGS.getMacros();
+        if (latest.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name)) return;
+        const next = [...latest, { name: demo.name, expansion: demo.expansion, enabled: true }];
+        SETTINGS.setMacros(next);
+        macroDrafts = SETTINGS.getMacros();
+        macroDraftsDirty = false;
+        notifySettingsChanged(true);
+        renderWorkspaceMacrosTab(panel);
+      });
+      demoBar.appendChild(chip);
+    });
+    panel.appendChild(demoBar);
+
+    const bodyContainer = devEl('div', 'elm-mf-macros-body');
+    panel.appendChild(bodyContainer);
+
+    if (macroViewMode === 'source') {
+      const hint = devEl('div', 'elm-mf-help',
+        'Supported syntax: \\newcommand{\\PL}{\\mathrm{PL}}, \\newcommand{\\abs}[1]{\\left|#1\\right|}, \\DeclareMathOperator{\\Spec}{Spec}, \\def\\R{\\mathbb{R}}, % comments.');
+      bodyContainer.appendChild(hint);
+
+      const textarea = document.createElement('textarea');
+      textarea.className = 'elm-mf-macro-source';
+      textarea.rows = 11;
+      textarea.spellcheck = false;
+      textarea.placeholder = '% Example:\n\\newcommand{\\PL}{\\mathrm{PL}}\n\\newcommand{\\abs}[1]{\\left|#1\\right|}\n\\DeclareMathOperator{\\Spec}{Spec}';
+      textarea.value = SETTINGS.formatMacrosAsPreamble(SETTINGS.getMacros());
+      bodyContainer.appendChild(textarea);
+
+      const statusBox = devEl('div', 'elm-mf-macro-source-status');
+      bodyContainer.appendChild(statusBox);
+
+      const actions = devEl('div', 'elm-mf-actions');
+      const applyBtn = devEl('button', 'elm-mf-btn-primary', 'Apply');
+      applyBtn.type = 'button';
+      applyBtn.addEventListener('click', () => {
+        const parsed = SETTINGS.parsePreambleToMacros(textarea.value);
+        statusBox.replaceChildren();
+        if (parsed.errors.length > 0) {
+          parsed.errors.forEach((err) => statusBox.appendChild(devEl('div', 'elm-mf-macro-error', err)));
+          return;
+        }
+        const beforeRev = SETTINGS.getMacroRevision();
+        SETTINGS.setMacros(parsed.macros);
+        macroDrafts = SETTINGS.getMacros();
+        macroDraftsDirty = false;
+        const afterRev = SETTINGS.getMacroRevision();
+        const diag = SETTINGS.getMacroDiagnostics();
+        updateMacroSummaryPill(summaryEl, diag);
+        // Update chip disabled states without discarding the user's status message.
+        panel.querySelectorAll('.elm-mf-demo-chip').forEach((chip) => {
+          const name = chip.dataset.demoMacro;
+          const has = parsed.macros.some((m) => SETTINGS.normalizeMacroName(m.name) === name);
+          chip.disabled = has;
+          chip.setAttribute('aria-pressed', String(has));
+          const code = chip.querySelector('code');
+          if (code) code.textContent = has ? `\u2713 ${name}` : `+ ${name}`;
+        });
+        notifySettingsChanged(beforeRev !== afterRev);
+        const invalidItems = diag.items.filter((item) => !item.valid);
+        statusBox.appendChild(devEl('div', 'elm-mf-macro-ok',
+          `Applied ${diag.valid} active macro${diag.valid === 1 ? '' : 's'}.`));
+        invalidItems.forEach((item) => {
+          statusBox.appendChild(devEl('div', 'elm-mf-macro-error',
+            `${item.name || '(empty)'}: ${item.error || 'Invalid macro'}`));
+        });
+      });
+
+      const copySrcBtn = createCopyActionButton('Copy .tex', () => textarea.value);
+      actions.appendChild(applyBtn);
+      actions.appendChild(copySrcBtn);
+      bodyContainer.appendChild(actions);
+      return;
+    }
+
+    // Table View (default)
+    if (!Array.isArray(macroDrafts)) macroDrafts = SETTINGS.getMacros();
+    const initialDiag = SETTINGS.validateMacros(macroDrafts);
+    const activeMapForPreview = SETTINGS.getActiveMacroMap();
+    const previewCells = [];
+
+    const refreshLivePreviews = () => {
+      const diagList = SETTINGS.validateMacros(macroDrafts);
+      const liveMap = {};
+      let valid = 0;
+      let invalid = 0;
+      diagList.forEach((d) => {
+        if (!d.valid) invalid++;
+        else if (d.enabled) {
+          valid++;
+          liveMap[d.name] = d.expansion;
+        }
+      });
+      updateMacroSummaryPill(summaryEl, { valid, invalid });
+      previewCells.forEach((cell, idx) => {
+        if (diagList[idx]) updateMacroPreviewCell(cell, diagList[idx], liveMap);
+      });
+    };
+
+    if (macroDrafts.length === 0) {
+      bodyContainer.appendChild(devEl('div', 'elm-mf-empty-state',
+        'No custom macros yet. Click a quick example above or "+ Add macro" to define shortcuts like \\PL \u2192 \\mathrm{PL}.'));
+    } else {
+      const table = devEl('table', 'elm-mf-macro-table');
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      ['On', 'Command', 'Expansion', 'Preview', ''].forEach((title) => {
+        headRow.appendChild(devEl('th', null, title));
+      });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      macroDrafts.forEach((row, index) => {
+        const tr = document.createElement('tr');
+        tr.className = 'elm-mf-macro-row';
+
+        const tdOn = devEl('td', 'elm-mf-col-on');
+        const toggle = document.createElement('input');
+        toggle.type = 'checkbox';
+        toggle.checked = row.enabled !== false;
+        toggle.setAttribute('aria-label', `Enable ${row.name || 'macro'}`);
+        toggle.addEventListener('change', () => {
+          row.enabled = toggle.checked;
+          macroDraftsDirty = true;
+          commitMacroDrafts(true);
+          refreshLivePreviews();
+        });
+        tdOn.appendChild(toggle);
+
+        const tdCmd = devEl('td', 'elm-mf-col-cmd');
+        const cmdInput = document.createElement('input');
+        cmdInput.type = 'text';
+        cmdInput.className = 'elm-mf-input elm-mf-input-mono';
+        cmdInput.placeholder = '\\PL';
+        cmdInput.value = row.name;
+        cmdInput.setAttribute('aria-label', 'Macro command');
+        cmdInput.addEventListener('input', () => {
+          row.name = cmdInput.value;
+          macroDraftsDirty = true;
+          refreshLivePreviews();
+          commitMacroDrafts(false);
+        });
+        cmdInput.addEventListener('blur', () => {
+          commitMacroDrafts(true);
+        });
+        tdCmd.appendChild(cmdInput);
+
+        const tdExp = devEl('td', 'elm-mf-col-exp');
+        const expInput = document.createElement('input');
+        expInput.type = 'text';
+        expInput.className = 'elm-mf-input elm-mf-input-mono';
+        expInput.placeholder = '\\mathrm{PL}';
+        expInput.value = row.expansion;
+        expInput.setAttribute('aria-label', 'Macro expansion');
+        expInput.addEventListener('input', () => {
+          row.expansion = expInput.value;
+          macroDraftsDirty = true;
+          refreshLivePreviews();
+          commitMacroDrafts(false);
+        });
+        expInput.addEventListener('blur', () => {
+          commitMacroDrafts(true);
+        });
+        tdExp.appendChild(expInput);
+
+        const tdPrev = devEl('td', 'elm-mf-col-prev');
+        updateMacroPreviewCell(tdPrev, initialDiag[index], activeMapForPreview);
+        previewCells.push(tdPrev);
+
+        const tdDel = devEl('td', 'elm-mf-col-del');
+        const delBtn = devEl('button', 'elm-mf-icon-delete', '\u00d7');
+        delBtn.type = 'button';
+        delBtn.setAttribute('aria-label', `Delete ${row.name || 'macro'}`);
+        delBtn.addEventListener('click', () => {
+          macroDrafts.splice(index, 1);
+          macroDraftsDirty = true;
+          commitMacroDrafts(true);
+          renderWorkspaceMacrosTab(panel);
+        });
+        tdDel.appendChild(delBtn);
+
+        tr.append(tdOn, tdCmd, tdExp, tdPrev, tdDel);
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      bodyContainer.appendChild(table);
+    }
+
+    const bottomBar = devEl('div', 'elm-mf-actions elm-mf-macros-actions');
+    const addBtn = devEl('button', 'elm-mf-btn-primary', '+ Add macro');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => {
+      if (!Array.isArray(macroDrafts)) macroDrafts = [];
+      macroDrafts.push({
+        id: 'draft_' + Date.now().toString(36) + '_' + macroDrafts.length,
+        name: '',
+        expansion: '',
+        enabled: true
+      });
+      renderWorkspaceMacrosTab(panel);
+      const inputs = panel.querySelectorAll('.elm-mf-col-cmd input');
+      const last = inputs[inputs.length - 1];
+      last?.focus();
+    });
+    bottomBar.appendChild(addBtn);
+    bodyContainer.appendChild(bottomBar);
+  }
+
+  // ---- Workspace Tab 3: Prompts ----
+
+  function renderWorkspacePromptsTab(panel) {
+    panel.replaceChildren();
+    const help = devEl('div', 'elm-mf-help',
+      'Copy a recommended system prompt, then open Prompts in the left-hand Tools sidebar, create a new prompt, paste it, and save. Using these prompts alongside ELM Math Fixer is optional.');
+    panel.appendChild(help);
+
+    const grid = devEl('div', 'elm-mf-prompt-grid');
+    PROMPT_GROUPS.forEach((group) => {
+      const card = devEl('article', 'elm-mf-prompt-card');
+      card.appendChild(devEl('h2', 'elm-mf-card-title', group.title));
+      card.appendChild(devEl('p', 'elm-mf-card-desc', group.description));
+
+      if (group.prompts?.[0]?.text) {
+        const preview = devEl('pre', 'elm-mf-prompt-preview', group.prompts[0].text);
+        card.appendChild(preview);
+      }
+
+      const actions = devEl('div', 'elm-mf-actions');
+      group.prompts.forEach((prompt) => {
+        actions.appendChild(createCopyActionButton(prompt.label, () => prompt.text));
+      });
+      card.appendChild(actions);
+      grid.appendChild(card);
+    });
+    panel.appendChild(grid);
+  }
+
+  // ---- Workspace Tab 4 + Shared Floating Popup: Developer Diagnostics ----
 
   function collectDevReport() {
     let version = null;
@@ -1669,10 +2475,7 @@
     let pairing = null;
     let scan = null;
     try {
-      const manifest = globalThis.chrome && globalThis.chrome.runtime && globalThis.chrome.runtime.getManifest
-        ? globalThis.chrome.runtime.getManifest()
-        : null;
-      version = (manifest && manifest.version) || null;
+      version = getExtensionVersion();
     } catch {
       version = null;
     }
@@ -1695,7 +2498,42 @@
     } catch {
       scan = null;
     }
-    return { mode: getFixerMode(), version, katexVersion, pairing, scan };
+
+    const s = getSettings();
+    const macroDiag = globalThis.ELMMathFixerSettings?.getMacroDiagnostics?.() || {
+      total: s.macros.length,
+      enabled: s.macros.filter((m) => m.enabled !== false).length,
+      valid: 0,
+      invalid: 0
+    };
+    const runtime = globalThis.ELMMathFixerRuntime;
+
+    return {
+      enabled: isFixerEnabled(),
+      mode: getFixerMode(),
+      version,
+      katexVersion,
+      settings: {
+        userCopyButton: s.userCopyButton,
+        userCopyMode: s.userCopyMode,
+        selectionCopyTex: s.selectionCopyTex,
+        selectionCopyMode: s.selectionCopyMode,
+        selectionCopyDelimiters: s.selectionCopyDelimiters
+      },
+      macros: {
+        total: macroDiag.total,
+        enabled: macroDiag.enabled,
+        valid: macroDiag.valid,
+        invalid: macroDiag.invalid
+      },
+      runtime: {
+        quiet: typeof runtime?.isMathQuiet === 'function' ? runtime.isMathQuiet() : null,
+        settled: typeof runtime?.isScanSettled === 'function' ? runtime.isScanSettled() : null,
+        userCopyButtons: document.querySelectorAll(`.${USER_COPY_BUTTON_CLASS}`).length
+      },
+      pairing,
+      scan
+    };
   }
 
   function devEl(tag, className, text) {
@@ -1751,49 +2589,16 @@
     return reason;
   }
 
-  function buildDevPanel() {
-    const oldPanel = document.getElementById(DEV_PANEL_ID);
-    if (oldPanel) oldPanel.remove();
+  function buildDiagnosticsActions(onRefresh) {
+    const actions = devEl('div', 'elm-mf-actions');
 
-    const panel = document.createElement('div');
-    panel.id = DEV_PANEL_ID;
-    panel.hidden = true;
-
-    const title = devEl('div', 'elm-mf-panel-title', 'Fixer Diagnostics (dev)');
-    const closeButton = document.createElement('button');
-    closeButton.className = 'elm-mf-close';
-    closeButton.type = 'button';
-    closeButton.setAttribute('aria-label', 'Close diagnostics panel');
-    closeButton.textContent = '×';
-    closeButton.addEventListener('click', () => {
-      panel.hidden = true;
-    });
-    title.appendChild(closeButton);
-    panel.appendChild(title);
-
-    const help = devEl('div', 'elm-mf-help',
-      'In-memory diagnostics. Alt+click toggles this panel. Force rescan may fetch raw text and repair the page. JSON includes chat identifiers and text previews; review before sharing.');
-    panel.appendChild(help);
-
-    const body = document.createElement('div');
-    body.className = 'elm-mf-devbody';
-
-    const actions = document.createElement('div');
-    actions.className = 'elm-mf-actions';
-
-    const refreshButton = document.createElement('button');
-    refreshButton.className = 'elm-mf-copy';
+    const refreshButton = devEl('button', 'elm-mf-copy', 'Refresh snapshot');
     refreshButton.type = 'button';
-    refreshButton.textContent = 'Refresh snapshot';
-    refreshButton.addEventListener('click', () => {
-      renderDevPanel(panel);
-    });
+    refreshButton.addEventListener('click', onRefresh);
     actions.appendChild(refreshButton);
 
-    const rescanButton = document.createElement('button');
-    rescanButton.className = 'elm-mf-copy';
+    const rescanButton = devEl('button', 'elm-mf-copy', 'Force page rescan');
     rescanButton.type = 'button';
-    rescanButton.textContent = 'Force page rescan';
     rescanButton.addEventListener('click', () => {
       try {
         globalThis.ELMMathFixerRuntime?.scan?.([document], true, { rawForce: true });
@@ -1803,51 +2608,53 @@
       rescanButton.textContent = 'Scanning...';
       window.setTimeout(() => {
         rescanButton.textContent = 'Force page rescan';
-        if (!panel.hidden) renderDevPanel(panel);
-      }, 2500);
+        onRefresh();
+      }, 600);
     });
     actions.appendChild(rescanButton);
 
-    const copyButton = document.createElement('button');
-    copyButton.className = 'elm-mf-copy';
-    copyButton.type = 'button';
-    copyButton.textContent = 'Copy JSON';
-    copyButton.addEventListener('click', async () => {
-      const original = copyButton.textContent;
+    const clearCacheBtn = devEl('button', 'elm-mf-copy', 'Clear raw cache');
+    clearCacheBtn.type = 'button';
+    clearCacheBtn.addEventListener('click', () => {
       try {
-        await copyText(JSON.stringify(collectDevReport(), null, 2));
-        copyButton.textContent = 'Copied';
+        globalThis.ELMMathFixerRaw?.clearCache?.();
       } catch (error) {
-        warn('failed to copy diagnostics:', error);
-        copyButton.textContent = 'Copy failed';
-      } finally {
-        window.setTimeout(() => {
-          copyButton.textContent = original;
-        }, 1600);
+        warn('clear cache failed:', error);
       }
+      onRefresh();
     });
-    actions.appendChild(copyButton);
-    // Actions first: the diagnostic body can grow taller than the viewport
-    // (the panel scrolls), so the buttons stay reachable without scrolling.
-    panel.appendChild(actions);
-    panel.appendChild(body);
+    actions.appendChild(clearCacheBtn);
 
-    document.body.appendChild(panel);
-    return panel;
+    actions.appendChild(createCopyActionButton('Copy JSON', () => JSON.stringify(collectDevReport(), null, 2)));
+    return actions;
   }
 
-  function renderDevPanel(panel) {
+  function renderDiagnosticsBody(body) {
     const report = collectDevReport();
-    const oldBody = panel.querySelector('.elm-mf-devbody');
-    const body = document.createElement('div');
-    body.className = 'elm-mf-devbody';
-    if (oldBody) oldBody.replaceWith(body);
-    else panel.appendChild(body);
+    body.replaceChildren();
 
-    devSection(body, 'Mode');
-    devLine(body, 'mode', report.mode);
-    devLine(body, 'extension', report.version);
-    devLine(body, 'katex', report.katexVersion);
+    devSection(body, 'Status');
+    devLine(body, 'Fixer', report.enabled ? 'On' : 'Off');
+    devLine(body, 'Extension', report.version ? 'v' + report.version : 'n/a');
+    devLine(body, 'KaTeX', report.katexVersion);
+    devLine(
+      body,
+      'Custom macros',
+      `${report.macros.valid} active (${report.macros.enabled} enabled, ${report.macros.invalid} invalid, ${report.macros.total} total)`
+    );
+    devLine(
+      body,
+      'User copy buttons',
+      `${report.runtime.userCopyButtons} mounted (${report.settings.userCopyButton ? report.settings.userCopyMode : 'disabled'})`
+    );
+    devLine(
+      body,
+      'Selection copy-tex',
+      report.settings.selectionCopyTex
+        ? `${report.settings.selectionCopyMode} (${report.settings.selectionCopyDelimiters === 'paren' ? '\\(\\) / \\[\\]' : '$ / $$'})`
+        : 'disabled'
+    );
+    devLine(body, 'Runtime', `quiet=${String(report.runtime.quiet)}, settled=${String(report.runtime.settled)}`);
 
     devSection(body, 'Raw fetch');
     const fetchMeta = report.pairing && report.pairing.fetch;
@@ -1896,9 +2703,8 @@
       devLine(body, 'scan', 'none recorded yet');
     } else {
       devLine(body, 'kind', scan.kind);
-      devLine(body, 'mode', scan.mode);
       devLine(body, 'jobs', scan.jobs);
-      devLine(body, 'degraded', scan.degraded === null || scan.degraded === undefined ? 'n/a (streaming)' : String(scan.degraded));
+      devLine(body, 'fallbackUsed', scan.degraded === null || scan.degraded === undefined ? 'n/a (streaming)' : String(scan.degraded));
       devLine(body, 'at', devAge(scan.at));
       const rows = scan.decisions || [];
       if (rows.length > 0) {
@@ -1914,6 +2720,486 @@
         if (rows.length > 30) devLine(body, 'more', (rows.length - 30) + ' rows omitted');
       }
     }
+  }
+
+  function renderWorkspaceDeveloperTab(panel) {
+    panel.replaceChildren();
+    panel.appendChild(devEl('div', 'elm-mf-help',
+      'In-memory diagnostics (same view as Alt+click on the top-bar Fixer switch). JSON includes chat identifiers and short previews; review before sharing.'));
+    const body = devEl('div', 'elm-mf-devbody');
+    const actions = buildDiagnosticsActions(() => renderDiagnosticsBody(body));
+    panel.appendChild(actions);
+    panel.appendChild(body);
+    renderDiagnosticsBody(body);
+  }
+
+  // ---- Workspace Tab 5: About ----
+
+  const CHROME_STORE_URL = 'https://chromewebstore.google.com/detail/elm-math-fixer/llkakngbkhmnfopiidofpnfacmiboddd';
+  const GITHUB_REPO_URL = 'https://github.com/lambdacdm/ELM-Math-Fixer';
+  const GITHUB_RELEASES_URL = 'https://github.com/lambdacdm/ELM-Math-Fixer/releases';
+  const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/lambdacdm/ELM-Math-Fixer/releases/latest';
+  let aboutUpdateState = null;
+
+  function getInstallSource() {
+    try {
+      const updateUrl = globalThis.chrome?.runtime?.getManifest?.()?.update_url;
+      return updateUrl ? 'cws' : 'local';
+    } catch {
+      return 'local';
+    }
+  }
+
+  function compareSemver(a, b) {
+    const parse = (v) => String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((part) => Number.parseInt(part, 10) || 0);
+    const pa = parse(a);
+    const pb = parse(b);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const na = pa[i] || 0;
+      const nb = pb[i] || 0;
+      if (na < nb) return -1;
+      if (na > nb) return 1;
+    }
+    return 0;
+  }
+
+  async function fetchLatestGithubRelease() {
+    const sendMessage = globalThis.chrome?.runtime?.sendMessage;
+    if (typeof sendMessage === 'function') {
+      const viaWorker = await new Promise((resolve) => {
+        try {
+          sendMessage.call(globalThis.chrome.runtime, { type: 'elm-mf-check-update' }, (res) => {
+            const err = globalThis.chrome?.runtime?.lastError;
+            if (err || !res) resolve(null);
+            else resolve(res);
+          });
+        } catch {
+          resolve(null);
+        }
+      });
+      if (viaWorker) {
+        if (viaWorker.ok) return viaWorker;
+        throw new Error(viaWorker.error || 'Update check failed');
+      }
+    }
+
+    const response = await fetch(GITHUB_LATEST_API_URL, {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json' }
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const tagName = String(data?.tag_name || '').trim();
+    const version = tagName.replace(/^v/i, '');
+    if (!version) throw new Error('Missing release tag');
+    const rawUrl = String(data?.html_url || '');
+    const htmlUrl = rawUrl.startsWith(`${GITHUB_REPO_URL}/`) ? rawUrl : GITHUB_RELEASES_URL;
+    return {
+      ok: true,
+      tagName,
+      version,
+      htmlUrl,
+      publishedAt: data?.published_at || null
+    };
+  }
+
+  function createExternalLink(label, href, primary = false) {
+    const link = devEl('a', primary ? 'elm-mf-link-btn elm-mf-link-btn-primary' : 'elm-mf-link-btn', label);
+    link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+
+  function renderWorkspaceAboutTab(panel) {
+    panel.replaceChildren();
+    const stack = devEl('div', 'elm-mf-ws-stack');
+
+    const currentVersion = getExtensionVersion();
+    const katexVersion = (globalThis.katex && globalThis.katex.version) || 'n/a';
+    const installSource = getInstallSource();
+
+    // Card 1: Version & Updates
+    const verCard = devEl('section', 'elm-mf-card');
+    verCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Version & Updates'));
+
+    const metaGrid = devEl('div', 'elm-mf-about-meta');
+    [
+      ['Extension version', 'v' + currentVersion],
+      ['Bundled KaTeX', String(katexVersion)],
+      ['Install source', installSource === 'cws' ? 'Chrome Web Store (auto-updates)' : 'Local / Unpacked (manual updates)']
+    ].forEach(([label, val]) => {
+      const row = devEl('div', 'elm-mf-about-meta-row');
+      row.appendChild(devEl('span', 'elm-mf-about-meta-label', label));
+      row.appendChild(devEl('span', 'elm-mf-about-meta-value', val));
+      metaGrid.appendChild(row);
+    });
+    verCard.appendChild(metaGrid);
+
+    const updateRow = devEl('div', 'elm-mf-setting-row elm-mf-about-update-row');
+    const checkBtn = devEl(
+      'button',
+      'elm-mf-btn-primary',
+      aboutUpdateState?.status === 'checking' ? 'Checking...' : 'Check for updates'
+    );
+    checkBtn.type = 'button';
+    checkBtn.disabled = aboutUpdateState?.status === 'checking';
+    checkBtn.addEventListener('click', async () => {
+      aboutUpdateState = { status: 'checking', data: null, error: null };
+      renderWorkspaceAboutTab(panel);
+      try {
+        const data = await fetchLatestGithubRelease();
+        aboutUpdateState = { status: 'done', data, error: null };
+      } catch (error) {
+        aboutUpdateState = { status: 'error', data: null, error: String(error?.message || error) };
+      }
+      if (workspaceActiveTab === 'about' && panel.isConnected) {
+        renderWorkspaceAboutTab(panel);
+      }
+    });
+    updateRow.appendChild(checkBtn);
+
+    const statusBox = devEl('div', 'elm-mf-update-status');
+    if (!aboutUpdateState || aboutUpdateState.status === 'checking') {
+      statusBox.appendChild(devEl('span', 'elm-mf-card-desc',
+        aboutUpdateState?.status === 'checking'
+          ? 'Checking GitHub Releases...'
+          : 'Checks public GitHub Releases only when clicked (no automatic background requests).'));
+    } else if (aboutUpdateState.status === 'error') {
+      statusBox.appendChild(devEl('span', 'elm-mf-pill elm-mf-pill-error', 'Check failed'));
+      statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
+        `Could not check GitHub Releases automatically (${aboutUpdateState.error || 'network error'}).`));
+      const errActions = devEl('div', 'elm-mf-actions');
+      errActions.appendChild(createExternalLink('Open GitHub Releases', GITHUB_RELEASES_URL));
+      statusBox.appendChild(errActions);
+    } else if (aboutUpdateState.status === 'done' && aboutUpdateState.data) {
+      const latest = aboutUpdateState.data.version;
+      const cmp = compareSemver(currentVersion, latest);
+      if (cmp === 0) {
+        statusBox.appendChild(devEl('span', 'elm-mf-pill', 'Up to date'));
+        statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
+          `You are running the latest public GitHub release (v${latest}).`));
+      } else if (cmp > 0) {
+        statusBox.appendChild(devEl('span', 'elm-mf-badge-muted', 'Local / pre-release'));
+        statusBox.appendChild(devEl('p', 'elm-mf-card-desc',
+          `v${currentVersion} is newer than the latest public GitHub release (v${latest}).`));
+      } else {
+        const pillText = installSource === 'cws'
+          ? `Newer on GitHub: v${latest}`
+          : `Update available: v${latest}`;
+        statusBox.appendChild(devEl('span', 'elm-mf-badge-warn', pillText));
+        statusBox.appendChild(devEl('p', 'elm-mf-card-desc', installSource === 'cws'
+          ? 'GitHub Releases often publish ahead of the Chrome Web Store while Google review is pending. Chrome will auto-update once approved, or you can install the latest ZIP manually from GitHub.'
+          : 'Chrome cannot auto-update unpacked local extensions. Download the latest ZIP from GitHub Releases, replace your local folder, then click Reload in chrome://extensions.'));
+        const updateActions = devEl('div', 'elm-mf-actions');
+        if (installSource === 'cws') {
+          updateActions.appendChild(createExternalLink('Open Chrome Web Store', CHROME_STORE_URL));
+          updateActions.appendChild(createExternalLink(`Download v${latest} on GitHub`, aboutUpdateState.data.htmlUrl, true));
+        } else {
+          updateActions.appendChild(createExternalLink(`Download v${latest} on GitHub`, aboutUpdateState.data.htmlUrl, true));
+        }
+        statusBox.appendChild(updateActions);
+      }
+    }
+    updateRow.appendChild(statusBox);
+    verCard.appendChild(updateRow);
+    stack.appendChild(verCard);
+
+    // Card 2: Links
+    const linksCard = devEl('section', 'elm-mf-card');
+    linksCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Links'));
+    linksCard.appendChild(devEl('p', 'elm-mf-card-desc',
+      'Note: Chrome Web Store updates require Google review and may briefly trail behind GitHub Releases.'));
+    const linkActions = devEl('div', 'elm-mf-actions');
+    linkActions.appendChild(createExternalLink('Chrome Web Store', CHROME_STORE_URL));
+    linkActions.appendChild(createExternalLink('GitHub Repository', GITHUB_REPO_URL));
+    linkActions.appendChild(createExternalLink('GitHub Releases', GITHUB_RELEASES_URL));
+    linksCard.appendChild(linkActions);
+    stack.appendChild(linksCard);
+
+    // Card 3: Privacy & Disclaimer
+    const privacyCard = devEl('section', 'elm-mf-card');
+    privacyCard.appendChild(devEl('h2', 'elm-mf-card-title', 'Privacy & Disclaimer'));
+    privacyCard.appendChild(devEl('p', 'elm-mf-card-desc',
+      'ELM Math Fixer is an independent third-party extension and is not developed, maintained, reviewed, endorsed, or affiliated with the University of Edinburgh, EDINA, or the ELM platform.'));
+    privacyCard.appendChild(devEl('p', 'elm-mf-card-desc',
+      'All math repairs, copy preferences, and custom LaTeX macros are stored and processed strictly locally in your browser. This extension never collects or transmits user data; the only external network request occurs if you manually click "Check for updates" above (to read the latest public release tag from GitHub).'));
+    stack.appendChild(privacyCard);
+
+    panel.appendChild(stack);
+  }
+
+  // ---- Workspace Shell ----
+
+  function renderWorkspaceActiveTab(workspace) {
+    const el = workspace || document.getElementById(WORKSPACE_ID);
+    if (!el) return;
+    el.querySelectorAll('.elm-mf-ws-tab').forEach((tabBtn) => {
+      const active = tabBtn.dataset.tab === workspaceActiveTab;
+      tabBtn.classList.toggle('is-active', active);
+      tabBtn.setAttribute('aria-selected', String(active));
+    });
+    const tabPanel = el.querySelector('.elm-mf-ws-tabpanel');
+    if (!tabPanel) return;
+    if (workspaceActiveTab === 'macros') renderWorkspaceMacrosTab(tabPanel);
+    else if (workspaceActiveTab === 'copy') renderWorkspaceCopyToolsTab(tabPanel);
+    else if (workspaceActiveTab === 'prompts') renderWorkspacePromptsTab(tabPanel);
+    else if (workspaceActiveTab === 'developer') renderWorkspaceDeveloperTab(tabPanel);
+    else renderWorkspaceAboutTab(tabPanel);
+  }
+
+  function buildWorkspace() {
+    const old = document.getElementById(WORKSPACE_ID);
+    if (old) old.remove();
+
+    const workspace = document.createElement('section');
+    workspace.id = WORKSPACE_ID;
+    workspace.hidden = true;
+    workspace.setAttribute('aria-label', 'ELM Math Fixer Settings');
+
+    const inner = devEl('div', 'elm-mf-ws-inner');
+
+    const backBtn = devEl('button', 'elm-mf-ws-back');
+    backBtn.type = 'button';
+    const backIcon = createChevronLeftIconSvg();
+    backIcon.setAttribute('width', '13');
+    backIcon.setAttribute('height', '13');
+    backBtn.appendChild(backIcon);
+    backBtn.appendChild(devEl('span', null, 'Back to current chat'));
+    backBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleWorkspace(false);
+      const nativeBack = findNativeBackToChatControl();
+      if (nativeBack) {
+        try {
+          nativeBack.click();
+        } catch {
+          // Ignore host navigation errors.
+        }
+      }
+    });
+    inner.appendChild(backBtn);
+
+    const header = devEl('div', 'elm-mf-ws-header');
+    const titleRow = devEl('div', 'elm-mf-ws-title-row');
+    titleRow.appendChild(devEl('h1', 'elm-mf-ws-title', 'ELM Math Fixer'));
+    titleRow.appendChild(devEl('span', 'elm-mf-ws-version', 'v' + getExtensionVersion()));
+    header.appendChild(titleRow);
+    header.appendChild(devEl('p', 'elm-mf-ws-subtitle',
+      'Configure custom LaTeX macros, copy tools, recommended prompts, diagnostics, and extension info locally in your browser.'));
+    header.appendChild(devEl('p', 'elm-mf-ws-disclaimer',
+      'Independent third-party extension, not affiliated with ELM, EDINA, or the University of Edinburgh. No user data is collected.'));
+    inner.appendChild(header);
+
+    const tabList = devEl('div', 'elm-mf-ws-tabs');
+    tabList.setAttribute('role', 'tablist');
+    [
+      { id: 'macros', label: 'LaTeX Macros' },
+      { id: 'copy', label: 'Copy Tools' },
+      { id: 'prompts', label: 'Prompts' },
+      { id: 'developer', label: 'Developer' },
+      { id: 'about', label: 'About' }
+    ].forEach((tab) => {
+      const btn = devEl('button', 'elm-mf-ws-tab', tab.label);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.dataset.tab = tab.id;
+      btn.addEventListener('click', () => {
+        if (workspaceActiveTab === 'macros' && macroViewMode === 'table' && (macroDraftsDirty || macroSaveTimer !== null)) {
+          commitMacroDrafts(true);
+        }
+        workspaceActiveTab = tab.id;
+        macroDrafts = globalThis.ELMMathFixerSettings?.getMacros?.() || [];
+        macroDraftsDirty = false;
+        renderWorkspaceActiveTab(workspace);
+      });
+      tabList.appendChild(btn);
+    });
+    inner.appendChild(tabList);
+
+    const tabPanel = devEl('div', 'elm-mf-ws-tabpanel');
+    tabPanel.setAttribute('role', 'tabpanel');
+    inner.appendChild(tabPanel);
+
+    workspace.appendChild(inner);
+    document.body.appendChild(workspace);
+    return workspace;
+  }
+
+  function toggleWorkspace(force) {
+    let workspace = document.getElementById(WORKSPACE_ID);
+    const show = force !== undefined ? force === true : !(workspace && !workspace.hidden);
+    if (!show) {
+      if (workspaceActiveTab === 'macros' && macroViewMode === 'table' && (macroDraftsDirty || macroSaveTimer !== null)) {
+        commitMacroDrafts(true);
+      }
+      if (workspace) workspace.hidden = true;
+      setWorkspaceGlobalListeners(false);
+      updateWorkspaceLauncherState();
+      return;
+    }
+
+    if (!workspace || !workspace.isConnected) workspace = buildWorkspace();
+    // Sample underlying ELM surface & Back link BEFORE showing the overlay
+    // (when closed, elementsFromPoint hits the live ELM pane directly).
+    const wasHidden = workspace.hidden;
+    if (wasHidden) {
+      const base = computeWorkspaceBaseBounds();
+      sampleNativeMainSurface(base.top, base.left);
+      sampleNativeBackButtonStyle();
+    }
+    workspaceOpenedUrl = location.href;
+    macroDrafts = globalThis.ELMMathFixerSettings?.getMacros?.() || [];
+    macroDraftsDirty = false;
+    workspace.hidden = false;
+    positionWorkspace(workspace);
+    setWorkspaceGlobalListeners(true);
+    renderWorkspaceActiveTab(workspace);
+    updateWorkspaceLauncherState();
+  }
+
+  function attachWorkspaceLauncher(button) {
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleWorkspace();
+    });
+  }
+
+  function ensurePromptLauncher() {
+    if (!document.body) return;
+    uiTickCache = {};
+    try {
+      ensurePromptLauncherUncached();
+    } finally {
+      uiTickCache = null;
+    }
+  }
+
+  function ensurePromptLauncherUncached() {
+    const workspace = document.getElementById(WORKSPACE_ID);
+    if (workspace && !workspace.hidden && location.href !== workspaceOpenedUrl) {
+      toggleWorkspace(false);
+    }
+
+    const hasElmChatUi = document.querySelector(CONTAINER_SELECTOR) ||
+      findSidebarLabel('Prompts') ||
+      getChatInputRect();
+    if (!hasElmChatUi) return;
+
+    let button = document.getElementById(PROMPT_BUTTON_ID);
+    if (!button) {
+      button = document.createElement('button');
+      button.id = PROMPT_BUTTON_ID;
+      button.type = 'button';
+      button.setAttribute('aria-label', 'Math Fixer');
+
+      const icon = document.createElement('span');
+      icon.className = 'elm-mf-launcher-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = 'fx';
+
+      const label = document.createElement('span');
+      label.className = 'elm-mf-launcher-label';
+      label.textContent = 'Math Fixer';
+
+      button.appendChild(icon);
+      button.appendChild(label);
+      attachWorkspaceLauncher(button);
+    }
+
+    placePromptButton(button);
+    ensureFixerToggle(button);
+    ensureUserCopyButtons();
+    updateWorkspaceLauncherState(button);
+    if (workspace && !workspace.hidden) positionWorkspace(workspace);
+    if (!devAutoOpened && isDevEnabled()) {
+      devAutoOpened = true;
+      try {
+        toggleDevPanel(true);
+      } catch (error) {
+        warn('dev panel auto-open failed:', error);
+      }
+    }
+  }
+
+  let layoutTimer = null;
+
+  window.addEventListener('resize', () => {
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(() => {
+      ensurePromptLauncher();
+      const devPanel = document.getElementById(DEV_PANEL_ID);
+      const toggle = document.getElementById(FIXER_TOGGLE_ID);
+      if (toggle && devPanel && !devPanel.hidden) positionPromptPanel(devPanel, toggle);
+      const workspace = document.getElementById(WORKSPACE_ID);
+      if (workspace && !workspace.hidden) positionWorkspace(workspace);
+    }, 120);
+  });
+
+  let devAutoOpened = false;
+
+  function isDevEnabled() {
+    try {
+      return localStorage.getItem(DEV_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function buildDevPanel() {
+    const oldPanel = document.getElementById(DEV_PANEL_ID);
+    if (oldPanel) oldPanel.remove();
+
+    const panel = document.createElement('div');
+    panel.id = DEV_PANEL_ID;
+    panel.hidden = true;
+
+    const title = devEl('div', 'elm-mf-panel-title', 'Fixer Diagnostics (dev)');
+    const closeButton = document.createElement('button');
+    closeButton.className = 'elm-mf-close';
+    closeButton.type = 'button';
+    closeButton.setAttribute('aria-label', 'Close diagnostics panel');
+    closeButton.textContent = '\u00d7';
+    closeButton.addEventListener('click', () => {
+      panel.hidden = true;
+    });
+    title.appendChild(closeButton);
+    panel.appendChild(title);
+
+    const help = devEl('div', 'elm-mf-help',
+      'In-memory diagnostics. Alt+click toggles this popup. Force rescan may fetch raw text and repair the page. JSON includes chat identifiers and text previews; review before sharing.');
+    panel.appendChild(help);
+
+    const body = document.createElement('div');
+    body.className = 'elm-mf-devbody';
+    const actions = buildDiagnosticsActions(() => {
+      if (!panel.hidden) renderDevPanel(panel);
+    });
+    // Actions first: the diagnostic body can grow taller than the viewport
+    // (the panel scrolls), so the buttons stay reachable without scrolling.
+    panel.appendChild(actions);
+    panel.appendChild(body);
+
+    document.body.appendChild(panel);
+    return panel;
+  }
+
+  function renderDevPanel(panel) {
+    let body = panel.querySelector('.elm-mf-devbody');
+    if (!body) {
+      body = document.createElement('div');
+      body.className = 'elm-mf-devbody';
+      panel.appendChild(body);
+    }
+    renderDiagnosticsBody(body);
   }
 
   function toggleDevPanel(force) {
@@ -1939,9 +3225,11 @@
     setFixerMode,
     setFullDegraded,
     toggleDevPanel,
+    toggleWorkspace,
     isDevEnabled,
     promptButtonId: PROMPT_BUTTON_ID,
     fixerToggleId: FIXER_TOGGLE_ID,
+    workspaceId: WORKSPACE_ID,
     devPanelId: DEV_PANEL_ID
   };
 

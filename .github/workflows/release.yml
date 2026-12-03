@@ -31,7 +31,7 @@ jobs:
         run: |
           ZIP_NAME="ELM-Math-Fixer-v${{ steps.version.outputs.version }}.zip"
           zip -r "$ZIP_NAME" \
-            manifest.json math-core.js raw-source.js math-repair.js \
+            manifest.json background.js settings.js math-core.js raw-source.js math-repair.js \
             full-math.js full-doc.js content.js runtime.js \
             prompts.js ui.css README.md LICENSE THIRD_PARTY_NOTICES.md \
             icons/ katex/

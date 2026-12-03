@@ -34,6 +34,8 @@ if (Test-Path -LiteralPath $OutputPath) {
 
 $runtimeFiles = @(
   'manifest.json',
+  'background.js',
+  'settings.js',
   'math-core.js',
   'raw-source.js',
   'math-repair.js',
@@ -85,7 +87,7 @@ try {
 $check = [IO.Compression.ZipFile]::OpenRead($OutputPath)
 try {
   $entryNames = @($check.Entries | ForEach-Object FullName)
-  foreach ($required in @('manifest.json', 'math-core.js', 'raw-source.js', 'math-repair.js', 'full-math.js', 'full-doc.js', 'content.js', 'runtime.js', 'prompts.js', 'ui.css', 'icons/icon128.png')) {
+  foreach ($required in @('manifest.json', 'background.js', 'settings.js', 'math-core.js', 'raw-source.js', 'math-repair.js', 'full-math.js', 'full-doc.js', 'content.js', 'runtime.js', 'prompts.js', 'ui.css', 'icons/icon128.png')) {
     if ($required -notin $entryNames) {
       throw "Package is missing $required."
     }

@@ -69,6 +69,14 @@
     return body;
   }
 
+  function getUserMacros() {
+    try {
+      return globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
+    } catch {
+      return {};
+    }
+  }
+
   function oracleRenderable(body, displayMode) {
     const katex = getKatex();
     if (!katex || typeof katex.renderToString !== 'function') return false;
@@ -81,7 +89,7 @@
     if (mathCore && typeof mathCore.validateWithLiteralUnknownCommands === 'function') {
       return mathCore.validateWithLiteralUnknownCommands(body, { displayMode, strict: DOC_STRICT }).ok;
     }
-    const macros = {};
+    const macros = { ...getUserMacros() };
     for (let attempt = 0; attempt < 16; attempt++) {
       try {
         katex.renderToString(body, {
@@ -89,6 +97,7 @@
           strict: DOC_STRICT,
           output: 'mathml',
           displayMode,
+          maxExpand: 100,
           macros
         });
         return true;
@@ -103,7 +112,13 @@
 
   function oracleRender(body, displayMode) {
     const katex = getKatex();
-    return katex.renderToString(body, { throwOnError: false, strict: 'ignore', displayMode });
+    return katex.renderToString(body, {
+      throwOnError: false,
+      strict: 'ignore',
+      displayMode,
+      macros: { ...getUserMacros() },
+      maxExpand: 100
+    });
   }
 
   // ---- placeholder pipeline (pure, node-testable) ----

@@ -29,6 +29,22 @@
     }
   }
 
+  function getUserMacros() {
+    try {
+      return globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function getMacroRevision() {
+    try {
+      return globalThis.ELMMathFixerSettings?.getMacroRevision?.() || 0;
+    } catch {
+      return 0;
+    }
+  }
+
   function validateLatex(source, options = {}) {
     const renderer = globalThis.katex;
     if (!renderer || typeof renderer.renderToString !== 'function') {
@@ -38,7 +54,15 @@
       // Validation only needs the success/failure boolean, which is decided at
       // parse time. Skipping the HTML tree build (output: 'mathml') is ~8x
       // faster and empirically throws identically across output modes.
-      renderer.renderToString(source, { throwOnError: true, strict: 'error', output: 'mathml', ...options });
+      const macros = { ...getUserMacros(), ...(options.macros || {}) };
+      renderer.renderToString(source, {
+        throwOnError: true,
+        strict: 'error',
+        output: 'mathml',
+        maxExpand: 100,
+        ...options,
+        macros
+      });
       return { ok: true, error: null };
     } catch (error) {
       return { ok: false, error };
@@ -54,9 +78,9 @@
   }
 
   function validateWithLiteralUnknownCommands(source, options = {}, initialMacros = {}) {
-    const macros = { ...initialMacros };
+    const macros = { ...getUserMacros(), ...(options.macros || {}), ...initialMacros };
     for (let attempt = 0; attempt < 16; attempt++) {
-      const result = validateLatex(source, { ...options, macros });
+      const result = validateLatex(source, { maxExpand: 100, ...options, macros });
       if (result.ok) return { ok: true, macros };
       const command = getUndefinedCommand(result.error);
       if (!command || macros[command]) return { ok: false, macros, error: result.error };
@@ -70,6 +94,7 @@
   }
 
   function isKnownLatexCommand(command) {
+    if (Object.prototype.hasOwnProperty.call(getUserMacros(), '\\' + command)) return true;
     if (KNOWN_LATEX_COMMAND_CACHE.has(command)) return KNOWN_LATEX_COMMAND_CACHE.get(command);
     const result = validateLatex(`\\${command}`, { strict: 'ignore' });
     const known = result.ok ||
@@ -281,7 +306,8 @@
 
   function isSafeMixedTextMath(text, options = {}) {
     const { allowUndefinedCommands = false } = options;
-    const cacheKey = text + '\u0000' + (allowUndefinedCommands ? '1' : '0');
+    const macroRev = getMacroRevision();
+    const cacheKey = `${macroRev}\u0000${text}\u0000${allowUndefinedCommands ? '1' : '0'}`;
     if (VALIDATION_CACHE.has(cacheKey)) {
       const cached = VALIDATION_CACHE.get(cacheKey);
       VALIDATION_CACHE.delete(cacheKey);
@@ -307,7 +333,7 @@
       const normalized = getMathSegmentDetails(normalizeMathBackslashes(segment)).body;
       if (hasUnresolvedDoubledBackslash(normalized)) return false;
       const segmentCacheKey =
-        `${displayMode ? 'd' : 'i'}\u0000${allowUndefinedCommands ? 'u' : 's'}\u0000${normalized}`;
+        `${macroRev}\u0000${displayMode ? 'd' : 'i'}\u0000${allowUndefinedCommands ? 'u' : 's'}\u0000${normalized}`;
       const cachedValidation = getCachedSegmentValidation(segmentCacheKey);
       const validation = cachedValidation !== undefined
         ? { ok: cachedValidation }

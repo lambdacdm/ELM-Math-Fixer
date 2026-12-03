@@ -1297,7 +1297,8 @@ async function runModernUiTest(browser) {
     const toggle = document.querySelector('#elm-math-fixer-toggle');
     return {
       promptInSidebar: prompt?.parentElement?.tagName === 'NAV',
-      promptBeforeModelGuide: prompt?.nextElementSibling?.id === 'model-guide',
+      promptLabel: prompt?.querySelector('.elm-mf-launcher-label')?.textContent?.trim(),
+      promptBeforePrompts: prompt?.nextElementSibling?.textContent?.trim() === 'Prompts',
       toggleBeforeChatIcon: toggle?.nextElementSibling?.id === 'chat-icon',
       toggleInComposer: Boolean(toggle?.closest('.composer')),
       toggleInBanner: Boolean(toggle?.closest('.banner')),
@@ -1313,8 +1314,8 @@ async function runModernUiTest(browser) {
     };
   });
 
-  assert(result.promptInSidebar && result.promptBeforeModelGuide,
-    'Fixer Prompts launcher is not in the expected sidebar position');
+  assert(result.promptInSidebar && result.promptBeforePrompts && result.promptLabel === 'Math Fixer',
+    `Math Fixer launcher is not in the expected sidebar position: ${JSON.stringify(result)}`);
   assert(result.toggleBeforeChatIcon,
     'Fixer switch is not placed left of the top bar control cluster');
   assert(!result.toggleInComposer,
@@ -1329,8 +1330,10 @@ async function runModernUiTest(browser) {
     'wide Fixer switch did not render label + track');
 
   await page.evaluate(() => document.querySelector('#elm-math-fixer-prompt-button').click());
-  const copyButtons = await page.locator('#elm-math-fixer-prompt-panel .elm-mf-copy').count();
-  assert(copyButtons === 2, 'prompt catalog did not load in the modern UI');
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-workspace [data-tab="prompts"]').click());
+  const copyButtons = await page.locator('#elm-math-fixer-workspace .elm-mf-copy').count();
+  assert(copyButtons === 2, 'prompt catalog did not load in the modern UI workspace');
+  await page.evaluate(() => document.querySelector('#elm-math-fixer-workspace .elm-mf-ws-back').click());
 
   await page.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
   const offState = await page.evaluate(() => {

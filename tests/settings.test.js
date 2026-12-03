@@ -1,0 +1,161 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(String(k), String(v)); },
+    removeItem: (k) => { map.delete(String(k)); },
+    clear: () => { map.clear(); }
+  };
+}
+
+function loadSettingsEnv() {
+  const storage = createMemoryStorage();
+  const sandbox = {
+    globalThis: null,
+    localStorage: storage,
+    console,
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    RegExp,
+    Error
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(root, 'katex/katex.min.js'), 'utf8'), sandbox, { filename: 'katex.min.js' });
+  vm.runInContext(fs.readFileSync(path.join(root, 'settings.js'), 'utf8'), sandbox, { filename: 'settings.js' });
+  return { sandbox, storage, S: sandbox.ELMMathFixerSettings };
+}
+
+{
+  const { S, storage } = loadSettingsEnv();
+
+  // 1. Defaults & DEMO_MACROS
+  const initial = S.getSettings();
+  assert(initial.userCopyButton === true, 'default userCopyButton should be true');
+  assert(initial.userCopyMode === 'follow', 'default userCopyMode should be follow');
+  assert(initial.selectionCopyTex === true, 'default selectionCopyTex should be true');
+  assert(initial.selectionCopyMode === 'follow', 'default selectionCopyMode should be follow');
+  assert(initial.selectionCopyDelimiters === 'dollar', 'default selectionCopyDelimiters should be dollar');
+  assert(Array.isArray(initial.macros) && initial.macros.length === 0, 'default macros should be empty');
+
+  assert(S.DEMO_MACROS.length === 4, `expected exactly 4 demo macros, got ${S.DEMO_MACROS.length}`);
+  assert(
+    S.DEMO_MACROS.map((m) => `${m.name}=${m.expansion}`).join(',') ===
+      '\\R=\\mathbb{R},\\Q=\\mathbb{Q},\\Z=\\mathbb{Z},\\C=\\mathbb{C}',
+    'DEMO_MACROS must be \\R, \\Q, \\Z, \\C'
+  );
+
+  // 2. Settings updates, persistence & reset
+  S.updateSettings({
+    userCopyButton: false,
+    userCopyMode: 'always',
+    selectionCopyDelimiters: 'paren'
+  });
+  const stored = JSON.parse(storage.getItem(S.STORAGE_KEY));
+  assert(stored.userCopyButton === false && stored.userCopyMode === 'always' && stored.selectionCopyDelimiters === 'paren',
+    'settings updates should persist to localStorage');
+
+  // 3. Macro additions, revision tracking, and KaTeX validation
+  const rev0 = S.getMacroRevision();
+  S.setMacros([
+    { name: '\\PL', expansion: '\\mathrm{PL}', enabled: true },
+    { name: 'abs', expansion: '\\left|#1\\right|', enabled: true },
+    { name: '\\P', expansion: '\\mathbb{P}', enabled: true }
+  ]);
+  const rev1 = S.getMacroRevision();
+  assert(rev1 === rev0 + 1, `expected macroRevision ${rev0 + 1}, got ${rev1}`);
+
+  const active = S.getActiveMacroMap();
+  assert(active['\\PL'] === '\\mathrm{PL}', 'missing \\PL active macro');
+  assert(active['\\abs'] === '\\left|#1\\right|', 'normalized bare name abs -> \\abs failed');
+  assert(active['\\P'] === '\\mathbb{P}', 'built-in override \\P should be active');
+
+  // Mutating returned shallow copy must not mutate internal map
+  active['\\PL'] = 'corrupted';
+  assert(S.getActiveMacroMap()['\\PL'] === '\\mathrm{PL}', 'getActiveMacroMap must return a fresh shallow copy');
+
+  const diag1 = S.getMacroDiagnostics();
+  assert(diag1.total === 3 && diag1.valid === 3 && diag1.invalid === 0, `unexpected diag1: ${JSON.stringify(diag1)}`);
+  const pDiag = diag1.items.find((d) => d.name === '\\P');
+  const plDiag = diag1.items.find((d) => d.name === '\\PL');
+  assert(pDiag && pDiag.overridesBuiltin === true, '\\P should be flagged as overridesBuiltin');
+  assert(plDiag && plDiag.overridesBuiltin === false, '\\PL should not be flagged as overridesBuiltin');
+
+  // 4. Reject recursive / invalid macros without breaking valid macros
+  S.setMacros([
+    { name: '\\PL', expansion: '\\mathrm{PL}', enabled: true },
+    { name: '\\loop', expansion: '\\loop + 1', enabled: true },
+    { name: '\\a', expansion: '\\b', enabled: true },
+    { name: '\\b', expansion: '\\a', enabled: true },
+    { name: '\\def', expansion: 'x', enabled: true },
+    { name: '\\badName1', expansion: 'x', enabled: true },
+    { name: '\\badLatex', expansion: '\\frac{1', enabled: true }
+  ]);
+  const diag2 = S.getMacroDiagnostics();
+  const active2 = S.getActiveMacroMap();
+  assert(active2['\\PL'] === '\\mathrm{PL}', 'valid macro \\PL must survive alongside invalid macros');
+  assert(!active2['\\loop'] && !active2['\\a'] && !active2['\\b'], 'recursive macros must not enter active map');
+  assert(!active2['\\def'] && !active2['\\badName1'] && !active2['\\badLatex'], 'invalid macros must not enter active map');
+  assert(diag2.items.find((d) => d.name === '\\loop').error.includes('Recursive'), 'self-recursion error missing');
+  assert(diag2.items.find((d) => d.name === '\\a').error.includes('Recursive'), 'mutual recursion error missing');
+  assert(diag2.items.find((d) => d.name === '\\b').error.includes('Recursive'), 'mutual recursion error missing');
+  assert(diag2.items.find((d) => d.name === '\\badLatex').valid === false, 'unclosed \\frac{1 should fail validation');
+
+  // 5. General reset preserves macros, full reset clears all
+  S.resetGeneralSettings();
+  const afterGenReset = S.getSettings();
+  assert(afterGenReset.userCopyButton === true && afterGenReset.selectionCopyDelimiters === 'dollar',
+    'resetGeneralSettings should restore defaults');
+  assert(afterGenReset.macros.length === 7, 'resetGeneralSettings must preserve macros');
+
+  S.resetSettings();
+  const afterFullReset = S.getSettings();
+  assert(afterFullReset.macros.length === 0, 'resetSettings should clear macros');
+
+  // 6. Preamble parser & formatter round-trip
+  const preamble = [
+    '% User preamble',
+    '\\newcommand{\\PL}{\\mathrm{PL}}',
+    '\\renewcommand{\\abs}[1]{\\left|#1\\right|}',
+    '\\DeclareMathOperator{\\Spec}{Spec}',
+    '\\DeclareMathOperator*{\\colim}{colim}',
+    '\\def\\R{\\mathbb{R}}',
+    '\\invalidline foo'
+  ].join('\n');
+  const parsed = S.parsePreambleToMacros(preamble);
+  assert(parsed.errors.length === 1, `expected 1 parse error, got ${JSON.stringify(parsed.errors)}`);
+  assert(parsed.macros.length === 5, `expected 5 parsed macros, got ${parsed.macros.length}`);
+  assert(parsed.macros[0].name === '\\PL' && parsed.macros[0].expansion === '\\mathrm{PL}', 'parsed \\PL mismatch');
+  assert(parsed.macros[1].name === '\\abs' && parsed.macros[1].expansion === '\\left|#1\\right|', 'parsed \\abs mismatch');
+  assert(parsed.macros[2].name === '\\Spec' && parsed.macros[2].expansion === '\\operatorname{Spec}', 'parsed \\Spec mismatch');
+  assert(parsed.macros[3].name === '\\colim' && parsed.macros[3].expansion === '\\operatorname*{colim}', 'parsed \\colim mismatch');
+  assert(parsed.macros[4].name === '\\R' && parsed.macros[4].expansion === '\\mathbb{R}', 'parsed \\R mismatch');
+
+  const formatted = S.formatMacrosAsPreamble(parsed.macros);
+  const roundTrip = S.parsePreambleToMacros(formatted);
+  assert(roundTrip.errors.length === 0, `round-trip errors: ${JSON.stringify(roundTrip.errors)}`);
+  assert(roundTrip.macros.length === 5, 'round-trip macro count mismatch');
+  assert(roundTrip.macros.map((m) => m.name + '=' + m.expansion).join('|') ===
+    parsed.macros.map((m) => m.name + '=' + m.expansion).join('|'),
+    'round-trip preamble mismatch');
+}
+
+console.log('Settings tests passed.');

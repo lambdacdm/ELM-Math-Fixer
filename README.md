@@ -13,7 +13,7 @@ ELM Math Fixer is a small Chrome extension that improves KaTeX math rendering on
 
 For best results, use the included Math Rendering Fix prompt alongside the extension, although it is not required.
 
-Extension version: 1.4.6.
+Extension version: 1.4.7.
 
 Bundled KaTeX version: [0.17.0](https://github.com/KaTeX/KaTeX).
 
@@ -32,7 +32,7 @@ Repairs run only when the DOM matches a known failure pattern. Each repair uses 
 
 In short: if a formula ends up split, unrendered, or shown as plain text, the extension repairs it automatically.
 
-It also adds a small prompt picker to the ELM chat page, so you can copy recommended math-formatting prompts without changing your ELM account automatically.
+It also adds a **Math Fixer** entry at the top of ELM's left Tools sidebar that opens an in-page settings workspace where you can customize user-prompt/selection LaTeX copy behavior, define custom KaTeX macros (via table or `\newcommand` source), copy recommended prompts, and inspect local diagnostics (also reachable via `Alt+click` on the top-bar Fixer switch).
 
 The Fixer switch lets you toggle repairs **On** or **Off** (default **On**). While streaming or loading raw history, it applies fast local repairs immediately for zero wait, and once the message settles it automatically upgrades to a raw-anchored rebuild using the page's own first-party chat history (read in memory only, never leaving your browser; falling back to fast repairs whenever raw text is unavailable).
 
@@ -68,7 +68,7 @@ ELM Math Fixer 是一个小型 Chrome 扩展，用于改善爱丁堡大学 [ELM 
 
 为获得最佳效果，建议将插件与内置的 Math Rendering Fix 提示词配合使用，但这不是必需的。
 
-插件版本：1.4.6。
+插件版本：1.4.7。
 
 内置 KaTeX 版本：[0.17.0](https://github.com/KaTeX/KaTeX)。
 
@@ -87,7 +87,7 @@ ELM 平台看起来会先解析 Markdown，再交给 KaTeX，因此公式可能�
 
 简而言之：公式被拆散、显示不出来或变成普通文字的情况，插件都会自动修复。
 
-它也会在 ELM 聊天页面添加一个小型提示词选择器，方便你复制推荐的数学格式提示词；插件不会自动修改你的 ELM 账号设置。
+同时插件在 ELM 左侧工具栏顶部提供 **Math Fixer** 入口，可打开内嵌设置工作区，本地配置提问复制按钮与划词复制 LaTeX 行为、自定义 KaTeX 宏（支持表格与 `\newcommand` 源码视图）、复制推荐提示词并查看本地诊断面板（顶部 Fixer 开关上的 `Alt+click` 悬浮诊断弹窗也会保留）。
 
 Fixer 开关提供 **开 / 关** 切换（默认开启）。流式输出或首次加载时先立刻执行快速启发式修复，做到零等待；待页面稳定并拿到第一方聊天记录原文后，自动升级为按原文整块重建（只读内存、不离开浏览器；配不上原文时自动保留快速修复结果）。
 

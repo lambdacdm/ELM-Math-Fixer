@@ -10,7 +10,7 @@
   const QUIET_MS = 1500;
   const QUIET_POLL_MS = 200;
   const QUIET_MAX_WAIT_MS = 8000;
-  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc, .elm-mf-user-copy, .elm-mf-user-copy-slot';
+  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc, .elm-mf-user-copy, .elm-mf-user-copy-slot, #elm-math-fixer-workspace';
   const OBSERVER_OPTIONS = {
     childList: true,
     characterData: true,
@@ -20,6 +20,7 @@
   };
   const MATH_REPAIR = globalThis.ELMMathFixerRepair;
   const UI = globalThis.ELMMathFixerUI;
+  const SETTINGS = globalThis.ELMMathFixerSettings || null;
   const RAW = globalThis.ELMMathFixerRaw || null;
   const FULL = globalThis.ELMMathFixerFull || null;
   const FULLDOC = globalThis.ELMMathFixerFullDoc || null;
@@ -277,6 +278,8 @@
         } catch {
           key = null;
         }
+        const macroRev = SETTINGS?.getMacroRevision?.() || 0;
+        const renderKey = macroRev > 0 ? (key ? `${key}:m${macroRev}` : `m${macroRev}`) : key;
         let degraded = false;
         const decisions = [];
         // Order-backed batch pairing first (DOM order strengthens weak
@@ -342,7 +345,7 @@
             let done = false;
             if (FULLDOC) {
               try {
-                const status = FULLDOC.renderContainerDoc(container, raw, key);
+                const status = FULLDOC.renderContainerDoc(container, raw, renderKey);
                 done = status === 'rendered' || status === 'stamped';
                 if (done) entry.engine = 'doc';
               } catch (error) {
@@ -351,7 +354,7 @@
             }
             if (!done) {
               try {
-                const status = FULL.processContainerFull(container, raw, key);
+                const status = FULL.processContainerFull(container, raw, renderKey);
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
                   entry.engine = 'gaps';
@@ -538,7 +541,8 @@
 
   function handleMutation(mutation) {
     const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
-    const ignoredUiSelector = `${devPanelSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot`;
+    const workspaceSelector = `#${UI.workspaceId || 'elm-math-fixer-workspace'}`;
+    const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot`;
     const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
     if (isIgnoredUiNode(mutation.target)) return;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
@@ -654,7 +658,19 @@
     }, SCAN_DELAY_MS);
   });
 
-  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport };
+  function reapplyForSettingsChange(options = {}) {
+    runUnobserved(() => {
+      UI.ensurePromptLauncher();
+      if (options.rerenderMath && (typeof UI.isFixerEnabled !== 'function' || UI.isFixerEnabled())) {
+        restoreEverything();
+      }
+    });
+    if (options.rerenderMath && (typeof UI.isFixerEnabled !== 'function' || UI.isFixerEnabled())) {
+      return scan([document], false);
+    }
+  }
+
+  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport, reapplyForSettingsChange };
   log('runtime module loaded');
   scan();
   observePage();

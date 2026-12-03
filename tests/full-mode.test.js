@@ -1784,7 +1784,300 @@ async function setupPage(browser, apiHandler) {
     assert(lazyCopied === rawPrompt, `User copy button after Off->On failed: ${lazyCopied}`);
     await lazyCopyPage.close();
 
-    console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild.');
+    // Case 18: Math Fixer workspace (General settings, custom LaTeX macros + source + 4 demo chips,
+    // Prompts cards, Developer tab + Alt+click shared popup, Esc & sidebar auto-close).
+    const wsPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const wsUserRaw = 'Define $\\PL(X)$ on $\\R$.';
+    const wsAiRaw = 'Consider $\\PL(X)$ and $\\R$ here.';
+    const wsHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+      body { margin: 0; font-family: system-ui, sans-serif; }
+      header { display: flex; justify-content: flex-end; align-items: center; height: 56px; padding: 0 20px; border-bottom: 1px solid #ddd; }
+      aside { position: fixed; top: 56px; left: 0; width: 240px; bottom: 0; border-right: 1px solid #ddd; }
+      nav { display: flex; flex-direction: column; }
+      .nav-item { display: flex; align-items: center; height: 48px; padding: 0 20px; border: 0; background: transparent; text-align: left; }
+      main { margin-left: 240px; padding: 24px; }
+    </style></head><body>
+      <header><button id="chat-icon">Chat</button></header>
+      <aside><nav>
+        <button class="nav-item" id="native-prompts"><span>Prompts</span></button>
+        <button class="nav-item" id="model-guide"><span>Model Guide</span></button>
+      </nav></aside>
+      <main>
+        <div class="response" id="ws-u1">
+          <div class="markdown-container"><div class="markdown-user"><p>Define $\\PL(X)$ on $\\R$.</p></div></div>
+        </div>
+        <div class="response" id="ws-a1">
+          <div class="markdown-container"><div class="markdown" id="ws-ai-md"><p>Consider $\\PL(X)$ and $\\R$ here.</p></div></div>
+        </div>
+      </main>
+    </body></html>`;
+
+    await wsPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-ws-18',
+            reply: [
+              { id: 'ws-u1', prompt: wsUserRaw, replyType: 'user' },
+              { id: 'ws-a1', prompt: wsAiRaw, replyType: 'ai' }
+            ]
+          })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: wsHtml });
+    });
+    await wsPage.route('https://api.github.com/repos/lambdacdm/ELM-Math-Fixer/releases/latest', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          tag_name: 'v9.9.9',
+          html_url: 'https://github.com/lambdacdm/ELM-Math-Fixer/releases/tag/v9.9.9',
+          published_at: '2026-12-03T00:00:00Z'
+        })
+      })
+    );
+    await wsPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerEnabled', 'true');
+      localStorage.removeItem('elmMathFixerSettings');
+      window.__copiedWrites = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
+        configurable: true
+      });
+    });
+
+    await wsPage.goto('https://elm.edina.ac.uk/c/test-workspace-18');
+    await loadContentScripts(wsPage);
+    await wsPage.waitForFunction(
+      () => document.querySelectorAll('#ws-ai-md .katex').length >= 2,
+      null,
+      { timeout: 6000 }
+    );
+
+    // Before custom macros: \PL renders with red KaTeX unknown color, while \R is also red.
+    const beforeMacroErrors = await wsPage.evaluate(() =>
+      document.querySelectorAll('#ws-ai-md .katex [style*="cc0000"]').length
+    );
+    assert(beforeMacroErrors >= 2, `expected red unknown macro spans before defining \\PL and \\R, got ${beforeMacroErrors}`);
+
+    // Open fx Math Fixer workspace
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    await wsPage.mouse.move(600, 300);
+    const wsMeta = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const tabs = Array.from(ws?.querySelectorAll('.elm-mf-ws-tab') || []).map((t) => t.textContent.trim());
+      const activeTab = ws?.querySelector('.elm-mf-ws-tab.is-active')?.dataset.tab;
+      const badge = ws?.querySelector('.elm-mf-ws-version')?.textContent?.trim();
+      const disclaimer = ws?.querySelector('.elm-mf-ws-disclaimer')?.textContent?.trim() || '';
+      const launcher = document.querySelector('#elm-math-fixer-prompt-button');
+      return {
+        open: Boolean(ws && !ws.hidden),
+        tabs,
+        activeTab,
+        badge,
+        disclaimer,
+        launcherBg: launcher ? getComputedStyle(launcher).backgroundColor : null,
+        scrollbarGutter: ws ? getComputedStyle(ws).scrollbarGutter : null,
+        top: Number.parseInt(ws?.style.top || '0', 10),
+        left: Number.parseInt(ws?.style.left || '0', 10),
+        beforePrompts: launcher?.nextElementSibling?.id === 'native-prompts'
+      };
+    });
+    assert(wsMeta.open, 'workspace should open on clicking fx Math Fixer');
+    assert(wsMeta.beforePrompts, 'fx Math Fixer button should sit above Prompts');
+    assert(wsMeta.activeTab === 'macros', `expected LaTeX Macros as default tab, got ${wsMeta.activeTab}`);
+    assert(wsMeta.scrollbarGutter === 'stable', `expected scrollbar-gutter: stable, got ${wsMeta.scrollbarGutter}`);
+    assert(wsMeta.launcherBg === 'rgba(0, 0, 0, 0)', `Math Fixer sidebar button should not keep green active fill, got ${wsMeta.launcherBg}`);
+    assert(wsMeta.badge === `v${manifest.version}`, `expected badge v${manifest.version}, got ${wsMeta.badge}`);
+    assert(
+      wsMeta.disclaimer.includes('not affiliated with ELM') && wsMeta.disclaimer.includes('No user data is collected'),
+      `workspace disclaimer line missing third-party/privacy wording: ${wsMeta.disclaimer}`
+    );
+    assert(
+      JSON.stringify(wsMeta.tabs) === JSON.stringify(['LaTeX Macros', 'Copy Tools', 'Prompts', 'Developer', 'About']),
+      `unexpected workspace tabs: ${JSON.stringify(wsMeta.tabs)}`
+    );
+    assert(wsMeta.top >= 50 && wsMeta.left >= 230, `workspace geometry did not align below header & right of sidebar: ${JSON.stringify(wsMeta)}`);
+
+    // LaTeX Macros tab is already active by default
+    const demoChips = await wsPage.evaluate(() =>
+      Array.from(document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-demo-chip')).map((c) => c.dataset.demoMacro)
+    );
+    assert(
+      JSON.stringify(demoChips) === JSON.stringify(['\\R', '\\Q', '\\Z', '\\C']),
+      `expected exactly 4 universal demo chips, got ${JSON.stringify(demoChips)}`
+    );
+
+    // Click \R quick example chip
+    await wsPage.locator('#elm-math-fixer-workspace .elm-mf-demo-chip').first().click();
+    // Add \PL -> \mathrm{PL} via Table UI
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-macros-actions .elm-mf-btn-primary');
+    await wsPage.evaluate(() => {
+      const rows = document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-macro-row');
+      const last = rows[rows.length - 1];
+      const cmd = last.querySelector('.elm-mf-col-cmd input');
+      const exp = last.querySelector('.elm-mf-col-exp input');
+      cmd.value = '\\PL';
+      cmd.dispatchEvent(new Event('input', { bubbles: true }));
+      exp.value = '\\mathrm{PL}';
+      exp.dispatchEvent(new Event('input', { bubbles: true }));
+      exp.dispatchEvent(new Event('blur', { bubbles: true }));
+    });
+
+    await wsPage.waitForFunction(
+      () => document.querySelectorAll('#ws-ai-md .katex [style*="cc0000"]').length === 0 &&
+            document.querySelectorAll('#ws-ai-md .katex-error').length === 0 &&
+            (document.querySelector('#ws-ai-md')?.textContent || '').includes('PL'),
+      null,
+      { timeout: 6000 }
+    );
+
+    // Switch to LaTeX Source view, apply valid + recursive macro together
+    await wsPage.click('#elm-math-fixer-workspace [data-macro-view="source"]');
+    await wsPage.fill(
+      '#elm-math-fixer-workspace .elm-mf-macro-source',
+      '\\newcommand{\\PL}{\\mathrm{PL}}\n\\newcommand{\\R}{\\mathbb{R}}\n\\newcommand{\\bad}{\\bad}\n\\newcommand{\\id}{\\mathrm{id}}'
+    );
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-macros-body .elm-mf-btn-primary');
+    const sourceApplyCheck = await wsPage.evaluate(() => {
+      const statusText = document.querySelector('#elm-math-fixer-workspace .elm-mf-macro-source-status')?.textContent || '';
+      const active = globalThis.ELMMathFixerSettings.getActiveMacroMap();
+      return {
+        statusText,
+        hasPL: active['\\PL'] === '\\mathrm{PL}',
+        hasId: active['\\id'] === '\\mathrm{id}',
+        hasBad: Boolean(active['\\bad'])
+      };
+    });
+    assert(sourceApplyCheck.hasPL && sourceApplyCheck.hasId && !sourceApplyCheck.hasBad,
+      `recursive macro leaked into active map or valid macros dropped: ${JSON.stringify(sourceApplyCheck)}`);
+    assert(sourceApplyCheck.statusText.includes('Recursive'), `expected recursion diagnostic in source status: ${sourceApplyCheck.statusText}`);
+
+    // Switch to Copy Tools tab -> Always show user copy + Always active selection copy with \(\)
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="copy"]');
+    await wsPage.click('#elm-math-fixer-workspace [data-setting="userCopyMode"][data-value="always"]');
+    await wsPage.click('#elm-math-fixer-workspace [data-setting="selectionCopyMode"][data-value="always"]');
+    await wsPage.click('#elm-math-fixer-workspace [data-setting="selectionCopyDelimiters"][data-value="paren"]');
+
+    // Back to chat (also forwards click to an underlying native Back to current chat control if present)
+    await wsPage.evaluate(() => {
+      window.__nativeBackClicked = false;
+      const nb = document.createElement('button');
+      nb.id = 'native-back-btn';
+      nb.textContent = '< Back to current chat';
+      nb.style.cssText = 'position:fixed;left:260px;top:70px;height:30px;';
+      nb.addEventListener('click', () => { window.__nativeBackClicked = true; nb.remove(); });
+      document.querySelector('main').prepend(nb);
+    });
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-ws-back');
+    await wsPage.waitForFunction(
+      () => document.querySelector('#elm-math-fixer-workspace')?.hidden === true && window.__nativeBackClicked === true,
+      null,
+      { timeout: 3000 }
+    );
+
+    await wsPage.click('#elm-math-fixer-toggle');
+    await wsPage.waitForTimeout(300);
+    const generalAlwaysOff = await wsPage.evaluate(() => {
+      const userCopyBtns = document.querySelectorAll('.elm-mf-user-copy').length;
+      const aiP = document.querySelector('#ws-ai-md p');
+      // Even with Fixer Off, test selection copy-tex if any .katex element exists (e.g. ELM native math)
+      const katexSpan = document.createElement('span');
+      katexSpan.className = 'katex';
+      const ann = document.createElement('annotation');
+      ann.setAttribute('encoding', 'application/x-tex');
+      ann.textContent = '\\PL(X)';
+      katexSpan.appendChild(ann);
+      aiP.appendChild(katexSpan);
+      const range = document.createRange();
+      range.selectNodeContents(katexSpan);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.dispatchEvent(ev);
+      katexSpan.remove();
+      return { userCopyBtns, prevented: ev.defaultPrevented, plain: dt.getData('text/plain') };
+    });
+    assert(generalAlwaysOff.userCopyBtns === 1, `expected user copy button preserved when Off in Always mode, got ${generalAlwaysOff.userCopyBtns}`);
+    assert(generalAlwaysOff.prevented && generalAlwaysOff.plain === '\\(\\PL(X)\\)',
+      `expected \\(\\) delimiter selection copy in Always mode when Off, got ${JSON.stringify(generalAlwaysOff)}`);
+
+    // Developer tab + About tab (manual update check) + Esc close + Sidebar click close + Alt+click shared popup
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
+    const devTabText = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace .elm-mf-devbody')?.textContent || '');
+    assert(devTabText.includes('Fixer: Off') && devTabText.includes(`v${manifest.version}`) && devTabText.includes('3 active'),
+      `Developer tab missing upgraded fields: ${devTabText.slice(0, 300)}`);
+
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="about"]');
+    const aboutBefore = await wsPage.evaluate(() => {
+      const panel = document.querySelector('#elm-math-fixer-workspace .elm-mf-ws-tabpanel');
+      const links = Array.from(panel?.querySelectorAll('a') || []).map((a) => a.href);
+      return { text: panel?.textContent || '', links };
+    });
+    assert(
+      aboutBefore.text.includes(`v${manifest.version}`) && aboutBefore.text.includes('0.17.0'),
+      `About tab missing version or KaTeX version: ${aboutBefore.text.slice(0, 300)}`
+    );
+    assert(
+      aboutBefore.links.some((href) => href.includes('chromewebstore.google.com/detail/elm-math-fixer/')) &&
+      aboutBefore.links.some((href) => href === 'https://github.com/lambdacdm/ELM-Math-Fixer'),
+      `About tab missing Chrome Web Store or GitHub links: ${JSON.stringify(aboutBefore.links)}`
+    );
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-about-update-row .elm-mf-btn-primary');
+    await wsPage.waitForFunction(
+      () => (document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status')?.textContent || '').includes('v9.9.9'),
+      null,
+      { timeout: 5000 }
+    );
+    const updateStatus = await wsPage.evaluate(() => ({
+      text: document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status')?.textContent || '',
+      downloadHref: document.querySelector('#elm-math-fixer-workspace .elm-mf-update-status a')?.href || ''
+    }));
+    assert(
+      updateStatus.text.includes('Update available: v9.9.9') &&
+      updateStatus.downloadHref === 'https://github.com/lambdacdm/ELM-Math-Fixer/releases/tag/v9.9.9',
+      `About update check did not render expected v9.9.9 status: ${JSON.stringify(updateStatus)}`
+    );
+
+    await wsPage.keyboard.press('Escape');
+    const closedOnEsc = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace').hidden === true);
+    assert(closedOnEsc, 'Escape key did not close workspace');
+
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    // Test clicking an Angular-style non-button sibling node inside sidebar
+    await wsPage.evaluate(() => {
+      const divNav = document.createElement('div');
+      divNav.id = 'angular-div-nav-item';
+      divNav.textContent = 'Custom Angular Item';
+      divNav.style.cssText = 'height:40px;padding:0 20px;';
+      document.querySelector('#native-prompts').parentElement.appendChild(divNav);
+    });
+    await wsPage.click('#angular-div-nav-item');
+    const closedOnDivSidebar = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace').hidden === true);
+    assert(closedOnDivSidebar, 'clicking an arbitrary sidebar sibling div did not close workspace');
+
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    await wsPage.click('#model-guide');
+    const closedOnSidebar = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace').hidden === true);
+    assert(closedOnSidebar, 'clicking another sidebar item did not close workspace');
+
+    await wsPage.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
+    const altPopupText = await wsPage.evaluate(() => {
+      const p = document.querySelector('#elm-math-fixer-dev-panel');
+      return p && !p.hidden ? (p.querySelector('.elm-mf-devbody')?.textContent || '') : '';
+    });
+    assert(altPopupText.includes('Fixer: Off') && altPopupText.includes('3 active'),
+      `Alt+click floating popup did not show shared updated diagnostics: ${altPopupText.slice(0, 300)}`);
+    await wsPage.close();
+
+    console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');
   } finally {
     await browser.close();
   }
