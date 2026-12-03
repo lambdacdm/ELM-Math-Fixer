@@ -50,7 +50,9 @@
   // ---- math oracle: the bundled KaTeX is the only standard ----
 
   const DOC_STRICT = (code) =>
-    (code === 'unicodeTextInMathMode' || code === 'newLineInDisplayMode' ? 'ignore' : 'error');
+    (code === 'unicodeTextInMathMode' || code === 'newLineInDisplayMode' || code === 'symbolNotInFont'
+      ? 'ignore'
+      : 'error');
 
   function normalizeMathBody(body) {
     const mathCore = globalThis.ELMMathFixerCore;

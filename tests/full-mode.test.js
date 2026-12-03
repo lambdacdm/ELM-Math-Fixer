@@ -9,6 +9,7 @@ const { chromium } = require('playwright-core');
 
 const repoRoot = path.resolve(__dirname, '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
+const bundledKatexVersion = require(path.join(repoRoot, 'katex', 'katex.min.js')).version;
 
 function findPlaywrightChrome() {
   const bases = [
@@ -489,7 +490,7 @@ async function setupPage(browser, apiHandler) {
         hasTable: Boolean(fixture.querySelector('.elm-math-full-doc table')),
         hasList: Boolean(fixture.querySelector('.elm-math-full-doc ul')),
         foreignClasses: classes.filter((one) =>
-          !/^(katex|katex-display|katex-mathml|katex-html|base|strut|vlist|vlist-r|vlist-s|vlist-t|vlist-t2|sizing|pstrut|mord|mop|mbin|mrel|mopen|mclose|mpunct|minner|mspace|mtight|delimsizing|reset-size6|size3|mathnormal|mathrm|mathbb|mathcal|boldsymbol|amsrm|mainrm|mainit|mainbf|textit|textbf|mfrac|msupsub|msubsup|delimcenter|sizingreset|language-latex)$/.test(one)),
+          !/^(katex|katex-display|katex-mathml|katex-html|katex-accent|katex-base|katex-fix|katex-hdashline|katex-hline|katex-inner|katex-newline|katex-overlay|katex-overline|katex-root|katex-rule|katex-sizing|katex-smash|katex-sout|katex-stretchy|katex-strut|katex-tag|katex-thinbox|katex-underline|katex-vbox|reflectbox|base|strut|vlist|vlist-r|vlist-s|vlist-t|vlist-t2|sizing|pstrut|mord|mop|mbin|mrel|mopen|mclose|mpunct|minner|mspace|mtight|delimsizing|reset-size6|size3|mathnormal|mathrm|mathbb|mathcal|boldsymbol|amsrm|mainrm|mainit|mainbf|textit|textbf|mfrac|msupsub|msubsup|delimcenter|sizingreset|language-latex)$/.test(one)),
         footerIntact: document.querySelector('#doc-footer a')?.getAttribute('href'),
         footerOutside: !document.querySelector('#doc-footer')?.closest('.elm-math-full-doc'),
         foreignDoc: document.querySelectorAll('#doc-foreign .elm-math-full-doc').length,
@@ -2126,7 +2127,8 @@ async function setupPage(browser, apiHandler) {
     });
     assert(
       aboutCheck.text.includes(`v${manifest.version}`) &&
-      aboutCheck.text.includes('0.17.0') &&
+      bundledKatexVersion === '0.19.1' &&
+      aboutCheck.text.includes(bundledKatexVersion) &&
       aboutCheck.text.includes('Local / Unpacked (manual updates)'),
       `About tab missing version, KaTeX, or install source: ${aboutCheck.text.slice(0, 300)}`
     );

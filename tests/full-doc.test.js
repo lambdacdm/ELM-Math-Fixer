@@ -242,4 +242,18 @@ check('inline-code-wrapped-math', 'Code `$x^2$` and literal ``$y$`` and plain `x
   passed++;
 }
 
+// 37. KaTeX 0.18/0.19 features (\mapsfrom, \reflectbox, braced delimsizing, trailing \\ in aligned)
+// render cleanly without katex-error.
+check(
+  'katex-019-features',
+  '$a \\mapsfrom b$, $\\reflectbox{x}$, $\\bigl{(}x\\bigr{)}$, and $$\\begin{aligned}x &= 1 \\\\ \\end{aligned}$$.',
+  (html) =>
+    html.includes('class="katex"') &&
+    html.includes('reflectbox') &&
+    html.includes('katex-display') &&
+    !html.includes('katex-error') &&
+    !html.includes('$a \\mapsfrom b$') &&
+    html.includes('<annotation encoding="application/x-tex">a \\mapsfrom b</annotation>')
+);
+
 console.log(`Full-doc tests passed: ${passed} cases.`);
