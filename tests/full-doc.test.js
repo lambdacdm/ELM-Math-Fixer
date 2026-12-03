@@ -8,6 +8,7 @@ function assert(condition, message) {
 }
 
 globalThis.katex = require(path.join(__dirname, '..', 'katex', 'katex.min.js'));
+require(path.join(__dirname, '..', 'math-core.js'));
 require(path.join(__dirname, '..', 'full-math.js'));
 require(path.join(__dirname, '..', 'full-doc.js'));
 
@@ -121,5 +122,53 @@ check('screenshot', '在这个 category 上取 $$\\omega_{\\mathrm{dR}}(V)$$\n\n
   (html.match(/katex-display/g) || []).length === 2 &&
   html.includes('katex') && !html.includes('$$') &&
   !/<p>[^<]*<div>/.test(html) && !/<h[1-6]>[^<]*<div>/.test(html));
+
+// 21. Asterisks inside math must not become <em>/<strong> across or inside annotations.
+check('math-stars', 'Dual $V^*$ and $W^*$ end. Also $V^{**} \\cong W^{**}$ and $a * b * c$.', (html) =>
+  !/<annotation[^>]*>[\s\S]*?<(em|strong|del)>/.test(html) &&
+  !html.includes('<em> and </em>') &&
+  (html.match(/class="katex"/g) || []).length === 4);
+
+// 22. Underscores and stars inside link URLs must not become emphasis tags.
+check('link-url-underscores', 'Link [doc _note_](https://example.com/a__b__c/d*e*f) end.', (html) =>
+  html.includes('<a href="https://example.com/a__b__c/d*e*f">doc <em>note</em></a>') &&
+  !/href="[^"]*<(em|strong)>/.test(html));
+
+// 23. CJK text inside math renders cleanly (not rejected by strict mode).
+check('cjk-in-math', '概率 $P(事件A) = 0.5$ 成立。', (html) =>
+  html.includes('katex') && !html.includes('$P(事件A)'));
+
+// 24. Undefined commands render via KaTeX in red upright text (no katex-error).
+check('unknown-cmd-red', '未知命令 $\\Ext^1(A, B)$ 结束。', (html) =>
+  html.includes('katex') && html.includes('#cc0000') && !html.includes('katex-error') && !html.includes('$\\Ext'));
+
+// 25. Doubled backslashes in raw Markdown are normalized before KaTeX rendering.
+check('double-backslash-raw', '分数 $$\\\\frac{1}{2}$$ 集合 $\\\\{x \\\\in A\\\\}$ 结束。', (html) =>
+  html.includes('<mfrac>') && !html.includes('linebreak="newline"') && (html.match(/class="katex"/g) || []).length === 2);
+
+// 26. Indented display math inside an ordered list stays inside <li> (no <pre><code>).
+check('list-indented-math', '1. First:\n\n    $$x = 1$$\n\n2. Second:', (html) =>
+  (html.match(/<ol>/g) || []).length === 1 &&
+  (html.match(/<li>/g) || []).length === 2 &&
+  html.includes('katex-display') &&
+  !html.includes('<pre>') && !html.includes('<code>'));
+
+// 27. $0$ and $1$ inline math keeps parity and bolding intact (Ihara formula).
+check('ihara-numeric-math', [
+  '核心是：**绕 $0$ 的生成元直接取 cyclotomic 次幂；绕 $1$ 的生成元除了取同样的次幂，还要做一次共轭。** 这次共轭正是 full $U$ 和 $U_{\\mathrm{PL}}$ 的区别。',
+  '',
+  '令 $x_0$ 是基于 $b_0$ 的绕 $0$ 惯性生成元，$\\tau_1$ 是基于 $b_1$ 的绕 $1$ 惯性生成元。取由实区间 $(0, 1)$ 给出的标准路径 $\\alpha: b_0 \\to b_1$。'
+].join('\n'), (html) => {
+  const outsideMath = html.replace(/<math[\s\S]*?<\/math>/g, '');
+  return html.includes('<strong>') &&
+    !html.includes('$') &&
+    !outsideMath.includes('\\tau_1') &&
+    !outsideMath.includes('\\alpha') &&
+    (html.match(/class="katex"/g) || []).length === 12;
+});
+
+// 28. Stray $ around pure CJK prose must not render prose as KaTeX.
+check('stray-cjk-prose', '前缀 $ 的生成元直接取 cyclotomic 次幂；绕 $ 后缀', (html) =>
+  !html.includes('class="katex"') && html.includes('的生成元直接取'));
 
 console.log(`Full-doc tests passed: ${passed} cases.`);

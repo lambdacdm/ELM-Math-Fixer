@@ -753,6 +753,121 @@ async function setupPage(browser, apiHandler) {
     assert(tinyResult.blocks === 0, 'tiny reply must not trigger whole-container math-only block');
     await tinyPage.close();
 
+    // Case 9: Fast -> Full transition + re-scan with new reply + full-doc edge
+    // cases (stars in math, CJK in math, unknown cmd in red, list-indented display math).
+    const TRANSITION_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+<main id="chat-main">
+  <section class="markdown" id="trans-fixture">
+    <p>中文过渡测试甲乙丙丁长散文 Dual $V^*$ and $W^*$ end.</p>
+    <p>概率 $P(事件A) = 0.5$ 未知 $\\Ext^1(A, B)$ 结束</p>
+    <ol><li>First:<pre><code>$$x_1 = 1$$</code></pre></li><li>Second</li></ol>
+  </section>
+</main>
+</body></html>`;
+    const TRANSITION_RAW = [
+      '中文过渡测试甲乙丙丁长散文 Dual $V^*$ and $W^*$ end.',
+      '',
+      '概率 $P(事件A) = 0.5$ 未知 $\\Ext^1(A, B)$ 结束',
+      '',
+      '1. First:',
+      '',
+      '    $$x_1 = 1$$',
+      '',
+      '2. Second'
+    ].join('\n');
+    const SECOND_RAW = '第二条消息中文指纹甲乙丙丁很长很长 $z_9$ 结束';
+    let transReplies = [
+      { reply: TRANSITION_RAW, id: 'tr-1', replyType: 'assistant', modelId: 'm', timestamp: 1 }
+    ];
+    const transPage = await browser.newPage();
+    await transPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-trans', reply: transReplies })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: TRANSITION_HTML });
+    });
+    await transPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerMode', 'fast');
+    });
+    await transPage.goto('https://elm.edina.ac.uk/c/test-trans');
+    await loadContentScripts(transPage);
+    await transPage.waitForFunction(
+      () => document.querySelectorAll('#trans-fixture .elm-math-rescued-wrapper').length > 0,
+      null,
+      { timeout: 15000 }
+    );
+    // Switch Fast -> Full via UI click.
+    await transPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="full"]').click());
+    await transPage.waitForFunction(
+      () => {
+        const key = globalThis.ELMMathFixerRaw?.getCacheKey();
+        return key != null && document.querySelector('#trans-fixture')?.dataset.fullGen === key;
+      },
+      null,
+      { timeout: 15000 }
+    );
+    await transPage.waitForTimeout(400);
+    const transFull = await transPage.evaluate(() => {
+      const doc = document.querySelector('#trans-fixture > .elm-math-full-doc');
+      return {
+        docCount: document.querySelectorAll('#trans-fixture > .elm-math-full-doc').length,
+        emCount: doc?.querySelectorAll('em').length || 0,
+        preCount: doc?.querySelectorAll('pre').length || 0,
+        katexCount: doc?.querySelectorAll('.katex').length || 0,
+        katexErrorCount: doc?.querySelectorAll('.katex-error').length || 0,
+        hasRedExt: Boolean(doc && doc.innerHTML.includes('#cc0000')),
+        tex: Array.from(doc?.querySelectorAll('annotation[encoding="application/x-tex"]') || [])
+          .map((n) => n.textContent || '').join('|')
+      };
+    });
+    assert(transFull.docCount === 1, `Fast->Full failed to rebuild doc: ${transFull.docCount}`);
+    assert(transFull.emCount === 0, `Dual $V^*$ and $W^*$ wrongly created <em>: ${transFull.emCount}`);
+    assert(transFull.preCount === 0, `List indented math wrongly created <pre>: ${transFull.preCount}`);
+    assert(transFull.katexCount === 5, `Expected 5 KaTeX formulas in doc, got ${transFull.katexCount}`);
+    assert(transFull.katexErrorCount === 0, `Unexpected katex-error in doc: ${transFull.katexErrorCount}`);
+    assert(transFull.hasRedExt, 'Undefined command \\Ext did not render in red upright text');
+    assert(transFull.tex.includes('V^*') && transFull.tex.includes('W^*') && transFull.tex.includes('x_1 = 1'),
+      `Missing expected TeX annotations: ${transFull.tex}`);
+
+    // Append a second message and force-rescan: first message must keep pairing
+    // cleanly without doubled-annotation score drop.
+    transReplies = [
+      { reply: TRANSITION_RAW, id: 'tr-1', replyType: 'assistant', modelId: 'm', timestamp: 1 },
+      { reply: SECOND_RAW, id: 'tr-2', replyType: 'assistant', modelId: 'm', timestamp: 2 }
+    ];
+    await transPage.evaluate(() => {
+      const sec = document.createElement('section');
+      sec.className = 'markdown';
+      sec.id = 'trans-second';
+      sec.innerHTML = '<p>第二条消息中文指纹甲乙丙丁很长很长 $z_9$ 结束</p>';
+      document.querySelector('#chat-main').appendChild(sec);
+      globalThis.ELMMathFixerRuntime.scan([document], true, { rawForce: true });
+    });
+    await transPage.waitForFunction(
+      () => {
+        const key = globalThis.ELMMathFixerRaw?.getCacheKey();
+        return key != null &&
+          document.querySelector('#trans-fixture')?.dataset.fullGen === key &&
+          document.querySelector('#trans-second')?.dataset.fullGen === key;
+      },
+      null,
+      { timeout: 15000 }
+    );
+    const afterAppend = await transPage.evaluate(() => ({
+      firstDocs: document.querySelectorAll('#trans-fixture > .elm-math-full-doc').length,
+      secondDocs: document.querySelectorAll('#trans-second > .elm-math-full-doc').length,
+      degraded: document.querySelector('#elm-math-fixer-toggle')?.dataset.degraded
+    }));
+    assert(afterAppend.firstDocs === 1 && afterAppend.secondDocs === 1 && afterAppend.degraded === 'false',
+      `Re-scan after append failed: ${JSON.stringify(afterAppend)}`);
+    await transPage.close();
+
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild.');
   } finally {
     await browser.close();

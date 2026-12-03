@@ -156,6 +156,17 @@
   // two overlapping scans can never interleave: the later run always builds
   // its DOM model after the earlier one finished (and sees its stamp).
   let fullChain = Promise.resolve();
+  let pendingFullWork = 0;
+
+  function restoreFullBeforeFast(container) {
+    if (container?.dataset?.fullGen || container?.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
+      try {
+        FULL?.restoreContainerFull?.(container);
+      } catch {
+        // Best-effort teardown before fast fallback.
+      }
+    }
+  }
 
   // Full mode: raw-anchored replacement wins wherever the raw reply pairs;
   // containers without raw fall back to the fast heuristic pipeline and flag
@@ -190,14 +201,19 @@
       UI.setFullDegraded?.(true);
       return;
     }
+    pendingFullWork++;
+    const finishFullWork = () => {
+      pendingFullWork = Math.max(0, pendingFullWork - 1);
+    };
     ensure.then((cache) => {
-      fullChain = fullChain.then(() => {
+      const work = fullChain.then(() => {
         runUnobserved(() => {
           if (location.href !== scanUrl) return;
           if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
         if (!cache) {
           jobs.forEach(({ container, roots: affectedRoots }) => {
             if (!container.isConnected) return;
+            restoreFullBeforeFast(container);
             processContainer(container, affectedRoots);
           });
           recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
@@ -267,6 +283,7 @@
             if (FULLDOC?.hasForeignContent?.(container)) {
               entry.foreign = true;
               entry.engine = 'fast-foreign';
+              restoreFullBeforeFast(container);
               processContainer(container, null);
               decisions.push(entry);
               return;
@@ -290,18 +307,21 @@
                 } else if (status === 'no-math') {
                   entry.engine = 'gaps-no-op';
                 } else {
+                  restoreFullBeforeFast(container);
                   processContainer(container, null);
                   entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
                   degraded = true;
                 }
               } catch (error) {
                 warn('full-mode repair failed, falling back to fast:', error);
+                restoreFullBeforeFast(container);
                 processContainer(container, null);
                 entry.engine = 'fast-fallback';
                 degraded = true;
               }
             }
           } else {
+            restoreFullBeforeFast(container);
             processContainer(container, null);
             degraded = true;
           }
@@ -311,6 +331,8 @@
         UI.setFullDegraded?.(degraded);
         });
       });
+      fullChain = work;
+      return work;
     }).catch((error) => {
       if (location.href !== scanUrl) return;
       if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
@@ -319,11 +341,12 @@
       runUnobserved(() => {
         jobs.forEach(({ container }) => {
           if (!container.isConnected) return;
+          restoreFullBeforeFast(container);
           processContainer(container, null);
         });
       });
       UI.setFullDegraded?.(true);
-    });
+    }).finally(finishFullWork);
   }
 
   let debounceTimer = null;
@@ -392,7 +415,8 @@
 
   function isScanSettled() {
     return debounceTimer === null && settleTimer === null &&
-      pendingScanRoots.size === 0 && !pendingSettleScan && !pendingFullScan;
+      pendingScanRoots.size === 0 && !pendingSettleScan && !pendingFullScan &&
+      pendingFullWork === 0;
   }
 
   function runWhenScanSettled(callback) {

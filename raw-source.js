@@ -18,6 +18,7 @@
   const REPLY_TEXT_FIELDS = ['reply', 'content', 'text', 'markdown'];
   const MAX_EMBEDDED_ENTRIES = 500;
   const MAX_EMBEDDED_BYTES = 2000000;
+  const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-native-brace-original, .elm-math-code-original';
 
   let cache = null; // { href, chatId, replies, fetchedAt }
   let inflight = null;
@@ -142,18 +143,72 @@
     return out;
   }
 
-  function fingerprintText(text) {
-    const compact = String(text || '').replace(/\s+/g, '');
-    const runs = compact.match(/[一-鿿]{4,}/g) || [];
-    const fullCjk = runs.slice(0, 3).join('');
-    const noMath = String(text || '').replace(
+  function stripMarkdownForFingerprint(text) {
+    const lines = String(text || '').split(/\r?\n/).map((line) => {
+      let s = line.replace(/^\s*(?:>\s?)+/, '');
+      if (/^\s*#{1,6}\s+/.test(s)) {
+        s = s.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '');
+      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(s)) {
+        s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
+      } else if (/^\s*([*_-])\1{2,}\s*$/.test(s) || /^\s*={3,}\s*$/.test(s)) {
+        s = '';
+      } else if (/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(s)) {
+        s = '';
+      }
+      if (/^\s*\|.*\|\s*$/ .test(s)) {
+        s = s.replace(/\|/g, ' ');
+      }
+      return s;
+    });
+    let s = lines.join('\n');
+    s = s.replace(/!\[([^\]]*)\]\([^)\n]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1');
+    s = s.replace(/<(https?:\/\/[^<>\s]+)>/g, '$1');
+    s = s.replace(/`+/g, '');
+    s = s.replace(/\*\*(.+?)\*\*/g, '$1');
+    s = s.replace(/__(.+?)__/g, '$1');
+    s = s.replace(/~~(.+?)~~/g, '$1');
+    s = s.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '$1');
+    s = s.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '$1');
+    s = s.replace(/(?<!\\)\*\*/g, '');
+    s = s.replace(/(?<!\\)~~/g, '');
+    s = s.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+    return s;
+  }
+
+  function stripRawMathSegments(text) {
+    return String(text || '').replace(
       /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g,
       ' '
     ).replace(/\$(?!\$)[^$\r\n]+?\$/g, ' ');
+  }
+
+  function fingerprintText(text) {
+    const source = String(text || '');
+    const compact = source.replace(/\s+/g, '');
+    const runs = compact.match(/[一-鿿]{4,}/g) || [];
+    const fullCjk = runs.slice(0, 3).join('');
+    const noMath = stripMarkdownForFingerprint(stripRawMathSegments(source));
+    const mathSplitter = /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\$)[^$\r\n]+?\$/g;
+    const proseChunks = [];
+    let last = 0;
+    let m;
+    while ((m = mathSplitter.exec(source)) !== null) {
+      if (m.index > last) {
+        const chunk = stripMarkdownForFingerprint(source.slice(last, m.index)).replace(/\s+/g, '');
+        if (chunk.length >= 12) proseChunks.push(chunk);
+      }
+      last = m.index + m[0].length;
+      if (proseChunks.length >= 6) break;
+    }
+    if (proseChunks.length < 6 && last < source.length) {
+      const chunk = stripMarkdownForFingerprint(source.slice(last)).replace(/\s+/g, '');
+      if (chunk.length >= 12) proseChunks.push(chunk);
+    }
     return {
       cjk: fullCjk.slice(0, 60),
       fullCjk,
-      head: noMath.replace(/\s+/g, '').slice(0, 80)
+      head: noMath.replace(/\s+/g, '').slice(0, 80),
+      proseChunks: proseChunks.slice(0, 6)
     };
   }
 
@@ -163,7 +218,7 @@
   // anchor): they count only when both sides carry enough prose to be
   // distinctive. Short-head mutual includes score below the match threshold
   // so they fall back to local heuristics instead of risking a false pairing.
-  function scoreContainerAgainstReply(containerText, fp) {
+  function scoreContainerAgainstReply(containerText, fp, containerProseText) {
     const compact = String(containerText || '').replace(/\s+/g, '');
     if (!compact) return 0;
     if (fp.cjk) {
@@ -172,9 +227,29 @@
       const containerFp = fingerprintText(compact);
       if (containerFp.cjk && fp.cjk.slice(0, 24) === containerFp.cjk.slice(0, 24)) return 90;
     }
-    if (fp.head && (compact.includes(fp.head) || fp.head.includes(compact.slice(0, 80)))) {
-      const strong = fp.head.length >= 40 && compact.length >= 40;
+    const proseCompact = stripRawMathSegments(
+      containerProseText !== undefined && containerProseText !== null ? containerProseText : containerText
+    ).replace(/\s+/g, '');
+    if (
+      fp.head &&
+      (compact.includes(fp.head) ||
+        fp.head.includes(compact.slice(0, 80)) ||
+        (proseCompact && (proseCompact.includes(fp.head) || fp.head.includes(proseCompact.slice(0, 80)))))
+    ) {
+      const strong = fp.head.length >= 40 && Math.max(compact.length, proseCompact.length) >= 40;
       return strong ? 60 : 45;
+    }
+    if (Array.isArray(fp.proseChunks) && fp.proseChunks.length > 0 && compact.length >= 40) {
+      let cursor = 0;
+      let matchedChars = 0;
+      for (const chunk of fp.proseChunks) {
+        const pos = compact.indexOf(chunk, cursor);
+        if (pos !== -1) {
+          matchedChars += chunk.length;
+          cursor = pos + chunk.length;
+          if (matchedChars >= 40) return 60;
+        }
+      }
     }
     return 0;
   }
@@ -373,10 +448,12 @@
         : [];
       const sources = [];
       Array.from(nodes).forEach((node) => {
+        if (node.closest?.(HIDDEN_BACKUP_SELECTOR)) return;
         if (node.textContent) sources.push(node.textContent);
       });
       if (sources.length === 0 && container && container.querySelectorAll) {
         Array.from(container.querySelectorAll('.katex')).forEach((node) => {
+          if (node.closest?.(HIDDEN_BACKUP_SELECTOR)) return;
           const latex = node.dataset && node.dataset.copytexLatex;
           if (latex) sources.push(latex);
         });
@@ -405,15 +482,42 @@
     }
   }
 
-  function scorePair(containerText, domMath, reply) {
-    const fp = scoreContainerAgainstReply(containerText, reply);
+  function scorePair(containerText, domMath, reply, containerProseText) {
+    const fp = scoreContainerAgainstReply(containerText, reply, containerProseText);
     const math = multisetJaccard(domMath, reply.mathCounts) * 0.9;
     return { fp, math, combined: Math.max(fp, math) };
   }
 
   function safeContainerText(container) {
     try {
+      if (
+        typeof container?.cloneNode === 'function' &&
+        typeof container?.querySelector === 'function' &&
+        container.querySelector(HIDDEN_BACKUP_SELECTOR)
+      ) {
+        const clone = container.cloneNode(true);
+        clone.querySelectorAll?.(HIDDEN_BACKUP_SELECTOR).forEach((node) => node.remove());
+        return clone.textContent || '';
+      }
       return container.textContent || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function safeContainerProseText(container) {
+    try {
+      const selector = `${HIDDEN_BACKUP_SELECTOR}, .katex, .katex-display`;
+      if (
+        typeof container?.cloneNode === 'function' &&
+        typeof container?.querySelector === 'function' &&
+        container.querySelector(selector)
+      ) {
+        const clone = container.cloneNode(true);
+        clone.querySelectorAll?.(selector).forEach((node) => node.remove());
+        return clone.textContent || '';
+      }
+      return safeContainerText(container);
     } catch {
       return '';
     }
@@ -454,6 +558,7 @@
   function bestSingleMatch(container) {
     const text = safeContainerText(container);
     if (!text.trim()) return { reply: null, score: 0, fpScore: 0, mathScore: 0 };
+    const proseText = safeContainerProseText(container);
     const domMath = domMathCounts(container);
     let best = null;
     let bestScore = 0;
@@ -461,7 +566,7 @@
     let bestMath = 0;
     for (const reply of cache.replies) {
       if (!reply.raw) continue;
-      const scored = scorePair(text, domMath, reply);
+      const scored = scorePair(text, domMath, reply, proseText);
       if (scored.combined > bestScore) {
         bestScore = scored.combined;
         bestFp = scored.fp;
@@ -582,10 +687,11 @@
   function alignContainersToReplies(containers, replies) {
     const scored = containers.map((container) => {
       const text = safeContainerText(container);
+      const proseText = safeContainerProseText(container);
       const domMath = domMathCounts(container);
       return replies.map((reply) => {
         if (!reply.raw) return { fp: 0, math: 0, combined: 0 };
-        return scorePair(text, domMath, reply);
+        return scorePair(text, domMath, reply, proseText);
       });
     });
     const n = containers.length;

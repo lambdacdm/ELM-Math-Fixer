@@ -1526,7 +1526,9 @@
           pinnedToTop: el.scrollTop <= TOP_PIN_TOLERANCE_PX
         };
       });
-    return { anchor, scrollers };
+    const anchorContainer = anchor.closest?.('markdown, .markdown, .markdown-container, .response-ai, .message-content') || null;
+    const anchorText = (anchor.textContent || '').replace(/\s+/g, '').slice(0, 32);
+    return { anchor, scrollers, anchorContainer, anchorText };
   }
 
   function restoreScrollAnchor(saved) {
@@ -1534,15 +1536,35 @@
     let anchor = saved.anchor;
     if (!anchor.isConnected || (anchor.getBoundingClientRect().height === 0)) {
       let found = null;
-      let cursor = anchor.isConnected ? anchor : (anchor.previousElementSibling || anchor.parentElement);
-      for (let step = 0; step < 24 && cursor; step++) {
-        if (cursor !== anchor && cursor.isConnected &&
-            cursor.getBoundingClientRect().height > 0 &&
-            (cursor.matches(SCROLL_ANCHOR_SELECTOR) || cursor.querySelector?.(SCROLL_ANCHOR_SELECTOR))) {
-          found = cursor.matches(SCROLL_ANCHOR_SELECTOR) ? cursor : cursor.querySelector(SCROLL_ANCHOR_SELECTOR);
-          break;
+      const fullHolder = anchor.closest?.('.elm-math-full-original') || null;
+      const fullDoc = saved.anchorContainer?.isConnected
+        ? saved.anchorContainer.querySelector?.(':scope > .elm-math-full-doc')
+        : null;
+      if (fullDoc && fullDoc.getBoundingClientRect().height > 0) {
+        const candidates = Array.from(fullDoc.querySelectorAll(SCROLL_ANCHOR_SELECTOR)).filter(
+          (el) => el.isConnected && el.getBoundingClientRect().height > 0
+        );
+        if (saved.anchorText && saved.anchorText.length >= 6) {
+          found = candidates.find((el) => (el.textContent || '').replace(/\s+/g, '').includes(saved.anchorText)) || null;
         }
-        cursor = cursor.nextElementSibling || (cursor.parentElement && cursor.parentElement.closest(SCROLL_ANCHOR_SELECTOR));
+        if (!found) found = candidates[0] || null;
+      }
+      if (!found && fullHolder && fullHolder.nextElementSibling?.getBoundingClientRect().height > 0) {
+        const next = fullHolder.nextElementSibling;
+        if (next.matches?.(SCROLL_ANCHOR_SELECTOR)) found = next;
+        else found = next.querySelector?.(SCROLL_ANCHOR_SELECTOR) || next;
+      }
+      if (!found) {
+        let cursor = anchor.isConnected ? anchor : (anchor.previousElementSibling || anchor.parentElement);
+        for (let step = 0; step < 24 && cursor; step++) {
+          if (cursor !== anchor && cursor.isConnected &&
+              cursor.getBoundingClientRect().height > 0 &&
+              (cursor.matches(SCROLL_ANCHOR_SELECTOR) || cursor.querySelector?.(SCROLL_ANCHOR_SELECTOR))) {
+            found = cursor.matches(SCROLL_ANCHOR_SELECTOR) ? cursor : cursor.querySelector(SCROLL_ANCHOR_SELECTOR);
+            break;
+          }
+          cursor = cursor.nextElementSibling || (cursor.parentElement && cursor.parentElement.closest(SCROLL_ANCHOR_SELECTOR));
+        }
       }
       if (found) anchor = found;
       else return;

@@ -133,11 +133,21 @@
         const closing = match.index + segment.length - 1;
         if (isEscapedAtLocal(text, match.index) || isEscapedAtLocal(text, closing)) { reject(); continue; }
         body = original.slice(1, -1);
-        if (!body.trim()) { reject(); continue; }
-        // Currency guard: `$5`, `$1,000` are prices, not math.
-        if (/^\s*\d[\d.,]*\s*$/.test(body)) { reject(); continue; }
+        const trimmedBody = body.trim();
+        if (!trimmedBody) { reject(); continue; }
+        // Currency / stray-dollar guard: keep valid numeric math like `$0$`, `$1$`,
+        // while rejecting `$5 and $10` / `$1$2` (digit-follow) and stray price
+        // prefixes followed by prose before a real formula (e.g. `$5，公式 $x$`).
         const following = text[match.index + segment.length] || '';
-        if (/^\d/.test(body.trim()) && /^\d/.test(following)) { reject(); continue; }
+        if (/^\d/.test(trimmedBody) && /^\d/.test(following)) { reject(); continue; }
+        if (
+          /^\d[\d.,]*(?:\s|[，。；：！？,.;:!?])/.test(body) &&
+          (/\s$/.test(body) || /[\u4e00-\u9fff]/.test(body)) &&
+          !/[\\^_=<>+\-*/|{}]/.test(body)
+        ) {
+          reject();
+          continue;
+        }
         kind = 'math';
         display = false;
       }

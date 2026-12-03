@@ -48,20 +48,61 @@
 
   // ---- math oracle: the bundled KaTeX is the only standard ----
 
+  const DOC_STRICT = (code) =>
+    (code === 'unicodeTextInMathMode' || code === 'newLineInDisplayMode' ? 'ignore' : 'error');
+
+  function normalizeMathBody(segmentText, body) {
+    const mathCore = globalThis.ELMMathFixerCore;
+    if (
+      mathCore &&
+      typeof mathCore.normalizeMathBackslashes === 'function' &&
+      typeof mathCore.getMathSegmentDetails === 'function'
+    ) {
+      try {
+        const normalized = mathCore.normalizeMathBackslashes(String(segmentText || ''));
+        return mathCore.getMathSegmentDetails(normalized).body;
+      } catch {
+        return body;
+      }
+    }
+    return body;
+  }
+
   function oracleRenderable(body, displayMode) {
     const katex = getKatex();
     if (!katex || typeof katex.renderToString !== 'function') return false;
-    try {
-      katex.renderToString(body, { throwOnError: true, strict: 'error', output: 'html', displayMode });
-      return true;
-    } catch {
+    // Never render a pure CJK prose sentence (no LaTeX or math syntax) as math
+    // even if a stray `$` happened to wrap it.
+    if (/[\u4e00-\u9fff]/.test(body) && !/[\\^_=<>+\-*/|{}()[\]]/.test(body)) {
       return false;
     }
+    const mathCore = globalThis.ELMMathFixerCore;
+    if (mathCore && typeof mathCore.validateWithLiteralUnknownCommands === 'function') {
+      return mathCore.validateWithLiteralUnknownCommands(body, { displayMode, strict: DOC_STRICT }).ok;
+    }
+    const macros = {};
+    for (let attempt = 0; attempt < 16; attempt++) {
+      try {
+        katex.renderToString(body, {
+          throwOnError: true,
+          strict: DOC_STRICT,
+          output: 'mathml',
+          displayMode,
+          macros
+        });
+        return true;
+      } catch (error) {
+        const cmd = String(error?.message || '').match(/Undefined control sequence:\s*(\\[A-Za-z]+)/)?.[1];
+        if (!cmd || macros[cmd]) return false;
+        macros[cmd] = `\\mathord{\\backslash\\mathrm{${cmd.slice(1)}}}`;
+      }
+    }
+    return false;
   }
 
   function oracleRender(body, displayMode) {
     const katex = getKatex();
-    return katex.renderToString(body, { throwOnError: false, displayMode });
+    return katex.renderToString(body, { throwOnError: false, strict: 'ignore', displayMode });
   }
 
   // ---- placeholder pipeline (pure, node-testable) ----
@@ -132,38 +173,51 @@
     return restoreEscapes(out, stash);
   }
 
+  function applyInlineEmphasis(html) {
+    let out = String(html);
+    out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/__(.+?)__/g, '<strong>$1</strong>');
+    out = out.replace(/~~(.+?)~~/g, '<del>$1</del>');
+    out = out.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '<em>$1</em>');
+    out = out.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '<em>$1</em>');
+    return out;
+  }
+
   function renderInlineRich(segment, mathByIndex, fenceByIndex) {
     let html = escapeHtml(segment);
+    const tagStash = [];
+    const stashTag = (tagHtml) => {
+      const token = MARK0 + 'T' + tagStash.length + MARK1;
+      tagStash.push(tagHtml);
+      return token;
+    };
     // Images (http/https/relative only).
     html = html.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+&quot;[^&]*?&quot;)?\s*\)/g, (whole, alt, src) => {
       const rawSrc = src.replace(/&amp;/g, '&');
       if (!isSafeUrl(rawSrc)) return whole;
-      return `<img src="${escapeHtml(rawSrc)}" alt="${alt}">`;
+      return stashTag(`<img src="${escapeHtml(rawSrc)}" alt="${alt}">`);
     });
     // Links.
     html = html.replace(/\[([^\]]+)\]\(\s*([^)\s]+)(?:\s+&quot;[^&]*?&quot;)?\s*\)/g, (whole, label, href) => {
       const rawHref = href.replace(/&amp;/g, '&');
       if (!isSafeUrl(rawHref)) return label;
-      return `<a href="${escapeHtml(rawHref)}">${label}</a>`;
+      return stashTag(`<a href="${escapeHtml(rawHref)}">${applyInlineEmphasis(label)}</a>`);
     });
     // Autolinks.
     html = html.replace(/&lt;(https?:[^<>\s]+)&gt;/g, (whole, url) => {
       const rawUrl = url.replace(/&amp;/g, '&');
-      return `<a href="${escapeHtml(rawUrl)}">${escapeHtml(rawUrl)}</a>`;
+      return stashTag(`<a href="${escapeHtml(rawUrl)}">${escapeHtml(rawUrl)}</a>`);
     });
-    // Placeholders: math first, then fences (a fence placeholder inline is
-    // pathological — degrade to inline code of its body).
+    // Strong / emphasis / strike while math, fence, and link tags are opaque
+    // placeholders, so `*`/`_` inside formulas or URLs can never be mangled.
+    html = applyInlineEmphasis(html);
+    html = html.replace(new RegExp(MARK0 + 'T([0-9]+)' + MARK1, 'g'), (whole, index) => tagStash[Number(index)] || '');
+    // Expand math and fence placeholders last.
     html = html.replace(new RegExp(MARK0 + 'M([0-9]+)' + MARK1, 'g'), (whole) => renderInlineMath(whole, mathByIndex));
     html = html.replace(new RegExp(MARK0 + 'F([0-9]+)' + MARK1, 'g'), (whole, index) => {
       const fence = fenceByIndex.get(MARK0 + 'F' + index + MARK1);
       return fence ? `<code>${escapeHtml(fence.body)}</code>` : escapeHtml(whole);
     });
-    // Strong / emphasis / strike (math is already opaque, so _ and * are safe).
-    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/__(.+?)__/g, '<strong>$1</strong>');
-    html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
-    html = html.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '<em>$1</em>');
-    html = html.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '<em>$1</em>');
     return html;
   }
 
@@ -171,6 +225,14 @@
 
   function isFenceTokenLine(line) {
     return new RegExp('^' + MARK0 + 'F[0-9]+' + MARK1 + '$').test(line.trim());
+  }
+
+  function isMathTokenLine(line) {
+    return new RegExp('^' + MARK0 + 'M[0-9]+' + MARK1 + '$').test(line.trim());
+  }
+
+  function isPlaceholderTokenLine(line) {
+    return new RegExp('^' + MARK0 + '[MF][0-9]+' + MARK1 + '$').test(line.trim());
   }
 
   function splitTableRow(line) {
@@ -286,16 +348,19 @@
         continue;
       }
       const indented = line.match(/^(?:    |\t)(.*)$/);
-      if (indented && paragraph.length === 0) {
+      if (indented && paragraph.length === 0 && !isPlaceholderTokenLine(line)) {
         const code = [];
         while (i < lines.length) {
+          if (isPlaceholderTokenLine(lines[i])) break;
           const match = lines[i].match(/^(?:    |\t)(.*)$/);
           if (!match && lines[i].trim()) break;
           code.push(match ? match[1] : '');
           i++;
         }
-        blocks.push({ type: 'code', text: code.join('\n') });
-        continue;
+        if (code.length > 0) {
+          blocks.push({ type: 'code', text: code.join('\n') });
+          continue;
+        }
       }
       paragraph.push(line);
       i++;
@@ -304,21 +369,55 @@
     return blocks;
   }
 
+  function dedentSubLine(rawLine, contentIndent) {
+    if (!rawLine.trim()) return '';
+    if (rawLine.startsWith('\t')) return rawLine.slice(1);
+    const leading = rawLine.match(/^ */)[0].length;
+    return rawLine.slice(Math.min(leading, contentIndent));
+  }
+
   function parseList(lines, start, ctx) {
     const first = lines[start].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
     const ordered = /^\d/.test(first[2]);
+    const startNum = ordered ? Number.parseInt(first[2], 10) : 1;
     const baseIndent = first[1].length;
     const items = [];
+    let currentContentIndent = first[1].length + first[2].length + 1;
     let i = start;
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) {
-        // Blank line: belongs to the list only if followed by an item.
+        // Blank line: belongs to the list if followed by an indented block
+        // under the current item or a sibling list item of the same kind.
         let j = i + 1;
         while (j < lines.length && !lines[j].trim()) j++;
-        const follower = j < lines.length ? lines[j].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/) : null;
-        if (follower && follower[1].length >= baseIndent) {
-          items[items.length - 1].blank = true;
+        if (j >= lines.length) break;
+        const nextLine = lines[j];
+        if (nextLine.search(/\S/) > baseIndent && items.length > 0) {
+          const item = items[items.length - 1];
+          item.blank = true;
+          if (item.subLines.length > 0) item.subLines.push('');
+          i = j;
+          while (i < lines.length) {
+            if (!lines[i].trim()) {
+              let k = i + 1;
+              while (k < lines.length && !lines[k].trim()) k++;
+              if (k < lines.length && lines[k].search(/\S/) > baseIndent) {
+                item.subLines.push('');
+                i = k;
+                continue;
+              }
+              break;
+            }
+            if (lines[i].search(/\S/) <= baseIndent) break;
+            item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
+            i++;
+          }
+          continue;
+        }
+        const follower = nextLine.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+        if (follower && follower[1].length === baseIndent && ordered === /^\d/.test(follower[2])) {
+          if (items.length > 0) items[items.length - 1].blank = true;
           i = j;
           continue;
         }
@@ -327,7 +426,16 @@
       const match = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
       if (!match) {
         if (line.search(/\S/) > baseIndent && items.length > 0) {
-          items[items.length - 1].lines.push(line.trim());
+          const item = items[items.length - 1];
+          const isBlockLine =
+            /^\s*>/.test(line) ||
+            isFenceTokenLine(line) ||
+            isMathTokenLine(line);
+          if (isBlockLine || item.subLines.length > 0) {
+            item.subLines.push(dedentSubLine(line, currentContentIndent));
+          } else {
+            item.lines.push(line.trim());
+          }
           i++;
           continue;
         }
@@ -336,26 +444,22 @@
       const [, indent, marker, text] = match;
       if (indent.length < baseIndent) break;
       if (indent.length > baseIndent) {
-        // Nested list: attach as sub-block lines of the previous item.
         if (items.length === 0) break;
-        const nested = [];
+        const item = items[items.length - 1];
         while (i < lines.length) {
-          const nestedMatch = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
-          if (!nestedMatch || nestedMatch[1].length <= baseIndent) break;
           if (!lines[i].trim()) break;
-          nested.push(lines[i]);
+          if (lines[i].search(/\S/) <= baseIndent) break;
+          item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
           i++;
         }
-        items[items.length - 1].nested = nested;
         continue;
       }
-      const sameKind = ordered === /^\d/.test(marker);
-      if (!sameKind && !(ordered && /^\d/.test(marker)) && !(!ordered && /^[-*+]/.test(marker))) break;
       if (ordered !== /^\d/.test(marker)) break;
-      items.push({ lines: [text], blank: false, nested: null });
+      currentContentIndent = indent.length + marker.length + 1;
+      items.push({ lines: [text], blank: false, subLines: [] });
       i++;
     }
-    return { node: { type: 'list', ordered, items }, nextIndex: i };
+    return { node: { type: 'list', ordered, start: startNum, items }, nextIndex: i };
   }
 
   // A display-math <div> must never sit inside <p>/<h1>-<h6> (invalid
@@ -397,14 +501,15 @@
         return `<blockquote>${renderBlocks(block.children, ctx)}</blockquote>`;
       case 'list': {
         const tag = block.ordered ? 'ol' : 'ul';
+        const openTag = block.ordered && block.start && block.start !== 1 ? `<ol start="${block.start}">` : `<${tag}>`;
         const loose = block.items.some((item) => item.blank);
         const itemsHtml = block.items.map((item) => {
           const inline = item.lines.map((line) => renderInline(line, ctx.mathByIndex, ctx.fenceByIndex)).join('\n');
-          const nested = item.nested ? renderBlocks(parseBlocks(item.nested, ctx), ctx) : '';
-          const body = loose ? `<p>${inline}</p>${nested}` : `${inline}${nested}`;
-          return `<li>${body}</li>`;
+          const sub = item.subLines && item.subLines.length > 0 ? renderBlocks(parseBlocks(item.subLines, ctx), ctx) : '';
+          const head = loose ? liftDisplayBlocks(inline, 'p') : inline;
+          return `<li>${head}${sub}</li>`;
         }).join('');
-        return `<${tag}>${itemsHtml}</${tag}>`;
+        return `${openTag}${itemsHtml}</${tag}>`;
       }
       case 'table': {
         const cell = (text, tag, align) => {
@@ -445,29 +550,32 @@
     items.forEach((item, index) => {
       if (item.kind !== 'math') return;
       const token = MARK0 + 'M' + index + MARK1;
-      if (oracleRenderable(item.body, item.display)) {
+      const normalizedBody = normalizeMathBody(item.text, item.body);
+      if (oracleRenderable(normalizedBody, item.display)) {
         let html = null;
         try {
-          html = oracleRender(item.body, item.display);
+          html = oracleRender(normalizedBody, item.display);
         } catch {
           html = null;
         }
         mathByIndex.set(token, html === null
-          ? { body: item.body, displayMode: item.display, literal: item.text }
-          : { body: item.body, displayMode: item.display, literal: item.text, html });
+          ? { body: normalizedBody, displayMode: item.display, literal: item.text }
+          : { body: normalizedBody, displayMode: item.display, literal: item.text, html });
       } else {
-        mathByIndex.set(token, { body: item.body, displayMode: item.display, literal: item.text });
+        mathByIndex.set(token, { body: normalizedBody, displayMode: item.display, literal: item.text });
       }
     });
     const placeholder = toPlaceholderText(String(raw || ''), items);
     const ctx = { mathByIndex, fenceByIndex, fences };
     const html = renderBlocks(parseBlocks(placeholder.replace(/\r\n?/g, '\n').split('\n'), ctx), ctx);
-    // Safety net: a math placeholder surviving block parsing (should not
-    // happen) resolves exactly like inline resolution.
-    return html.replace(
-      new RegExp(MARK0 + 'M([0-9]+)' + MARK1, 'g'),
-      (whole) => renderInlineMath(whole, mathByIndex)
-    );
+    // Safety net: a math or fence placeholder surviving block parsing resolves
+    // cleanly instead of leaking private-use characters into output.
+    return html
+      .replace(new RegExp(MARK0 + 'M([0-9]+)' + MARK1, 'g'), (whole) => renderInlineMath(whole, mathByIndex))
+      .replace(new RegExp(MARK0 + 'F([0-9]+)' + MARK1, 'g'), (whole) => {
+        const fence = fenceByIndex.get(whole);
+        return fence ? `<code>${escapeHtml(fence.body)}</code>` : escapeHtml(whole);
+      });
   }
 
 

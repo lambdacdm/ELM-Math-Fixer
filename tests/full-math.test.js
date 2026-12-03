@@ -117,4 +117,20 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   );
 }
 
+// 11. Numeric inline math ($0$, $1$) must not be rejected as currency,
+// while stray price prefixes ($5 ... $x$) stay prose.
+{
+  const ihara = '核心是：**绕 $0$ 的生成元直接取 cyclotomic 次幂；绕 $1$ 的生成元除了取同样的次幂，还要做一次共轭。** 这次共轭正是 full $U$ 和 $U_{\\mathrm{PL}}$ 的区别。';
+  const bodies = maths(ihara).map((item) => item.body);
+  assert(
+    JSON.stringify(bodies) === JSON.stringify(['0', '1', 'U', 'U_{\\mathrm{PL}}']),
+    `numeric inline math parity flipped: ${JSON.stringify(bodies)}`
+  );
+  assert(maths('Tickets $5 and $10.').length === 0, 'two currency prices wrongly rendered as math');
+  const cnPrice = maths('价格是 $5，公式 $x$ 成立').map((item) => item.body);
+  assert(JSON.stringify(cnPrice) === JSON.stringify(['x']), `CN price prefix leaked: ${JSON.stringify(cnPrice)}`);
+  const enPrice = maths('It costs $5 when $x=1$').map((item) => item.body);
+  assert(JSON.stringify(enPrice) === JSON.stringify(['x=1']), `EN price prefix leaked: ${JSON.stringify(enPrice)}`);
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

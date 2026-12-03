@@ -339,6 +339,51 @@ phase1.then(async () => {
     'report must not expose another URL diagnostics'
   );
 
+  // English reply with Markdown headings/bold and early inline math pairs cleanly.
+  const EN_MD_RAW = '### 1. **Overview**\nLet $x_1$ be a continuous linear operator on a Banach space $X$ with norm $\\|x\\|.';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-en-md',
+      reply: [{ reply: EN_MD_RAW, id: 'en-1', replyType: 'assistant' }]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const enDomText = '1. Overview\nLet x1 be a continuous linear operator on a Banach space X with norm ||x||.';
+  assert(
+    raw.getRawForContainer(box(enDomText)) === EN_MD_RAW,
+    'English reply with Markdown and early math failed to pair'
+  );
+
+  // domMathCounts ignores annotations inside hidden backup nodes so rebuilt
+  // containers never double-count and halve Jaccard.
+  const RM_REBUILT = 'See $$\\omega_{\\mathrm{dR}}(V) + \\operatorname{Ext}^1 + \\mathbb{Q}$$ end.';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-rebuilt', reply: [{ reply: RM_REBUILT, id: 'm2' }] })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const rebuiltMock = {
+    isConnected: true,
+    textContent: 'Hi',
+    querySelectorAll: (selector) => {
+      if (String(selector).includes('annotation')) {
+        return [
+          { textContent: '\\omega_{\\mathrm{dR}}(V) + \\operatorname{Ext}^1 + \\mathbb{Q}', closest: () => null },
+          { textContent: '\\omega_{\\mathrm{dR}}(V)', closest: (s) => (s.includes('elm-math-full-original') ? {} : null) },
+          { textContent: '\\alpha+\\beta+\\gamma', closest: (s) => (s.includes('elm-math-hidden-original') ? {} : null) }
+        ];
+      }
+      return [];
+    }
+  };
+  assert(
+    raw.getRawForContainer(rebuiltMock) === RM_REBUILT,
+    'domMathCounts failed to ignore hidden backup annotations'
+  );
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

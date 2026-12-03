@@ -872,14 +872,19 @@
     // gate, no UI change); the state flip above is already instant.
     const doApplyRepairs = () => {
       if (clickToken !== toggleScrollToken) return;
+      const runScan = () => (
+        mode === 'full'
+          ? globalThis.ELMMathFixerRuntime?.scan([document], true, { rawForce: true })
+          : globalThis.ELMMathFixerRuntime?.scan()
+      );
       if (userScrolledSinceClick(clickSnap)) {
-        globalThis.ELMMathFixerRuntime?.scan();
+        runScan();
         return;
       }
       requestAnimationFrame(() => {
         if (clickToken !== toggleScrollToken) return;
         const saved = MATH_REPAIR.captureScrollAnchor?.();
-        globalThis.ELMMathFixerRuntime?.scan();
+        runScan();
         if (saved) requestAnimationFrame(() => {
           if (clickToken !== toggleScrollToken) return;
           MATH_REPAIR.restoreScrollAnchor?.(saved);
