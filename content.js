@@ -2507,6 +2507,19 @@
       invalid: 0
     };
     const runtime = globalThis.ELMMathFixerRuntime;
+    const core = globalThis.ELMMathFixerCore;
+    let perf = null;
+    try {
+      perf = typeof runtime?.getPerfStats === 'function' ? runtime.getPerfStats() : null;
+    } catch {
+      perf = null;
+    }
+    let mathCoreCaches = null;
+    try {
+      mathCoreCaches = typeof core?.getCacheStats === 'function' ? core.getCacheStats() : null;
+    } catch {
+      mathCoreCaches = null;
+    }
 
     return {
       enabled: isFixerEnabled(),
@@ -2530,6 +2543,17 @@
         quiet: typeof runtime?.isMathQuiet === 'function' ? runtime.isMathQuiet() : null,
         settled: typeof runtime?.isScanSettled === 'function' ? runtime.isScanSettled() : null,
         userCopyButtons: document.querySelectorAll(`.${USER_COPY_BUTTON_CLASS}`).length
+      },
+      perf,
+      dom: {
+        katexNodes: document.querySelectorAll('.katex').length,
+        fullDocContainers: document.querySelectorAll('.elm-math-full-doc').length
+      },
+      memory: {
+        rawCacheBytes: pairing?.cache?.approxBytes || 0,
+        rawCacheReplies: pairing?.cache?.replies || 0,
+        mathCore: mathCoreCaches,
+        jsHeap: readJsHeapSnapshot()
       },
       pairing,
       scan
@@ -2581,6 +2605,36 @@
     if (!at) return 'n/a';
     const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
     return seconds + 's ago';
+  }
+
+  function formatBytes(bytes) {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return 'n/a';
+    if (bytes === 0) return '0 B';
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function formatMs(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return 'n/a';
+    const rounded = (Math.round(ms * 10) / 10).toFixed(1);
+    if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s (${rounded} ms)`;
+    return `${rounded} ms`;
+  }
+
+  function readJsHeapSnapshot() {
+    try {
+      const mem = globalThis.performance?.memory;
+      if (!mem || typeof mem.usedJSHeapSize !== 'number') return null;
+      return {
+        usedBytes: mem.usedJSHeapSize,
+        totalBytes: typeof mem.totalJSHeapSize === 'number' ? mem.totalJSHeapSize : null,
+        limitBytes: typeof mem.jsHeapSizeLimit === 'number' ? mem.jsHeapSizeLimit : null
+      };
+    } catch {
+      return null;
+    }
   }
 
   function devReasonLabel(reason) {
@@ -2656,6 +2710,59 @@
     );
     devLine(body, 'Runtime', `quiet=${String(report.runtime.quiet)}, settled=${String(report.runtime.settled)}`);
 
+    devSection(body, 'Performance');
+    const perf = report.perf;
+    devLine(
+      body,
+      'Last render',
+      perf && perf.lastRenderMs !== null
+        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${perf.lastKind})` : ''}`
+        : 'n/a'
+    );
+    devLine(
+      body,
+      'Last raw fetch',
+      perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'
+    );
+    devLine(
+      body,
+      'Session scans',
+      perf && perf.scans > 0
+        ? `${perf.scans} scans, ${formatMs(perf.totalRenderMs)} total (max ${formatMs(perf.maxRenderMs)})`
+        : '0 scans'
+    );
+    devLine(
+      body,
+      'Page math DOM',
+      `${report.dom.katexNodes} KaTeX nodes (${report.dom.fullDocContainers} full-doc)`
+    );
+
+    devSection(body, 'Memory & caches');
+    const mem = report.memory;
+    devLine(
+      body,
+      'Raw text cache',
+      mem && mem.rawCacheReplies > 0
+        ? `${formatBytes(mem.rawCacheBytes)} (${mem.rawCacheReplies} replies)`
+        : '0 B (empty)'
+    );
+    const mc = mem?.mathCore;
+    devLine(
+      body,
+      'Validation LRU',
+      mc
+        ? `expr ${mc.validationEntries}/${mc.limit}, seg ${mc.segmentEntries}/${mc.limit}, cmds ${mc.knownCommands}`
+        : 'n/a'
+    );
+    const heap = mem?.jsHeap;
+    devLine(
+      body,
+      'Tab JS heap (ELM + ext)',
+      heap
+        ? `${formatBytes(heap.usedBytes)} / ${formatBytes(heap.totalBytes)}${heap.limitBytes ? ` (limit ${formatBytes(heap.limitBytes)})` : ''}`
+        : 'n/a (browser unsupported)'
+    );
+
     devSection(body, 'Raw fetch');
     const fetchMeta = report.pairing && report.pairing.fetch;
     if (!fetchMeta) {
@@ -2704,6 +2811,12 @@
     } else {
       devLine(body, 'kind', scan.kind);
       devLine(body, 'jobs', scan.jobs);
+      if ((scan.renderMs !== null && scan.renderMs !== undefined) || (scan.fetchMs !== null && scan.fetchMs !== undefined)) {
+        const parts = [];
+        if (scan.renderMs !== null && scan.renderMs !== undefined) parts.push(`render ${formatMs(scan.renderMs)}`);
+        if (scan.fetchMs !== null && scan.fetchMs !== undefined) parts.push(`fetch ${formatMs(scan.fetchMs)}`);
+        devLine(body, 'timing', parts.join(', '));
+      }
       devLine(body, 'fallbackUsed', scan.degraded === null || scan.degraded === undefined ? 'n/a (streaming)' : String(scan.degraded));
       devLine(body, 'at', devAge(scan.at));
       const rows = scan.decisions || [];

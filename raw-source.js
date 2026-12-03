@@ -625,11 +625,24 @@
   function getPairingReport() {
     try {
       if (activeHref !== null && location.href !== activeHref) clearCache();
+      let chars = 0;
+      if (cache && Array.isArray(cache.replies)) {
+        for (const entry of cache.replies) {
+          if (typeof entry?.raw === 'string') chars += entry.raw.length;
+        }
+      }
       return {
         at: Date.now(),
         fetch: lastFetchMeta ? { ...lastFetchMeta } : null,
         cache: cache
-          ? { chatId: cache.chatId, replies: cache.replies.length, key: getCacheKey(), ageMs: Date.now() - cache.fetchedAt }
+          ? {
+            chatId: cache.chatId,
+            replies: cache.replies.length,
+            chars,
+            approxBytes: chars * 2,
+            key: getCacheKey(),
+            ageMs: Date.now() - cache.fetchedAt
+          }
           : null,
         decisions: lastDecisions.map(({ el, ...rest }) => ({ ...rest }))
       };

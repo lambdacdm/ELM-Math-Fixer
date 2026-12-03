@@ -365,6 +365,15 @@
     return result;
   }
 
+  function getCacheStats() {
+    return {
+      validationEntries: VALIDATION_CACHE.size,
+      segmentEntries: SEGMENT_VALIDATION_CACHE.size,
+      knownCommands: KNOWN_LATEX_COMMAND_CACHE.size,
+      limit: VALIDATION_CACHE_LIMIT
+    };
+  }
+
   globalThis.ELMMathFixerCore = {
     validateWithLiteralUnknownCommands,
     normalizePairedEscapedSetBraces,
@@ -376,6 +385,7 @@
     protectMathBoundaryWhitespace,
     isEscapedAt,
     getMathSegmentDetails,
-    isSafeMixedTextMath
+    isSafeMixedTextMath,
+    getCacheStats
   };
 })();

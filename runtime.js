@@ -109,8 +109,10 @@
         // skip here and let the toggle's quiet-gated restore do a single
         // scroll-correcting pass once the page settles.
         if (!isMathQuiet()) return;
+        const restoreStart = nowMs();
         restoreEverything();
-        recordScanReport({ kind: 'off-restore', mode, jobs: 0, degraded: false, decisions: [] });
+        const renderMs = roundMs(nowMs() - restoreStart);
+        recordScanReport({ kind: 'off-restore', mode, jobs: 0, degraded: false, renderMs, fetchMs: null, decisions: [] });
         return;
       }
 
@@ -124,16 +126,80 @@
       if (mode === 'full' && FULL && RAW) {
         return scanFullJobs(jobs, options);
       }
+      const fastStart = nowMs();
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
       });
-      recordScanReport({ kind: 'fast', mode, jobs: jobs.length, degraded: mode === 'full', decisions: [] });
+      const renderMs = roundMs(nowMs() - fastStart);
+      if (jobs.length > 0) recordPerfTiming('fast', renderMs, null);
+      recordScanReport({ kind: 'fast', mode, jobs: jobs.length, degraded: mode === 'full', renderMs, fetchMs: null, decisions: [] });
       if (mode === 'full') UI.setFullDegraded?.(true);
     });
   }
 
-  // Last scan summary for the dev panel (memory-only, never throws).
+  // Last scan summary & per-chat timing counters for diagnostics (memory-only, never throws).
   let lastScanReport = null;
+
+  function nowMs() {
+    try {
+      if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+        return performance.now();
+      }
+    } catch {
+      // Fall back to Date.now().
+    }
+    return Date.now();
+  }
+
+  function roundMs(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    return Math.round(Math.max(0, value) * 10) / 10;
+  }
+
+  function createPerfStats(url) {
+    return {
+      url: url || '',
+      scans: 0,
+      totalRenderMs: 0,
+      maxRenderMs: 0,
+      lastRenderMs: null,
+      lastFetchMs: null,
+      lastKind: null
+    };
+  }
+
+  let perfStats = createPerfStats(location.href);
+
+  function resetPerfStats(url = location.href) {
+    perfStats = createPerfStats(url);
+  }
+
+  function recordPerfTiming(kind, renderMs, fetchMs = null) {
+    try {
+      if (perfStats.url !== location.href) resetPerfStats(location.href);
+      if (typeof renderMs === 'number' && Number.isFinite(renderMs)) {
+        perfStats.scans += 1;
+        perfStats.totalRenderMs = roundMs(perfStats.totalRenderMs + renderMs) ?? perfStats.totalRenderMs;
+        perfStats.maxRenderMs = Math.max(perfStats.maxRenderMs, renderMs);
+        perfStats.lastRenderMs = renderMs;
+      }
+      if (typeof fetchMs === 'number' && Number.isFinite(fetchMs)) {
+        perfStats.lastFetchMs = fetchMs;
+      }
+      if (kind) perfStats.lastKind = kind;
+    } catch {
+      // Diagnostics never break scanning.
+    }
+  }
+
+  function getPerfStats() {
+    try {
+      if (perfStats.url !== location.href) resetPerfStats(location.href);
+      return { ...perfStats };
+    } catch {
+      return null;
+    }
+  }
 
   function previewText(container) {
     try {
@@ -213,11 +279,14 @@
       return;
     }
     if (!isMathQuiet()) {
+      const fastStart = nowMs();
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
       });
+      const renderMs = roundMs(nowMs() - fastStart);
+      recordPerfTiming('streaming-fast', renderMs, null);
       scheduleQuietFullUpgrade();
-      recordScanReport({ kind: 'streaming-fast', mode: 'full', jobs: jobs.length, degraded: null, decisions: [] });
+      recordScanReport({ kind: 'streaming-fast', mode: 'full', jobs: jobs.length, degraded: null, renderMs, fetchMs: null, decisions: [] });
       return;
     }
     clearQuietUpgradeTimer();
@@ -239,6 +308,7 @@
     const forceRaw = options.rawForce === true || (options.rawForce === 'auto' && sawMathMutationWhileOff);
     sawMathMutationWhileOff = false;
     const scanUrl = location.href;
+    const fetchStart = nowMs();
     let ensure;
     try {
       ensure = RAW.ensureRaw({ force: forceRaw });
@@ -246,10 +316,13 @@
       ensure = null;
     }
     if (!ensure || typeof ensure.then !== 'function') {
+      const fallbackStart = nowMs();
       jobs.forEach(({ container, roots: affectedRoots }) => {
         processContainer(container, affectedRoots);
       });
-      recordScanReport({ kind: 'full-ensure-failed', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+      const renderMs = roundMs(nowMs() - fallbackStart);
+      recordPerfTiming('full-ensure-failed', renderMs, null);
+      recordScanReport({ kind: 'full-ensure-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs: null, decisions: [] });
       UI.setFullDegraded?.(true);
       return;
     }
@@ -258,17 +331,21 @@
       pendingFullWork = Math.max(0, pendingFullWork - 1);
     };
     return ensure.then((cache) => {
+      const fetchMs = roundMs(nowMs() - fetchStart);
       const work = fullChain.then(() => {
         runUnobserved(() => {
           if (location.href !== scanUrl) return;
           if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+          const renderStart = nowMs();
         if (!cache) {
           jobs.forEach(({ container, roots: affectedRoots }) => {
             if (!container.isConnected) return;
             restoreFullBeforeFast(container);
             processContainer(container, affectedRoots);
           });
-          recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+          const renderMs = roundMs(nowMs() - renderStart);
+          recordPerfTiming('full-no-cache', renderMs, fetchMs);
+          recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
           UI.setFullDegraded?.(true);
           return;
         }
@@ -384,7 +461,9 @@
           }
           decisions.push(entry);
         });
-        recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, decisions });
+        const renderMs = roundMs(nowMs() - renderStart);
+        recordPerfTiming('full', renderMs, fetchMs);
+        recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded, renderMs, fetchMs, decisions });
         UI.setFullDegraded?.(degraded);
         });
       });
@@ -393,15 +472,20 @@
     }).catch((error) => {
       if (location.href !== scanUrl) return;
       if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+      const fetchMs = roundMs(nowMs() - fetchStart);
       warn('raw fetch failed, falling back to fast:', error);
-      recordScanReport({ kind: 'full-fetch-failed', mode: 'full', jobs: jobs.length, degraded: true, decisions: [] });
+      let renderMs = null;
       runUnobserved(() => {
+        const renderStart = nowMs();
         jobs.forEach(({ container }) => {
           if (!container.isConnected) return;
           restoreFullBeforeFast(container);
           processContainer(container, null);
         });
+        renderMs = roundMs(nowMs() - renderStart);
       });
+      recordPerfTiming('full-fetch-failed', renderMs, fetchMs);
+      recordScanReport({ kind: 'full-fetch-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
       UI.setFullDegraded?.(true);
     }).finally(finishFullWork);
   }
@@ -597,6 +681,7 @@
     settleTimer = null;
     if (location.href !== lastObservedUrl) {
       lastObservedUrl = location.href;
+      resetPerfStats(lastObservedUrl);
       clearQuietUpgradeTimer();
       sawMathMutationWhileOff = false;
       pendingFullScan = true;
@@ -670,7 +755,7 @@
     }
   }
 
-  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport, reapplyForSettingsChange };
+  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport, getPerfStats, reapplyForSettingsChange };
   log('runtime module loaded');
   scan();
   observePage();

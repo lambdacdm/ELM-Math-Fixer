@@ -2019,9 +2019,39 @@ async function setupPage(browser, apiHandler) {
     // Developer tab + About tab (no external update check) + Esc close + Sidebar click close + Alt+click shared popup
     await wsPage.click('#elm-math-fixer-prompt-button');
     await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
-    const devTabText = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace .elm-mf-devbody')?.textContent || '');
-    assert(devTabText.includes('Fixer: Off') && devTabText.includes(`v${manifest.version}`) && devTabText.includes('3 active'),
-      `Developer tab missing upgraded fields: ${devTabText.slice(0, 300)}`);
+    const devDiagCheck = await wsPage.evaluate(() => {
+      const text = document.querySelector('#elm-math-fixer-workspace .elm-mf-devbody')?.textContent || '';
+      const perf = globalThis.ELMMathFixerRuntime?.getPerfStats?.();
+      const coreCaches = globalThis.ELMMathFixerCore?.getCacheStats?.();
+      const pairing = globalThis.ELMMathFixerRaw?.getPairingReport?.();
+      return { text, perf, coreCaches, pairingCache: pairing?.cache || null };
+    });
+    const devTabText = devDiagCheck.text;
+    assert(
+      devTabText.includes('Fixer: Off') &&
+      devTabText.includes(`v${manifest.version}`) &&
+      devTabText.includes('3 active') &&
+      devTabText.includes('Performance') &&
+      devTabText.includes('Last render:') &&
+      devTabText.includes('Last raw fetch:') &&
+      devTabText.includes('Session scans:') &&
+      devTabText.includes('Page math DOM:') &&
+      devTabText.includes('Memory & caches') &&
+      devTabText.includes('Raw text cache:') &&
+      devTabText.includes('2 replies') &&
+      devTabText.includes('Validation LRU:') &&
+      devTabText.includes('Tab JS heap (ELM + ext):'),
+      `Developer tab missing upgraded or perf/memory fields: ${devTabText.slice(0, 600)}`
+    );
+    assert(
+      devDiagCheck.perf &&
+      devDiagCheck.perf.scans >= 1 &&
+      typeof devDiagCheck.perf.lastRenderMs === 'number' &&
+      devDiagCheck.perf.lastRenderMs >= 0 &&
+      devDiagCheck.coreCaches?.limit === 500 &&
+      devDiagCheck.pairingCache?.approxBytes > 0,
+      `perf/cache runtime APIs invalid: ${JSON.stringify({ perf: devDiagCheck.perf, coreCaches: devDiagCheck.coreCaches, pairingCache: devDiagCheck.pairingCache })}`
+    );
 
     await wsPage.click('#elm-math-fixer-workspace [data-tab="about"]');
     const aboutCheck = await wsPage.evaluate(() => {
@@ -2071,8 +2101,14 @@ async function setupPage(browser, apiHandler) {
       const p = document.querySelector('#elm-math-fixer-dev-panel');
       return p && !p.hidden ? (p.querySelector('.elm-mf-devbody')?.textContent || '') : '';
     });
-    assert(altPopupText.includes('Fixer: Off') && altPopupText.includes('3 active'),
-      `Alt+click floating popup did not show shared updated diagnostics: ${altPopupText.slice(0, 300)}`);
+    assert(
+      altPopupText.includes('Fixer: Off') &&
+      altPopupText.includes('3 active') &&
+      altPopupText.includes('Performance') &&
+      altPopupText.includes('Memory & caches') &&
+      altPopupText.includes('Tab JS heap (ELM + ext):'),
+      `Alt+click floating popup did not show shared updated diagnostics: ${altPopupText.slice(0, 400)}`
+    );
     await wsPage.close();
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');
