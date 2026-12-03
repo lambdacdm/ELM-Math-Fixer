@@ -192,7 +192,7 @@
   // Baseline tops are read synchronously at schedule time, i.e. right after
   // the first restore painted, per the audit requirement.
   function scheduleSettledScrollVerify(saved, clickToken, scrollWatch, options = {}) {
-    if (!saved) {
+    if (!saved && !options.hasMemoryTarget) {
       scrollWatch?.stop?.();
       return;
     }
@@ -383,8 +383,8 @@
   function syncElmAccentColor(promptButton, toggle) {
     const accent = readElmAccentColor();
     if (accent) {
-      [promptButton, toggle].forEach((control) => {
-        if (control.style.getPropertyValue('--elm-mf-accent') !== accent) {
+      [document.documentElement, promptButton, toggle].forEach((control) => {
+        if (control?.style && control.style.getPropertyValue('--elm-mf-accent') !== accent) {
           control.style.setProperty('--elm-mf-accent', accent);
         }
       });
@@ -1075,16 +1075,27 @@
           return;
         }
         const saved = MATH_REPAIR.captureScrollAnchor?.();
+        const hasTarget = Boolean(saved || targetMemorySnapshot);
         if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
         const verifyOpts = {
           restoreFn: () => applyTargetPosition(saved),
-          onSettled: () => recordToggleMemory(toKey, saved)
+          onSettled: () => recordToggleMemory(toKey, saved),
+          hasMemoryTarget: Boolean(targetMemorySnapshot)
         };
         const maybePromise = runScan();
         if (maybePromise && typeof maybePromise.then === 'function') {
           maybePromise.then(() => {
             refreshOpenDevViews();
-            if (clickToken !== toggleScrollToken || !saved || scrollWatch.wasInteracted()) {
+            if (clickToken !== toggleScrollToken) {
+              scrollWatch.stop();
+              return;
+            }
+            if (!hasTarget) {
+              scrollWatch.stop();
+              return;
+            }
+            if (scrollWatch.wasInteracted()) {
+              toggleScrollMemory = null;
               scrollWatch.stop();
               return;
             }
@@ -1092,7 +1103,12 @@
             applyTargetPosition(saved);
             recordToggleMemory(toKey, saved);
             requestAnimationFrame(() => {
-              if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+              if (clickToken !== toggleScrollToken) {
+                scrollWatch.stop();
+                return;
+              }
+              if (scrollWatch.wasInteracted()) {
+                toggleScrollMemory = null;
                 scrollWatch.stop();
                 return;
               }
@@ -1107,8 +1123,13 @@
           return;
         }
         refreshOpenDevViews();
-        if (saved) requestAnimationFrame(() => {
-          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+        if (hasTarget) requestAnimationFrame(() => {
+          if (clickToken !== toggleScrollToken) {
+            scrollWatch.stop();
+            return;
+          }
+          if (scrollWatch.wasInteracted()) {
+            toggleScrollMemory = null;
             scrollWatch.stop();
             return;
           }
@@ -1172,14 +1193,20 @@
       if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
       const verifyOpts = {
         restoreFn: () => applyTargetPosition(saved),
-        onSettled: () => recordToggleMemory(toKey, saved)
+        onSettled: () => recordToggleMemory(toKey, saved),
+        hasMemoryTarget: Boolean(targetMemorySnapshot)
       };
       if (targetMemorySnapshot) {
         restore({ preserveScroll: false });
         applyScrollerSnapshot(targetMemorySnapshot);
         recordToggleMemory(toKey, saved);
         requestAnimationFrame(() => {
-          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+          if (clickToken !== toggleScrollToken) {
+            scrollWatch.stop();
+            return;
+          }
+          if (scrollWatch.wasInteracted()) {
+            toggleScrollMemory = null;
             scrollWatch.stop();
             return;
           }
@@ -1193,7 +1220,12 @@
         preserveScroll: Boolean(saved),
         savedScroll: saved,
         onComplete: () => {
-          if (clickToken !== toggleScrollToken || scrollWatch.wasInteracted()) {
+          if (clickToken !== toggleScrollToken) {
+            scrollWatch.stop();
+            return;
+          }
+          if (scrollWatch.wasInteracted()) {
+            toggleScrollMemory = null;
             scrollWatch.stop();
             return;
           }
@@ -2455,8 +2487,7 @@
     const activeMapForPreview = SETTINGS.getActiveMacroMap();
     const previewCells = [];
 
-    const refreshLivePreviews = () => {
-      const diagList = SETTINGS.validateMacros(macroDrafts);
+    const summarizeDiagList = (diagList) => {
       const liveMap = {};
       let valid = 0;
       let invalid = 0;
@@ -2467,6 +2498,14 @@
           liveMap[d.name] = d.expansion;
         }
       });
+      return { liveMap, valid, invalid };
+    };
+    const initialSummary = summarizeDiagList(initialDiag);
+    updateMacroSummaryPill(summaryEl, { valid: initialSummary.valid, invalid: initialSummary.invalid });
+
+    const refreshLivePreviews = () => {
+      const diagList = SETTINGS.validateMacros(macroDrafts);
+      const { liveMap, valid, invalid } = summarizeDiagList(diagList);
       updateMacroSummaryPill(summaryEl, { valid, invalid });
       syncDemoChipStates(panel, macroDrafts, SETTINGS);
       previewCells.forEach((cell, idx) => {
@@ -3920,6 +3959,53 @@
   });
 
   let devAutoOpened = false;
+  let devPanelListenersAttached = false;
+  let devPanelPointerDownInside = false;
+
+  function onDevPanelPointerDown(event) {
+    const panel = document.getElementById(DEV_PANEL_ID);
+    devPanelPointerDownInside = Boolean(panel && !panel.hidden && event.target && panel.contains(event.target));
+  }
+
+  function onDevPanelDocumentClick(event) {
+    const panel = document.getElementById(DEV_PANEL_ID);
+    if (!panel || panel.hidden) {
+      setDevPanelGlobalListeners(false);
+      return;
+    }
+    if (devPanelPointerDownInside) {
+      devPanelPointerDownInside = false;
+      return;
+    }
+    const target = event.target;
+    if (!target || panel.contains(target)) return;
+    const toggle = document.getElementById(FIXER_TOGGLE_ID);
+    if (toggle && toggle.contains(target)) return;
+    toggleDevPanel(false);
+  }
+
+  function onDevPanelKeyDown(event) {
+    if (event.key !== 'Escape') return;
+    const panel = document.getElementById(DEV_PANEL_ID);
+    if (!panel || panel.hidden) return;
+    event.preventDefault();
+    toggleDevPanel(false);
+  }
+
+  function setDevPanelGlobalListeners(active) {
+    if (active && !devPanelListenersAttached) {
+      document.addEventListener('pointerdown', onDevPanelPointerDown, true);
+      document.addEventListener('click', onDevPanelDocumentClick, true);
+      document.addEventListener('keydown', onDevPanelKeyDown);
+      devPanelListenersAttached = true;
+    } else if (!active && devPanelListenersAttached) {
+      document.removeEventListener('pointerdown', onDevPanelPointerDown, true);
+      document.removeEventListener('click', onDevPanelDocumentClick, true);
+      document.removeEventListener('keydown', onDevPanelKeyDown);
+      devPanelListenersAttached = false;
+      devPanelPointerDownInside = false;
+    }
+  }
 
   function isDevEnabled() {
     try {
@@ -3944,7 +4030,7 @@
     const openFullButton = devEl('button', 'elm-mf-dev-openfull', 'Open full view');
     openFullButton.type = 'button';
     openFullButton.addEventListener('click', () => {
-      panel.hidden = true;
+      toggleDevPanel(false);
       workspaceActiveTab = 'developer';
       toggleWorkspace(true);
     });
@@ -3956,7 +4042,7 @@
     closeButton.setAttribute('aria-label', 'Close diagnostics panel');
     closeButton.textContent = '\u00d7';
     closeButton.addEventListener('click', () => {
-      panel.hidden = true;
+      toggleDevPanel(false);
     });
     titleActions.appendChild(closeButton);
     title.appendChild(titleActions);
@@ -3997,6 +4083,7 @@
     const show = force !== undefined ? force === true : !(panel && !panel.hidden);
     if (!show) {
       if (panel) panel.hidden = true;
+      setDevPanelGlobalListeners(false);
       return;
     }
     if (!panel || !panel.isConnected) panel = buildDevPanel();
@@ -4004,6 +4091,7 @@
     panel.hidden = false;
     const toggle = document.getElementById(FIXER_TOGGLE_ID);
     if (toggle) positionPromptPanel(panel, toggle);
+    setDevPanelGlobalListeners(true);
   }
 
 

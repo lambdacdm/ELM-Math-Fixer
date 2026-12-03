@@ -1028,7 +1028,7 @@
     if (cls && /\b(?:icon|external|lucide|fa-|bi-|material)/i.test(cls)) return true;
     const text = (node.textContent || '').trim();
     if (!text) return tag === 'SPAN';
-    return !/[A-Za-z0-9\u4e00-\u9fff]/.test(text);
+    return !/[\p{L}\p{N}]/u.test(text);
   }
 
   function extractTrailingIconNodes(origLink) {
@@ -1059,20 +1059,21 @@
     return collected;
   }
 
-  function copyLinkAttributes(targetLink, sourceLink) {
+  function copyLinkAttributes(targetLink, sourceLink, options = {}) {
+    const templateOnly = options.templateOnly === true;
     const target = sourceLink.getAttribute?.('target');
     if (target) targetLink.setAttribute('target', target);
     const rel = sourceLink.getAttribute?.('rel');
     if (rel) targetLink.setAttribute('rel', rel);
     const cls = sourceLink.getAttribute?.('class');
     if (cls) targetLink.setAttribute('class', cls);
-    const title = sourceLink.getAttribute?.('title');
+    const title = !templateOnly ? sourceLink.getAttribute?.('title') : null;
     if (title && !targetLink.getAttribute('title')) targetLink.setAttribute('title', title);
     if (sourceLink.attributes) {
       for (const attr of Array.from(sourceLink.attributes)) {
         const name = attr.name;
         if (!name || name === 'href' || name === 'id') continue;
-        if (name.startsWith('_ngcontent-') || name.startsWith('ng-reflect-') || name.startsWith('data-')) {
+        if (name.startsWith('_ngcontent-') || (!templateOnly && (name.startsWith('ng-reflect-') || name.startsWith('data-')))) {
           targetLink.setAttribute(name, attr.value);
         }
       }
@@ -1114,15 +1115,20 @@
       const rawHref = (link.getAttribute('href') || '').trim();
       const normKey = normalizeHrefKey(rawHref, baseURI);
       let source = null;
+      let usedTemplate = false;
       const queue = exactQueues.get(normKey) || (rawHref ? exactQueues.get(rawHref) : null);
       if (queue && queue.length > 0) {
         source = queue.shift();
       } else {
-        source = lastByKey.get(normKey) || (rawHref ? lastByKey.get(rawHref) : null) || (/^https?:/i.test(rawHref) ? externalTemplate : null);
+        source = lastByKey.get(normKey) || (rawHref ? lastByKey.get(rawHref) : null);
+        if (!source && /^https?:/i.test(rawHref) && externalTemplate) {
+          source = externalTemplate;
+          usedTemplate = true;
+        }
       }
 
       if (source) {
-        copyLinkAttributes(link, source);
+        copyLinkAttributes(link, source, { templateOnly: usedTemplate });
         if (!isLinkIconElement(link.lastElementChild)) {
           const iconNodes = extractTrailingIconNodes(source);
           iconNodes.forEach((node) => link.appendChild(node.cloneNode(true)));

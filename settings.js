@@ -781,14 +781,14 @@
         const entry = sanitizeMacroEntry(raw);
         if (!entry.name) return '';
         let line;
-        const starOp = extractSingleBracedArg(entry.expansion, '\\operatorname*');
-        const plainOp = starOp === null ? extractSingleBracedArg(entry.expansion, '\\operatorname') : null;
+        const argCount = countMacroArgs(entry.expansion);
+        const starOp = argCount === 0 ? extractSingleBracedArg(entry.expansion, '\\operatorname*') : null;
+        const plainOp = argCount === 0 && starOp === null ? extractSingleBracedArg(entry.expansion, '\\operatorname') : null;
         if (starOp !== null) {
           line = `\\DeclareMathOperator*{${entry.name}}{${starOp}}`;
         } else if (plainOp !== null) {
           line = `\\DeclareMathOperator{${entry.name}}{${plainOp}}`;
         } else {
-          const argCount = countMacroArgs(entry.expansion);
           line = argCount > 0
             ? `\\newcommand{${entry.name}}[${argCount}]{${entry.expansion}}`
             : `\\newcommand{${entry.name}}{${entry.expansion}}`;

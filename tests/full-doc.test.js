@@ -382,6 +382,12 @@ check(
   assert(mc.normalizeCodeBlockLatexLayer(mc7Clean) === mc7Clean, `MC7 corrupted \\[6pt]: ${mc.normalizeCodeBlockLatexLayer(mc7Clean)}`);
   const mc7Compact = '\\begin{aligned} a &= b \\\\x &= y \\end{aligned}';
   assert(mc.normalizeCodeBlockLatexLayer(mc7Compact) === mc7Compact, `MC7 corrupted compact row break: ${mc.normalizeCodeBlockLatexLayer(mc7Compact)}`);
+
+  // MC8: \\{ after row break inside \substack{...} keeps implied multiline interval balanced.
+  assert(mc.isSafeMixedTextMath('$\\sum_{\\substack{a\\\\{b}\\\\1}} x$') === true, 'MC8 failed \\\\{ inside \\substack');
+
+  // FD5: Escaped protocol-relative URL must not bypass isSafeUrl.
+  assert(!doc.renderDocHtml('[click](/\\/evil.com)').includes('<a '), 'FD5 allowed protocol-relative /\\/ link');
   passed++;
 }
 

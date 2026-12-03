@@ -162,7 +162,7 @@
 
         const host = document.createElement('span');
         host.className = 'elm-math-rescued-text';
-        host.dataset.rawText = runText;
+        host.dataset.rawText = run.text;
         while (wrapper.firstChild) host.appendChild(wrapper.firstChild);
         run.nodes[0].replaceWith(host);
         for (let i = 1; i < run.nodes.length; i++) run.nodes[i].remove();
@@ -711,39 +711,91 @@
 
       const before = math.previousSibling;
       if (before?.nodeType === Node.TEXT_NODE && /[ \t]$/.test(before.textContent || '')) {
-        before.textContent = (before.textContent || '').slice(0, -1);
+        const beforeText = before.textContent || '';
+        const wsChar = beforeText.slice(-1);
+        before.textContent = beforeText.slice(0, -1);
         const spacer = document.createElement('span');
         spacer.className = 'elm-math-boundary-space';
-        spacer.dataset.originalWhitespace = ' ';
+        spacer.dataset.originalWhitespace = wsChar;
         spacer.textContent = '\u00a0';
         math.before(spacer);
       }
 
       const after = math.nextSibling;
       if (after?.nodeType === Node.TEXT_NODE && /^[ \t]/.test(after.textContent || '')) {
-        after.textContent = (after.textContent || '').slice(1);
+        const afterText = after.textContent || '';
+        const wsChar = afterText.slice(0, 1);
+        after.textContent = afterText.slice(1);
         const spacer = document.createElement('span');
         spacer.className = 'elm-math-boundary-space';
-        spacer.dataset.originalWhitespace = ' ';
+        spacer.dataset.originalWhitespace = wsChar;
         spacer.textContent = '\u00a0';
         math.after(spacer);
       }
     });
   }
 
-  function getMathBodyRanges(text) {
-    const segmentPattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
-    const ranges = [];
-    let match;
-
-    while ((match = segmentPattern.exec(text)) !== null) {
-      const delimiterLength = match[0].startsWith('$$') ? 2 : match[0].startsWith('$') ? 1 : 2;
-      ranges.push({
-        start: match.index + delimiterLength,
-        end: match.index + match[0].length - delimiterLength
-      });
+  function findUnescapedDelimiter(text, needle, from) {
+    let pos = text.indexOf(needle, from);
+    while (pos !== -1) {
+      if (!isEscapedAt(text, pos)) return pos;
+      pos = text.indexOf(needle, pos + 1);
     }
+    return -1;
+  }
 
+  function getMathBodyRanges(text) {
+    const ranges = [];
+    for (let i = 0; i < text.length;) {
+      if (text.startsWith('$$', i) && !isEscapedAt(text, i)) {
+        const close = findUnescapedDelimiter(text, '$$', i + 2);
+        if (close !== -1) {
+          ranges.push({ start: i + 2, end: close });
+          i = close + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (text[i] === '$' && !isEscapedAt(text, i)) {
+        let close = -1;
+        for (let j = i + 1; j < text.length; j++) {
+          if (text[j] === '\r' || text[j] === '\n') break;
+          if (text[j] === '$' && !isEscapedAt(text, j)) {
+            if (j > i + 1) close = j;
+            break;
+          }
+        }
+        if (close !== -1) {
+          ranges.push({ start: i + 1, end: close });
+          i = close + 1;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      if (text.startsWith('\\[', i) && !isEscapedAt(text, i)) {
+        const close = findUnescapedDelimiter(text, '\\]', i + 2);
+        if (close !== -1) {
+          ranges.push({ start: i + 2, end: close });
+          i = close + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (text.startsWith('\\(', i) && !isEscapedAt(text, i)) {
+        const close = findUnescapedDelimiter(text, '\\)', i + 2);
+        if (close !== -1) {
+          ranges.push({ start: i + 2, end: close });
+          i = close + 2;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      i++;
+    }
     return ranges;
   }
 
@@ -948,9 +1000,44 @@
   }
 
   function flattenSplitInlineMath(text) {
-    return text.replace(/(?<!\$)\$(?!\$)[\s\S]*?(?<!\$)\$(?!\$)/g, (segment) =>
-      segment.includes('\n') ? segment.replace(/\s*\n\s*/g, ' ') : segment
-    );
+    let out = '';
+    for (let i = 0; i < text.length;) {
+      if (text[i] !== '$' || isEscapedAt(text, i)) {
+        out += text[i];
+        i++;
+        continue;
+      }
+      if (text[i + 1] === '$') {
+        const close = findUnescapedDelimiter(text, '$$', i + 2);
+        if (close !== -1) {
+          out += text.slice(i, close + 2);
+          i = close + 2;
+        } else {
+          out += '$$';
+          i += 2;
+        }
+        continue;
+      }
+      let close = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] !== '$' || isEscapedAt(text, j)) continue;
+        if (text[j + 1] === '$') {
+          j++;
+          continue;
+        }
+        close = j;
+        break;
+      }
+      if (close !== -1) {
+        const segment = text.slice(i, close + 1);
+        out += segment.includes('\n') ? segment.replace(/\s*\n\s*/g, ' ') : segment;
+        i = close + 1;
+      } else {
+        out += text[i];
+        i++;
+      }
+    }
+    return out;
   }
 
   // Markdown consumes standalone "=" and "-" lines as Setext heading markers.

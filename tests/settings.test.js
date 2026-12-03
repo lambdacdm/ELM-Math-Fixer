@@ -196,6 +196,10 @@ function loadSettingsEnv() {
     diamondCycle.every((item) => item.valid === false && String(item.error).includes('Recursive')),
     `S2 diamond cycle missed nodes: ${JSON.stringify(diamondCycle.map((d) => ({ n: d.name, v: d.valid, e: d.error })))}`
   );
+
+  // S3: Parameterized \operatorname{#1} exports as \newcommand[1], never \DeclareMathOperator.
+  const s3Preamble = S.formatMacrosAsPreamble([{ name: '\\op', expansion: '\\operatorname{#1}', enabled: true }]);
+  assert(s3Preamble === '\\newcommand{\\op}[1]{\\operatorname{#1}}', `S3 mis-exported parameterized operatorname: ${s3Preamble}`);
 }
 
 console.log('Settings tests passed.');

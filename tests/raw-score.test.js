@@ -526,6 +526,27 @@ phase1.then(async () => {
   await raw.ensureRaw();
   assert(raw.getCacheKey() !== revKey2, 'explicit clearCache must bump cache revision');
 
+  // R7: Empty-string IDs ("") must normalize to null and never collide in sticky cache.
+  const R7_A = '第一条空ID消息中文指纹甲乙丙丁非常长确保区分';
+  const R7_B = '第二条空ID消息中文指纹戊己庚辛完全不同非常长';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-r7',
+      reply: [
+        { reply: R7_A, id: '' },
+        { reply: R7_B, id: '' }
+      ]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const r7BoxA = box(R7_A);
+  const r7BoxB = box(R7_B);
+  assert(raw.getRawForContainer(r7BoxA) === R7_A, 'R7 first lookup mismatch');
+  assert(raw.getRawForContainer(r7BoxB) === R7_B, 'R7 second lookup mismatch');
+  assert(raw.getRawForContainer(r7BoxB) === R7_B, 'R7 sticky collided on empty string ID');
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

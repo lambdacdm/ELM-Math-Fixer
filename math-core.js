@@ -95,6 +95,7 @@
 
   function isKnownLatexCommand(command) {
     if (Object.prototype.hasOwnProperty.call(getUserMacros(), '\\' + command)) return true;
+    if (!globalThis.katex?.renderToString) return false;
     if (KNOWN_LATEX_COMMAND_CACHE.has(command)) return KNOWN_LATEX_COMMAND_CACHE.get(command);
     const result = validateLatex(`\\${command}`, { strict: 'ignore' });
     const known = result.ok ||
@@ -215,7 +216,7 @@
             continue;
           }
           const next = source[index + 1];
-          if (next === '{' || next === '}') index++;
+          if (next === '\\' || next === '{' || next === '}') index++;
         }
         if (depth === 0) intervals.push([match.index, index]);
       }
@@ -374,6 +375,7 @@
   }
 
   function isSafeMixedTextMath(text, options = {}) {
+    if (!globalThis.katex?.renderToString) return false;
     const { allowUndefinedCommands = false } = options;
     const macroRev = getMacroRevision();
     const cacheKey = `${macroRev}\u0000${text}\u0000${allowUndefinedCommands ? '1' : '0'}`;
@@ -385,7 +387,6 @@
     }
 
     const result = (() => {
-      if (!globalThis.katex?.renderToString) return false;
       const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
       const ranges = [];
       let found = false;

@@ -2317,6 +2317,98 @@ async function setupPage(browser, apiHandler) {
       popupPreserve.internalsOpenAfter === true,
       `Alt+click Dev popup lost scrollTop or expanded <details> state on refresh: ${JSON.stringify(popupPreserve)}`
     );
+
+    // UI16 + UI17 + FD10 + MR22 Tier C checks
+    const tierCCheck = await wsPage.evaluate(() => {
+      // UI16: documentElement mirrors --elm-mf-accent set on toggle (if any)
+      const toggle = document.querySelector('#elm-math-fixer-toggle');
+      if (toggle) {
+        const rootAccent = document.documentElement.style.getPropertyValue('--elm-mf-accent');
+        const toggleAccent = toggle.style.getPropertyValue('--elm-mf-accent');
+        if (rootAccent !== toggleAccent) {
+          return { ok: false, reason: `UI16 mismatch: root=${rootAccent} toggle=${toggleAccent}` };
+        }
+      }
+
+      // FD10: Non-Latin letters (Greek/accented) are not treated as icons; externalTemplate never leaks title/data-*
+      const fdBox = document.createElement('section');
+      fdBox.className = 'markdown';
+      fdBox.innerHTML = '<p>第一段正文内容足够长用来稳定匹配文档锚点 <span class="katex"><annotation encoding="application/x-tex">x_1</annotation></span></p><p><a href="https://existing.example.com" title="Existing Title" data-leak="bad">Existing</a> <a href="https://alpha.example.com">Alpha <span class="badge">\u03b1</span></a></p>';
+      document.querySelector('main').appendChild(fdBox);
+      const fd10Status = globalThis.ELMMathFixerFullDoc.renderContainerDoc(
+        fdBox,
+        '第一段正文内容足够长用来稳定匹配文档锚点 $x_1$\n\n[Existing](https://existing.example.com) [Alpha \u03b1](https://alpha.example.com) [Unmatched](https://other.example.com)',
+        'fd10-key'
+      );
+      const alphaLink = fdBox.querySelector('.elm-math-full-doc a[href="https://alpha.example.com"]');
+      const otherLink = fdBox.querySelector('.elm-math-full-doc a[href="https://other.example.com"]');
+      const fd10Ok = Boolean(
+        fd10Status === 'rendered' &&
+        alphaLink &&
+        alphaLink.querySelectorAll('.badge').length === 0 &&
+        otherLink &&
+        !otherLink.getAttribute('title') &&
+        !otherLink.getAttribute('data-leak')
+      );
+      fdBox.remove();
+      if (!fd10Ok) return { ok: false, reason: `FD10 failed (${fd10Status}): alpha=${Boolean(alphaLink)}, badges=${alphaLink?.querySelectorAll('.badge').length}, other=${Boolean(otherLink)}, title=${otherLink?.getAttribute('title')}` };
+
+      // MR22: Escaped \$ does not steal getMathBodyRanges pairing, and tab boundary whitespace restores as \t.
+      const mrHost = document.createElement('div');
+      mrHost.className = 'markdown';
+      const p = document.createElement('p');
+      p.innerHTML = '\\$5 <span class="katex"><annotation encoding="application/x-tex">u</annotation></span> and $L<em>n(z</em>1)$';
+      const pTab = document.createElement('p');
+      pTab.innerHTML = 'before\t<span class="katex"><annotation encoding="application/x-tex">x</annotation></span>';
+      mrHost.append(p, pTab);
+      document.querySelector('main').appendChild(mrHost);
+      globalThis.ELMMathFixerRepair.processContainer(mrHost, null);
+      const rescuedTex = p.querySelector('.elm-math-rescued-text .katex annotation[encoding="application/x-tex"]')?.textContent || '';
+      const tabSpacerChar = pTab.querySelector('.elm-math-boundary-space')?.dataset.originalWhitespace;
+      mrHost.remove();
+      if (!rescuedTex.includes('L_n(z_1)') || tabSpacerChar !== '\t') {
+        return { ok: false, reason: `MR22 failed: rescuedTex=${JSON.stringify(rescuedTex)}, tabSpacer=${JSON.stringify(tabSpacerChar)}` };
+      }
+      return { ok: true };
+    });
+    assert(tierCCheck.ok, tierCCheck.reason);
+
+    // Clicking inside Alt+click popup keeps it open; clicking outside blank area or pressing Escape closes it.
+    await wsPage.click('#elm-math-fixer-dev-panel .elm-mf-help');
+    assert(
+      await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-dev-panel')?.hidden === false),
+      'clicking inside Alt+click popup should keep it open'
+    );
+    await wsPage.mouse.click(40, 620);
+    assert(
+      await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-dev-panel')?.hidden === true),
+      'clicking outside Alt+click popup did not close it'
+    );
+    await wsPage.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
+    assert(
+      await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-dev-panel')?.hidden === false),
+      'Alt+click did not re-open diagnostics popup'
+    );
+    await wsPage.keyboard.press('Escape');
+    assert(
+      await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-dev-panel')?.hidden === true),
+      'pressing Escape did not close Alt+click diagnostics popup'
+    );
+
+    // UI17: "+ Add macro" in Table view updates the header summary pill immediately before typing.
+    await wsPage.click('#elm-math-fixer-prompt-button');
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="macros"]');
+    await wsPage.click('#elm-math-fixer-workspace [data-macro-view="table"]');
+    const invalidCountBefore = await wsPage.evaluate(() => {
+      const m = (document.querySelector('#elm-math-fixer-workspace .elm-mf-macros-summary')?.textContent || '').match(/(\d+)\s+invalid/);
+      return m ? Number(m[1]) : 0;
+    });
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-macros-actions .elm-mf-btn-primary');
+    const summaryAfterAdd = await wsPage.evaluate(() =>
+      document.querySelector('#elm-math-fixer-workspace .elm-mf-macros-summary')?.textContent || ''
+    );
+    assert(summaryAfterAdd.includes(`${invalidCountBefore + 1} invalid`),
+      `UI17 summary pill did not increment invalid count (${invalidCountBefore} -> ${invalidCountBefore + 1}) after + Add macro: ${summaryAfterAdd}`);
     await wsPage.close();
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');

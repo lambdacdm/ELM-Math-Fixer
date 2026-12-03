@@ -52,8 +52,9 @@
   function normalizeReply(entry) {
     const text = pickReplyText(entry);
     if (text === null) return null;
+    const rawId = entry.id ?? entry.messageId ?? entry.key ?? null;
     return {
-      id: entry.id ?? entry.messageId ?? entry.key ?? null,
+      id: rawId === '' ? null : rawId,
       type: entry.replyType ?? entry.role ?? entry.type ?? null,
       modelId: entry.modelId ?? entry.model ?? null,
       timestamp: entry.timestamp ?? entry.createdAt ?? entry.created_at ?? null,
@@ -559,7 +560,7 @@
       if (!cache) return null;
       const hit = stickyPairing.get(container);
       if (!hit || hit.key !== key || hit.gen !== inflightGen) return null;
-      if (hit.replyId === null || hit.replyId === undefined) return null;
+      if (hit.replyId === null || hit.replyId === undefined || hit.replyId === '') return null;
       const reply = cache.replies.find((entry) => entry.id === hit.replyId);
       return reply && reply.raw ? { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true } : null;
     } catch {
@@ -569,7 +570,7 @@
 
   function writeSticky(container, key, reply, match) {
     try {
-      if (reply && reply.id !== null && reply.id !== undefined) {
+      if (reply && reply.id !== null && reply.id !== undefined && reply.id !== '') {
         const { score, orderOk, fpScore, mathScore } = match;
         stickyPairing.set(container, { replyId: reply.id, key, gen: inflightGen, match: { score, orderOk, fpScore, mathScore } });
       }
