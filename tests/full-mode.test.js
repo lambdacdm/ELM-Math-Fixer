@@ -1951,6 +1951,55 @@ async function setupPage(browser, apiHandler) {
       `recursive macro leaked into active map or valid macros dropped: ${JSON.stringify(sourceApplyCheck)}`);
     assert(sourceApplyCheck.statusText.includes('Recursive'), `expected recursion diagnostic in source status: ${sourceApplyCheck.statusText}`);
 
+    // Verify Developer dashboard while Fixer is On (active repairs, KPI grid, breakdown table, Copy JSON)
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
+    await wsPage.waitForTimeout(150);
+    await wsPage.click('#elm-math-fixer-workspace .elm-mf-dev-topbar .elm-mf-copy', { position: { x: 10, y: 10 } }).catch(() => {});
+    const devActiveCheck = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const kpis = Array.from(ws?.querySelectorAll('.elm-mf-dev-kpi') || []).map((k) => k.textContent || '');
+      const text = ws?.querySelector('.elm-mf-devbody')?.textContent || '';
+      const breakdownRows = ws?.querySelectorAll('.elm-mf-dev-msgtable tbody tr').length || 0;
+      const copyBtn = Array.from(ws?.querySelectorAll('.elm-mf-dev-topbar button') || [])
+        .find((b) => b.textContent.trim() === 'Copy JSON' || b.textContent.trim() === 'Copied');
+      copyBtn?.click();
+      return { kpiCount: kpis.length, kpis, text, breakdownRows };
+    });
+    await wsPage.waitForFunction(() => window.__copiedWrites.some((t) => {
+      try { return Boolean(JSON.parse(t)?.repairs); } catch { return false; }
+    }));
+    const devCopiedJson = await wsPage.evaluate(() => {
+      for (let i = window.__copiedWrites.length - 1; i >= 0; i--) {
+        try {
+          const parsed = JSON.parse(window.__copiedWrites[i]);
+          if (parsed && parsed.repairs) return parsed;
+        } catch {
+          // skip prompt copies
+        }
+      }
+      return null;
+    });
+    assert(
+      devActiveCheck.kpiCount === 4 &&
+      devActiveCheck.breakdownRows >= 1 &&
+      devActiveCheck.text.includes('Repairs (this chat)') &&
+      devActiveCheck.text.includes('fixes') &&
+      devActiveCheck.text.includes('rescued') &&
+      devActiveCheck.text.includes('Visible math DOM') &&
+      devActiveCheck.text.includes('Message breakdown') &&
+      devActiveCheck.text.includes('Raw fetch & scan internals'),
+      `Developer active dashboard check failed: ${JSON.stringify({ kpiCount: devActiveCheck.kpiCount, breakdownRows: devActiveCheck.breakdownRows, text: devActiveCheck.text.slice(0, 500) })}`
+    );
+    assert(
+      devCopiedJson &&
+      devCopiedJson.repairs.total >= 2 &&
+      devCopiedJson.repairs.rescued >= 2 &&
+      devCopiedJson.dom.katexNodes >= 2 &&
+      devCopiedJson.perf?.scans >= 1 &&
+      devCopiedJson.memory?.rawCacheReplies === 2,
+      `Developer JSON report missing active repairs/perf/memory stats: ${JSON.stringify(devCopiedJson?.repairs)} / ${JSON.stringify(devCopiedJson?.dom)}`
+    );
+
     // Switch to Copy Tools tab -> Always show user copy + Always active selection copy with \(\)
     await wsPage.click('#elm-math-fixer-workspace [data-tab="copy"]');
     await wsPage.click('#elm-math-fixer-workspace [data-setting="userCopyMode"][data-value="always"]');
@@ -2020,28 +2069,35 @@ async function setupPage(browser, apiHandler) {
     await wsPage.click('#elm-math-fixer-prompt-button');
     await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
     const devDiagCheck = await wsPage.evaluate(() => {
-      const text = document.querySelector('#elm-math-fixer-workspace .elm-mf-devbody')?.textContent || '';
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const text = ws?.querySelector('.elm-mf-devbody')?.textContent || '';
+      const kpiCount = ws?.querySelectorAll('.elm-mf-dev-kpi').length || 0;
       const perf = globalThis.ELMMathFixerRuntime?.getPerfStats?.();
       const coreCaches = globalThis.ELMMathFixerCore?.getCacheStats?.();
       const pairing = globalThis.ELMMathFixerRaw?.getPairingReport?.();
-      return { text, perf, coreCaches, pairingCache: pairing?.cache || null };
+      return { text, kpiCount, perf, coreCaches, pairingCache: pairing?.cache || null };
     });
     const devTabText = devDiagCheck.text;
     assert(
-      devTabText.includes('Fixer: Off') &&
+      devDiagCheck.kpiCount === 4 &&
+      devTabText.includes('Repairs (this chat)') &&
+      devTabText.includes('Render Speed') &&
+      devTabText.includes('Pairing Health') &&
+      devTabText.includes('Memory & Caches') &&
+      devTabText.includes('Runtime & Features') &&
+      devTabText.includes('Performance & Memory') &&
+      devTabText.includes('Off') &&
       devTabText.includes(`v${manifest.version}`) &&
       devTabText.includes('3 active') &&
-      devTabText.includes('Performance') &&
-      devTabText.includes('Last render:') &&
-      devTabText.includes('Last raw fetch:') &&
-      devTabText.includes('Session scans:') &&
-      devTabText.includes('Page math DOM:') &&
-      devTabText.includes('Memory & caches') &&
-      devTabText.includes('Raw text cache:') &&
+      devTabText.includes('Last render') &&
+      devTabText.includes('Last raw fetch') &&
+      devTabText.includes('Session scans') &&
+      devTabText.includes('Visible math DOM') &&
+      devTabText.includes('Raw text cache') &&
       devTabText.includes('2 replies') &&
-      devTabText.includes('Validation LRU:') &&
-      devTabText.includes('Tab JS heap (ELM + ext):'),
-      `Developer tab missing upgraded or perf/memory fields: ${devTabText.slice(0, 600)}`
+      devTabText.includes('Validation LRU') &&
+      devTabText.includes('Tab JS heap (ELM + ext)'),
+      `Developer tab missing upgraded dashboard or perf/memory fields: ${devTabText.slice(0, 700)}`
     );
     assert(
       devDiagCheck.perf &&
@@ -2105,6 +2161,7 @@ async function setupPage(browser, apiHandler) {
       altPopupText.includes('Fixer: Off') &&
       altPopupText.includes('3 active') &&
       altPopupText.includes('Performance') &&
+      altPopupText.includes('Repairs (this chat):') &&
       altPopupText.includes('Memory & caches') &&
       altPopupText.includes('Tab JS heap (ELM + ext):'),
       `Alt+click floating popup did not show shared updated diagnostics: ${altPopupText.slice(0, 400)}`
