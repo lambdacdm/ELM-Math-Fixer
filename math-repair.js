@@ -1453,6 +1453,8 @@
   const ANCHOR_MATH_STRIP_SELECTOR =
     '.katex, .katex-display, .elm-math-hidden-original, .elm-math-full-original, .elm-math-split-original, .elm-math-rescued-code-rendered, .elm-math-local-rendered';
 
+  const INLINE_RAW_MATH_RE = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
+
   function extractAnchorProseText(el) {
     if (!el) return '';
     let rawText = '';
@@ -1468,8 +1470,57 @@
       rawText = '';
     }
     return rawText
-      .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g, '')
+      .replace(INLINE_RAW_MATH_RE, '')
       .replace(/\s+/g, '');
+  }
+
+  function findProseStartRect(containerEl, proseTarget) {
+    if (!containerEl || !proseTarget || proseTarget.length < 6) return null;
+    try {
+      const doc = containerEl.ownerDocument;
+      if (!doc?.createRange) return null;
+      const chars = [];
+      const positions = [];
+      const visit = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const text = node.nodeValue || '';
+          if (!text) return;
+          const masked = [];
+          INLINE_RAW_MATH_RE.lastIndex = 0;
+          let m;
+          while ((m = INLINE_RAW_MATH_RE.exec(text)) !== null) {
+            masked.push([m.index, m.index + m[0].length]);
+          }
+          let maskIdx = 0;
+          for (let i = 0; i < text.length; i++) {
+            while (maskIdx < masked.length && i >= masked[maskIdx][1]) maskIdx++;
+            if (maskIdx < masked.length && i >= masked[maskIdx][0]) continue;
+            if (/\s/.test(text[i])) continue;
+            chars.push(text[i]);
+            positions.push({ node, offset: i });
+          }
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.matches?.(ANCHOR_MATH_STRIP_SELECTOR)) return;
+        for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
+      };
+      visit(containerEl);
+      const compact = chars.join('');
+      if (!compact) return null;
+      let idx = compact.indexOf(proseTarget.slice(0, Math.min(12, proseTarget.length)));
+      if (idx === -1) idx = compact.indexOf(proseTarget.slice(0, Math.min(6, proseTarget.length)));
+      if (idx <= 0 || idx >= positions.length) return null;
+      const hit = positions[idx];
+      const range = doc.createRange();
+      range.setStart(hit.node, hit.offset);
+      range.setEnd(hit.node, Math.min((hit.node.nodeValue || '').length, hit.offset + 1));
+      const rect = range.getBoundingClientRect();
+      return rect && rect.height > 0 ? rect : null;
+    } catch {
+      return null;
+    }
   }
 
   function getVisibleContainerAnchors(root) {
@@ -1582,6 +1633,7 @@
   function restoreScrollAnchor(saved) {
     if (!saved || !saved.anchor) return;
     let anchor = saved.anchor;
+    let useSubProseRect = false;
     if (!anchor.isConnected || (anchor.getBoundingClientRect().height === 0)) {
       let found = null;
       const fullHolder = anchor.closest?.('.elm-math-full-original') || null;
@@ -1614,16 +1666,21 @@
             ? candidates.map((el) => extractAnchorProseText(el))
             : null;
           if (candProseList) {
-            const fullMatches = [];
+            const startMatches = [];
+            const innerMatches = [];
             candProseList.forEach((candProse, idx) => {
-              if (
-                candProse.length >= 6 &&
-                (candProse.includes(saved.anchorProse) || saved.anchorProse.includes(candProse))
-              ) {
-                fullMatches.push({ el: candidates[idx], idx });
+              if (candProse.length < 6) return;
+              if (candProse.startsWith(saved.anchorProse) || saved.anchorProse.startsWith(candProse)) {
+                startMatches.push({ el: candidates[idx], idx });
+              } else if (candProse.includes(saved.anchorProse) || saved.anchorProse.includes(candProse)) {
+                innerMatches.push({ el: candidates[idx], idx });
               }
             });
-            found = pickClosestMatch(fullMatches);
+            found = pickClosestMatch(startMatches);
+            if (!found && innerMatches.length > 0) {
+              found = pickClosestMatch(innerMatches);
+              if (found) useSubProseRect = true;
+            }
             if (!found) {
               // Fall back to prefix matching so a paragraph split across
               // a broken `$` or display equation stays pinned to its first
@@ -1650,6 +1707,7 @@
                 candProseList.forEach((candProse, idx) => {
                   if (candProse.includes(prefix)) prefixMatches.push({ el: candidates[idx], idx });
                 });
+                if (prefixMatches.length > 0) useSubProseRect = true;
               }
               found = pickClosestMatch(prefixMatches);
             }
@@ -1687,6 +1745,10 @@
     }
     if (!anchor.isConnected) return;
 
+    const getAnchorTop = () =>
+      (useSubProseRect ? findProseStartRect(anchor, saved.anchorProse)?.top : null) ??
+      anchor.getBoundingClientRect().top;
+
     // Union saved + fresh potential scrollers so a container that became
     // scrollable after the transition is still corrected.
     const freshScrollers = collectPotentialScrollers(anchor);
@@ -1694,7 +1756,7 @@
     const unionScrollers = [...saved.scrollers];
     for (const el of freshScrollers) {
       if (!seen.has(el)) {
-        const anchorRect = anchor.getBoundingClientRect();
+        const anchorTop = getAnchorTop();
         const elRect = el.getBoundingClientRect();
         // Fresh scroller had no saved offset; extrapolate from document root delta
         const rootDelta = (() => {
@@ -1703,7 +1765,7 @@
           // Not needed for now; use current offset as base (delta 0 => no correction if fresh)
           return 0;
         })();
-        unionScrollers.push({ el, anchorOffset: anchorRect.top - elRect.top - rootDelta, scrollTop: el.scrollTop });
+        unionScrollers.push({ el, anchorOffset: anchorTop - elRect.top - rootDelta, scrollTop: el.scrollTop });
       }
     }
 
@@ -1727,9 +1789,9 @@
         continue;
       }
       // Re-find fresh anchor position for this scroller (anchor may have moved)
-      const anchorRect = anchor.getBoundingClientRect();
+      const anchorTop = getAnchorTop();
       const elRect = el.getBoundingClientRect();
-      const currentOffset = anchorRect.top - elRect.top;
+      const currentOffset = anchorTop - elRect.top;
       // Use saved offset if available, otherwise treat as 0 delta (fresh scroller)
       const savedOffset = savedEntry ? savedEntry.anchorOffset : currentOffset;
       const delta = currentOffset - savedOffset;

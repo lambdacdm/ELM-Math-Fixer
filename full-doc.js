@@ -705,7 +705,7 @@
       }
       if (container.querySelector(EMBED_SELECTOR)) return true;
       return Array.from(container.querySelectorAll('button')).some(
-        (button) => !button.closest('pre')
+        (button) => !button.closest('pre') && !button.classList?.contains('elm-mf-user-copy')
       );
     } catch {
       return true;

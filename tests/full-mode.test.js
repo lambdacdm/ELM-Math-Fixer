@@ -1433,6 +1433,357 @@ async function setupPage(browser, apiHandler) {
     );
     await propPage.close();
 
+    // 16f. Clean merged-<p> (Upper + display math + Lower) <-> split-<p> + <div> + <p>:
+    // 1) On->Off with Lower centered pins Lower's exact line inside the merged <p>.
+    // 2) Off->On with merged <p> centered pins Upper, not Lower.
+    const mergedLeadRaw = Array.from({ length: 10 }, (_, k) => `前面段落第 ${k + 1} 条性质说明。`).join('\n\n');
+    const mergedTailRaw = Array.from({ length: 10 }, (_, k) => `后面段落第 ${k + 1} 条推论验证。`).join('\n\n');
+    const mergedMidRaw = '具体来说，若元素在这个纤维中，可以先共轭调整，使得限制一致，于是\n$$\n\\delta(g) = \\beta(g)\\alpha(g)^{-1}\n$$\n是扭曲作用下的对象，由恒等式可得陪集性质，因此降为对应商群上的元素。';
+    const mergedReply = `${mergedLeadRaw}\n\n${mergedMidRaw}\n\n${mergedTailRaw}`;
+    const mergedLeadDom = Array.from({ length: 10 }, (_, k) => `<p>前面段落第 ${k + 1} 条性质说明。</p>`).join('');
+    const mergedTailDom = Array.from({ length: 10 }, (_, k) => `<p>后面段落第 ${k + 1} 条推论验证。</p>`).join('');
+    const mergedHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: Arial, sans-serif; }
+      header { height: 60px; }
+      #split-scroll { height: 680px; overflow-y: auto; border: 1px solid #ccc; padding: 12px; }
+      p { margin: 12px 0; line-height: 1.6; }
+      .katex-display { display: block; margin: 18px 0; height: 70px; text-align: center; }
+    </style></head><body>
+      <header></header>
+      <div id="split-scroll"><main><section class="markdown" id="split-msg">
+        ${mergedLeadDom}
+        <p id="merged-p">具体来说，若元素在这个纤维中，可以先共轭调整，使得限制一致，于是 <span class="katex-display"><span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">\\delta(g) = \\beta(g)\\alpha(g)^{-1}</annotation></semantics></math></span><span class="katex-html">delta(g)</span></span></span> <span id="merged-lower">是扭曲作用下的对象，由恒等式可得陪集性质，因此降为对应商群上的元素。</span></p>
+        ${mergedTailDom}
+      </section></main></div>
+    </body></html>`;
+
+    // 16f-1: Start On with Lower centered -> toggle Off keeps Lower's line Y stable.
+    const splitOnPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await splitOnPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-split-1', reply: [{ id: 'sp1', reply: mergedReply }] })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: mergedHtml });
+    });
+    await splitOnPage.goto('https://elm.edina.ac.uk/c/test-split-on');
+    await loadContentScripts(splitOnPage);
+    await splitOnPage.waitForFunction(
+      () => document.querySelectorAll('#split-msg > .elm-math-full-doc').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    const onLowerBefore = await splitOnPage.evaluate(() => {
+      const scroller = document.querySelector('#split-scroll');
+      const lower = Array.from(document.querySelectorAll('#split-msg > .elm-math-full-doc p'))
+        .find((p) => (p.textContent || '').trim().startsWith('是扭曲作用下的'));
+      scroller.scrollTop += (lower.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - 330;
+      return Math.round(lower.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    });
+    await splitOnPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await splitOnPage.waitForFunction(
+      () => document.querySelectorAll('#split-msg > .elm-math-full-doc').length === 0,
+      null,
+      { timeout: 5000 }
+    );
+    await splitOnPage.waitForTimeout(350);
+    const offLowerAfter = await splitOnPage.evaluate(() => {
+      const scroller = document.querySelector('#split-scroll');
+      const span = document.querySelector('#merged-lower');
+      return Math.round(span.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    });
+    assert(
+      Math.abs(offLowerAfter - onLowerBefore) <= 20,
+      `Merged-<p> drifted on On->Off from Lower: ${onLowerBefore} -> ${offLowerAfter}`
+    );
+    await splitOnPage.close();
+
+    // 16f-2: Start Off with merged <p> top centered -> toggle On pins Upper, not Lower.
+    const splitOffPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await splitOffPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ chatId: 'chat-split-2', reply: [{ id: 'sp2', reply: mergedReply }] })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: mergedHtml });
+    });
+    await splitOffPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerEnabled', 'false');
+    });
+    await splitOffPage.goto('https://elm.edina.ac.uk/c/test-split-off');
+    await loadContentScripts(splitOffPage);
+    const offUpperBefore = await splitOffPage.evaluate(() => {
+      const scroller = document.querySelector('#split-scroll');
+      const merged = document.querySelector('#merged-p');
+      scroller.scrollTop += (merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - 330;
+      return Math.round(merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    });
+    await splitOffPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await splitOffPage.waitForFunction(
+      () => document.querySelectorAll('#split-msg > .elm-math-full-doc').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    await splitOffPage.waitForTimeout(350);
+    const onUpperAfter = await splitOffPage.evaluate(() => {
+      const scroller = document.querySelector('#split-scroll');
+      const upper = Array.from(document.querySelectorAll('#split-msg > .elm-math-full-doc p'))
+        .find((p) => (p.textContent || '').trim().startsWith('具体来说，若'));
+      return upper ? Math.round(upper.getBoundingClientRect().top - scroller.getBoundingClientRect().top) : -999;
+    });
+    assert(
+      Math.abs(onUpperAfter - offUpperBefore) <= 20,
+      `Merged-<p> jumped to Lower on Off->On: ${offUpperBefore} -> ${onUpperAfter}`
+    );
+    await splitOffPage.close();
+
+    // 17. Persistent user copy button + selection copy-tex (active when On, off when Off).
+    const rawPrompt = '好，设 $H^1(\\Gamma, U_{PL})$ 成立。\n\n$$\n\\mathrm{res}: H^1(G, U_{PL}) \\to H^1(N, U_{PL})\n$$\n\n请问 **other fibres** 会怎样？';
+    const rawAi = '在正文中考虑行内公式 $x_1 + x_2 = y$ 以及展示公式：\n\n$$\n\\sum_{i=1}^n a_i = S_n\n$$\n\n结束。';
+    const copyHtml = `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<main>
+  <div class="response" id="notice-1">
+    <div class="response-icon"><svg aria-label="Information Icon"><title>Info Icon</title></svg></div>
+    <div class="markdown-container">
+      <div class="markdown markdown-user">
+        <markdown><p>Selected documents changed to foo.pdf</p></markdown>
+      </div>
+    </div>
+  </div>
+  <div class="response" id="0c2ddb5c-eee2-453e-9f65-bb09d393af63">
+    <div class="response-icon"><svg aria-label="Subject Icon"><title>Human Avatar Icon</title></svg></div>
+    <div class="markdown-container">
+      <div class="markdown markdown-user">
+        <!---->
+        <markdown clipboard=""><p>好，设 $H^1(\\Gamma, U_{PL})$ 成立。</p><p>$$\\mathrm{res}: H^1(G, U_{PL}) \\to H^1(N, U_{PL})$$</p><p>请问 <strong>other fibres</strong> 会怎样？</p></markdown>
+        <!---->
+      </div>
+      <div class="dynamic-button"><!----></div>
+    </div>
+  </div>
+  <div class="response" id="ai-reply-1">
+    <div class="markdown-container">
+      <section class="markdown response-ai" id="ai-box">
+        <p>在正文中考虑行内公式 $x_1 + x_2 = y$ 以及展示公式：</p>
+        <p>$$\\sum_{i=1}^n a_i = S_n$$</p>
+        <p>结束。</p>
+      </section>
+    </div>
+  </div>
+  <textarea id="copy-input-box">keep $x^2$ raw</textarea>
+</main>
+</body></html>`;
+
+    const copyPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await copyPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-copy',
+            reply: [
+              { id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' },
+              { id: 'ai-reply-1', reply: rawAi, replyType: 'assistant' }
+            ]
+          })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: copyHtml });
+    });
+    await copyPage.addInitScript(() => {
+      window.__copiedWrites = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async (text) => {
+            window.__copiedWrites.push(text);
+          }
+        },
+        configurable: true
+      });
+    });
+    await copyPage.goto('https://elm.edina.ac.uk/c/test-copy');
+    await loadContentScripts(copyPage);
+    await copyPage.waitForFunction(
+      () => document.querySelectorAll('.elm-math-full-doc').length === 2 &&
+        document.querySelectorAll('.markdown-container > .elm-mf-user-copy-slot > .elm-mf-user-copy').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    // Re-running scan must not duplicate the user copy button, notice banner must stay clean,
+    // and the overlay slot takes 0px height.
+    await copyPage.evaluate(() => globalThis.ELMMathFixerRuntime.scan([document], true));
+    const slotChecks = await copyPage.evaluate(() => ({
+      btnCount: document.querySelectorAll('.markdown-container > .elm-mf-user-copy-slot > .elm-mf-user-copy').length,
+      noticeBtnCount: document.querySelectorAll('#notice-1 .elm-mf-user-copy').length,
+      slotHeight: document.querySelector('.elm-mf-user-copy-slot')?.getBoundingClientRect().height
+    }));
+    assert(slotChecks.btnCount === 1, `User copy button duplicated across scans: ${JSON.stringify(slotChecks)}`);
+    assert(slotChecks.noticeBtnCount === 0, `System notice wrongly got a copy button: ${JSON.stringify(slotChecks)}`);
+    assert(slotChecks.slotHeight === 0, `Copy button slot took extra layout height: ${JSON.stringify(slotChecks)}`);
+
+    // Click user copy button -> copies exact rawPrompt, and after 400ms (past 180ms
+    // debounce) the gray .markdown-user bubble is still intact and visible!
+    await copyPage.evaluate(() => document.querySelector('.elm-mf-user-copy').click());
+    await copyPage.waitForFunction(() => window.__copiedWrites.length === 1, null, { timeout: 3000 });
+    await copyPage.waitForTimeout(400);
+    const copiedOn = await copyPage.evaluate(() => {
+      const bubble = document.querySelector('[id="0c2ddb5c-eee2-453e-9f65-bb09d393af63"] .markdown.markdown-user');
+      return {
+        text: window.__copiedWrites[0],
+        copiedAttr: document.querySelector('.elm-mf-user-copy')?.dataset.copied || '',
+        bubbleVisible: Boolean(bubble && bubble.isConnected && bubble.getBoundingClientRect().height > 0),
+        bubbleHiddenInOriginal: Boolean(bubble?.closest('.elm-math-full-original')),
+        btnStillThere: document.querySelectorAll('[id="0c2ddb5c-eee2-453e-9f65-bb09d393af63"] .elm-mf-user-copy').length === 1
+      };
+    });
+    assert(copiedOn.text === rawPrompt, `User copy button did not copy exact raw prompt: ${JSON.stringify(copiedOn)}`);
+    assert(copiedOn.copiedAttr === 'true', 'User copy button missing copied checkmark feedback');
+    assert(copiedOn.bubbleVisible && !copiedOn.bubbleHiddenInOriginal && copiedOn.btnStillThere,
+      `Clicking user copy swallowed the gray user bubble: ${JSON.stringify(copiedOn)}`);
+
+    // Selection copy-tex across prose + inline math + display math while Fixer is On.
+    const selCopyOn = await copyPage.evaluate(() => {
+      const doc = document.querySelector('#ai-box > .elm-math-full-doc');
+      const range = document.createRange();
+      range.selectNodeContents(doc);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, plain: dt.getData('text/plain') };
+    });
+    assert(selCopyOn.prevented === true, `Selection copy was not intercepted when Fixer is On: ${JSON.stringify(selCopyOn)}`);
+    assert(
+      selCopyOn.plain.includes('考虑行内公式 $x_1 + x_2 = y$') &&
+      selCopyOn.plain.includes('$$\\sum_{i=1}^n a_i = S_n$$') &&
+      !selCopyOn.plain.includes('x1​'),
+      `Selection copy output unexpected plain text: ${JSON.stringify(selCopyOn)}`
+    );
+
+    // Selecting strictly inside a single .katex span returns clean $...$.
+    const singleKatexCopy = await copyPage.evaluate(() => {
+      const katex = document.querySelector('#ai-box > .elm-math-full-doc .katex');
+      const range = document.createRange();
+      range.selectNodeContents(katex);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, plain: dt.getData('text/plain') };
+    });
+    assert(
+      singleKatexCopy.prevented === true && singleKatexCopy.plain.trim() === '$x_1 + x_2 = y$',
+      `Single KaTeX selection copy failed: ${JSON.stringify(singleKatexCopy)}`
+    );
+
+    // Selecting inside a textarea is never intercepted even when Fixer is On.
+    const textareaCopy = await copyPage.evaluate(() => {
+      const ta = document.querySelector('#copy-input-box');
+      ta.focus();
+      ta.select();
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented };
+    });
+    assert(textareaCopy.prevented === false, 'Copy interception touched editable textarea');
+
+    // Toggle Fixer Off: user copy button is removed cleanly and copy-tex turns off.
+    await copyPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await copyPage.waitForTimeout(300);
+    const copyOffCheck = await copyPage.evaluate(() => {
+      const remainingBtns = document.querySelectorAll('.elm-mf-user-copy, .elm-mf-user-copy-slot').length;
+      const p = document.querySelector('#ai-box');
+      const fakeKatex = document.createElement('span');
+      fakeKatex.className = 'katex';
+      fakeKatex.textContent = 'x';
+      p.appendChild(fakeKatex);
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const dt = new DataTransfer();
+      const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+      document.dispatchEvent(ev);
+      fakeKatex.remove();
+      return { remainingBtns, preventedWhenOff: ev.defaultPrevented };
+    });
+    assert(copyOffCheck.remainingBtns === 0, `User copy button persisted when Fixer toggled Off: ${JSON.stringify(copyOffCheck)}`);
+    assert(copyOffCheck.preventedWhenOff === false, 'Selection copy interception stayed active when Fixer was Off');
+
+    // Toggle Fixer back On: user copy button reappears and copies exact rawPrompt.
+    await copyPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await copyPage.waitForFunction(
+      () => document.querySelectorAll('.markdown-container > .elm-mf-user-copy-slot > .elm-mf-user-copy').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    await copyPage.evaluate(() => document.querySelector('.elm-mf-user-copy').click());
+    await copyPage.waitForFunction(() => window.__copiedWrites.length === 2, null, { timeout: 3000 });
+    const copiedReEnabledText = await copyPage.evaluate(() => window.__copiedWrites[1]);
+    assert(copiedReEnabledText === rawPrompt, `User copy button failed after re-enabling Fixer: ${copiedReEnabledText}`);
+    await copyPage.close();
+
+    // Fresh page initialized with Fixer Off: zero user copy buttons while Off;
+    // toggling On mounts it and clicking copies exact rawPrompt from /api/chat-history.
+    const lazyCopyPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await lazyCopyPage.route('https://elm.edina.ac.uk/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/chat-history')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chatId: 'chat-lazy-copy',
+            reply: [{ id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' }]
+          })
+        });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: copyHtml });
+    });
+    await lazyCopyPage.addInitScript(() => {
+      localStorage.setItem('elmMathFixerEnabled', 'false');
+      window.__copiedWrites = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
+        configurable: true
+      });
+    });
+    await lazyCopyPage.goto('https://elm.edina.ac.uk/c/test-lazy-copy');
+    await loadContentScripts(lazyCopyPage);
+    await lazyCopyPage.waitForTimeout(300);
+    const initialOffBtns = await lazyCopyPage.evaluate(
+      () => document.querySelectorAll('.elm-mf-user-copy, .elm-mf-user-copy-slot').length
+    );
+    assert(initialOffBtns === 0, `User copy button appeared while page initialized Off: ${initialOffBtns}`);
+    await lazyCopyPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
+    await lazyCopyPage.waitForFunction(
+      () => document.querySelectorAll('.markdown-container > .elm-mf-user-copy-slot > .elm-mf-user-copy').length === 1,
+      null,
+      { timeout: 5000 }
+    );
+    await lazyCopyPage.evaluate(() => document.querySelector('.elm-mf-user-copy').click());
+    await lazyCopyPage.waitForFunction(() => window.__copiedWrites.length === 1, null, { timeout: 3000 });
+    const lazyCopied = await lazyCopyPage.evaluate(() => window.__copiedWrites[0]);
+    assert(lazyCopied === rawPrompt, `User copy button after Off->On failed: ${lazyCopied}`);
+    await lazyCopyPage.close();
+
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild.');
   } finally {
     await browser.close();

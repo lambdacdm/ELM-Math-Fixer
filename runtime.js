@@ -10,7 +10,7 @@
   const QUIET_MS = 1500;
   const QUIET_POLL_MS = 200;
   const QUIET_MAX_WAIT_MS = 8000;
-  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc';
+  const SELF_MUTATION_SELECTOR = '.elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-hidden-original, .elm-math-split-original, .elm-math-code-unescaped, .elm-math-local-chain, .elm-math-native-brace-repair, .elm-math-boundary-space, .elm-math-local-original, .elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc, .elm-mf-user-copy, .elm-mf-user-copy-slot';
   const OBSERVER_OPTIONS = {
     childList: true,
     characterData: true,
@@ -54,7 +54,14 @@
       const element = getRootElement(root);
       if (!element?.isConnected) return;
       const closest = element.closest?.(CONTAINER_SELECTOR);
-      if (closest) containers.add(closest);
+      if (closest) {
+        const nested = closest.querySelectorAll?.(CONTAINER_SELECTOR);
+        if (nested && nested.length > 0) {
+          nested.forEach((container) => containers.add(container));
+        } else {
+          containers.add(closest);
+        }
+      }
       if (element.matches?.(CONTAINER_SELECTOR)) containers.add(element);
       element.querySelectorAll?.(CONTAINER_SELECTOR).forEach((container) => containers.add(container));
     });
@@ -64,7 +71,8 @@
       (container) =>
         !allContainers.some(
           (other) => other !== container && container.contains(other)
-        )
+        ) &&
+        !container.querySelector?.(CONTAINER_SELECTOR)
     );
 
     return containerList.map((container) => ({
@@ -530,10 +538,11 @@
 
   function handleMutation(mutation) {
     const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
-    const isDevPanelNode = (node) => Boolean(getRootElement(node)?.closest?.(devPanelSelector));
-    if (isDevPanelNode(mutation.target)) return;
+    const ignoredUiSelector = `${devPanelSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot`;
+    const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
+    if (isIgnoredUiNode(mutation.target)) return;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isDevPanelNode)) return;
+    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return;
     pendingScanRoots.add(mutation.target);
     if (mutation.addedNodes.length > 0) {
       mutation.addedNodes.forEach((node) => pendingScanRoots.add(node));
@@ -547,7 +556,7 @@
     if (mutation.type === 'childList' || mutation.type === 'characterData') {
       if (isInsideMathContent(mutation.target) && !isSelfMutationNode(mutation.target)) {
         if (mutation.type === 'characterData' ||
-          changedNodes.some((node) => !isSelfMutationNode(node) && !isDevPanelNode(node))) {
+          changedNodes.some((node) => !isSelfMutationNode(node) && !isIgnoredUiNode(node))) {
           noteMathContentMutation();
           if (typeof UI.isFixerEnabled === 'function' && !UI.isFixerEnabled()) {
             sawMathMutationWhileOff = true;
@@ -557,7 +566,7 @@
         mutation.type === 'childList' &&
         typeof UI.isFixerEnabled === 'function' &&
         !UI.isFixerEnabled() &&
-        changedNodes.some((node) => !isSelfMutationNode(node) && !isDevPanelNode(node) && (isInsideMathContent(node) || affectsMathContainerBoundary(node)))
+        changedNodes.some((node) => !isSelfMutationNode(node) && !isIgnoredUiNode(node) && (isInsideMathContent(node) || affectsMathContainerBoundary(node)))
       ) {
         sawMathMutationWhileOff = true;
       }

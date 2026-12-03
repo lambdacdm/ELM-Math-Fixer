@@ -384,6 +384,24 @@ phase1.then(async () => {
     'domMathCounts failed to ignore hidden backup annotations'
   );
 
+  // getRawById matches exact entry UUID/ID (including prompt entries) and ignores misses.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-by-id',
+      reply: [
+        { id: '0c2ddb5c-user-1', prompt: 'Short prompt $H^1(\\Gamma, U)$', replyType: 'user' },
+        { id: 'ai-2', reply: 'AI answer text $x^2$' }
+      ]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(raw.getRawById('0c2ddb5c-user-1') === 'Short prompt $H^1(\\Gamma, U)$', 'getRawById failed on user prompt UUID');
+  assert(raw.getRawById('ai-2') === 'AI answer text $x^2$', 'getRawById failed on AI reply ID');
+  assert(raw.getRawById('missing-id') === null, 'getRawById must return null for unknown ID');
+  assert(raw.getRawById('') === null && raw.getRawById(null) === null, 'getRawById must return null for empty ID');
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

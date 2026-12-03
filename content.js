@@ -7,6 +7,9 @@
   const FIXER_TOGGLE_ID = 'elm-math-fixer-toggle';
   const PROMPT_PANEL_ID = 'elm-math-fixer-prompt-panel';
   const DEV_PANEL_ID = 'elm-math-fixer-dev-panel';
+  const USER_COPY_BUTTON_CLASS = 'elm-mf-user-copy';
+  const USER_COPY_SLOT_CLASS = 'elm-mf-user-copy-slot';
+  const HIDDEN_COPY_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-code-original, .elm-math-native-brace-original, .elm-math-full-hidden';
   const DEV_STORAGE_KEY = 'elmMathFixerDev';
   const FIXER_ENABLED_STORAGE_KEY = 'elmMathFixerEnabled';
   const FIXER_MODE_STORAGE_KEY = 'elmMathFixerMode';
@@ -1061,6 +1064,11 @@
       const restore = (options) => {
         const run = () => {
           try {
+            removeUserCopyButtons();
+          } catch {
+            // Best-effort copy-button cleanup.
+          }
+          try {
             FULL_REPAIR?.restoreAllFull?.();
           } catch {
             // Full teardown is best-effort; fast restore still runs.
@@ -1148,6 +1156,314 @@
     } finally {
       textarea.remove();
     }
+  }
+
+  function extractKatexTex(katexEl) {
+    if (!katexEl) return '';
+    const ann = katexEl.querySelector?.('annotation[encoding="application/x-tex"]');
+    if (ann && ann.textContent) return ann.textContent;
+    return katexEl.dataset?.copytexLatex || '';
+  }
+
+  function formatCopiedTex(tex, isDisplay) {
+    const trimmed = String(tex || '').trim();
+    if (!trimmed) return '';
+    if (/^\$\$[\s\S]+\$\$$/.test(trimmed) || /^\$(?!\$)[\s\S]+\$$/.test(trimmed)) return trimmed;
+    return isDisplay ? `$$${trimmed}$$` : `$${trimmed}$`;
+  }
+
+  function replaceKatexWithTex(root) {
+    if (!root) return 0;
+    root.querySelectorAll?.(HIDDEN_COPY_BACKUP_SELECTOR).forEach((node) => node.remove());
+    let replaced = 0;
+    const nodes = Array.from(root.querySelectorAll?.('.katex-display, .katex') || []).filter(
+      (el) => !el.parentElement?.closest?.('.katex, .katex-display')
+    );
+    for (const el of nodes) {
+      const isDisplay = el.classList.contains('katex-display') ||
+        Boolean(el.closest?.('.elm-math-full-block, .elm-math-rescued-block'));
+      const tex = formatCopiedTex(extractKatexTex(el), isDisplay);
+      if (!tex) continue;
+      el.replaceWith(document.createTextNode(tex));
+      replaced++;
+    }
+    return replaced;
+  }
+
+  const COPY_BLOCK_TAGS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE', 'HR']);
+
+  function serializeFragmentToPlainText(root) {
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        parts.push(node.nodeValue || '');
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BUTTON' || node.hidden || node.classList?.contains(USER_COPY_BUTTON_CLASS)) {
+        return;
+      }
+      if (tag === 'BR') {
+        parts.push('\n');
+        return;
+      }
+      if (tag === 'PRE') {
+        parts.push('\n\n', node.textContent || '', '\n\n');
+        return;
+      }
+      if (tag === 'TR') {
+        const cells = Array.from(node.children || []).filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
+        const cellTexts = cells.map((cell) => serializeFragmentToPlainText(cell).replace(/\n+/g, ' ').trim());
+        parts.push('\n', cellTexts.join('\t'), '\n');
+        return;
+      }
+      if (tag === 'LI') {
+        parts.push('\n');
+        for (let child = node.firstChild; child; child = child.nextSibling) walk(child);
+        parts.push('\n');
+        return;
+      }
+      const isBlock = node !== root && COPY_BLOCK_TAGS.has(tag);
+      if (isBlock) parts.push('\n\n');
+      for (let child = node.firstChild; child; child = child.nextSibling) walk(child);
+      if (isBlock) parts.push('\n\n');
+    };
+    walk(root);
+    return parts
+      .join('')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/^\n+|\n+$/g, '');
+  }
+
+  function isEditableElement(node) {
+    const el = node?.nodeType === 1 ? node : node?.parentElement;
+    return Boolean(el?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]'));
+  }
+
+  function onDocumentCopy(event) {
+    if (!isFixerEnabled()) return;
+    if (!event?.clipboardData) return;
+    if (isEditableElement(document.activeElement)) return;
+    const sel = globalThis.getSelection?.();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    if (isEditableElement(sel.anchorNode)) return;
+
+    let katexCount = 0;
+    const plainParts = [];
+    const htmlParts = [];
+
+    for (let i = 0; i < sel.rangeCount; i++) {
+      const range = sel.getRangeAt(i);
+      const commonEl = range.commonAncestorContainer?.nodeType === 1
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer?.parentElement;
+      const singleKatex = commonEl?.closest?.('.katex-display, .katex');
+      if (singleKatex) {
+        const outer = singleKatex.closest('.katex-display') || singleKatex;
+        const isDisplay = outer.classList.contains('katex-display') ||
+          Boolean(outer.closest('.elm-math-full-block, .elm-math-rescued-block'));
+        const tex = formatCopiedTex(extractKatexTex(outer), isDisplay);
+        if (tex) {
+          katexCount++;
+          plainParts.push(tex);
+          const span = document.createElement('span');
+          span.textContent = tex;
+          htmlParts.push(span.outerHTML);
+          continue;
+        }
+      }
+
+      const expanded = range.cloneRange();
+      const startEl = expanded.startContainer?.nodeType === 1
+        ? expanded.startContainer
+        : expanded.startContainer?.parentElement;
+      const startKatex = startEl?.closest?.('.katex-display, .katex');
+      if (startKatex) expanded.setStartBefore(startKatex.closest('.katex-display') || startKatex);
+
+      const endEl = expanded.endContainer?.nodeType === 1
+        ? expanded.endContainer
+        : expanded.endContainer?.parentElement;
+      const endKatex = endEl?.closest?.('.katex-display, .katex');
+      if (endKatex) expanded.setEndAfter(endKatex.closest('.katex-display') || endKatex);
+
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(expanded.cloneContents());
+      const replaced = replaceKatexWithTex(wrapper);
+      katexCount += replaced;
+      plainParts.push(serializeFragmentToPlainText(wrapper));
+      htmlParts.push(wrapper.innerHTML);
+    }
+
+    if (katexCount === 0) return;
+    const plainText = plainParts.filter((s) => s.length > 0).join('\n');
+    event.clipboardData.setData('text/plain', plainText);
+    event.clipboardData.setData('text/html', htmlParts.join(''));
+    event.preventDefault();
+  }
+
+  document.addEventListener('copy', onDocumentCopy);
+
+  function createSvgIcon(paths, strokeWidth = '1.8') {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', strokeWidth);
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const def of paths) {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', def.tag);
+      for (const [k, v] of Object.entries(def.attrs)) el.setAttribute(k, v);
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function createCopyIconSvg() {
+    return createSvgIcon([
+      { tag: 'rect', attrs: { x: '9', y: '9', width: '13', height: '13', rx: '2', ry: '2' } },
+      { tag: 'path', attrs: { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' } }
+    ]);
+  }
+
+  function createCheckIconSvg() {
+    return createSvgIcon([
+      { tag: 'polyline', attrs: { points: '20 6 9 17 4 12' } }
+    ], '2.2');
+  }
+
+  async function resolveUserPromptRaw(responseEl, markdownEl) {
+    const RAW = globalThis.ELMMathFixerRaw || null;
+    const id = responseEl?.id || '';
+    const lookup = () => {
+      if (id && typeof RAW?.getRawById === 'function') {
+        const byId = RAW.getRawById(id);
+        if (typeof byId === 'string') return byId;
+      }
+      if (markdownEl && typeof RAW?.getRawForContainer === 'function') {
+        const byDom = RAW.getRawForContainer(markdownEl);
+        if (typeof byDom === 'string') return byDom;
+      }
+      return null;
+    };
+
+    let raw = lookup();
+    if (raw !== null) return raw;
+
+    if (typeof RAW?.ensureRaw === 'function') {
+      try {
+        await RAW.ensureRaw({ force: false });
+        raw = lookup();
+        if (raw !== null) return raw;
+        await RAW.ensureRaw({ force: true });
+        raw = lookup();
+        if (raw !== null) return raw;
+      } catch {
+        // Offline/network errors fall through to DOM serialization.
+      }
+    }
+
+    if (!markdownEl) return '';
+    const holder = markdownEl.querySelector?.(':scope > .elm-math-full-original');
+    const wrapper = document.createElement('div');
+    if (holder) {
+      for (let child = holder.firstChild; child; child = child.nextSibling) {
+        wrapper.appendChild(child.cloneNode(true));
+      }
+    } else {
+      wrapper.appendChild(markdownEl.cloneNode(true));
+    }
+    replaceKatexWithTex(wrapper);
+    return serializeFragmentToPlainText(wrapper);
+  }
+
+  function setUserCopyButtonFeedback(button, copied) {
+    button.replaceChildren(copied ? createCheckIconSvg() : createCopyIconSvg());
+    if (copied) {
+      button.dataset.copied = 'true';
+      button.title = 'Copied';
+      button.setAttribute('aria-label', 'Copied original prompt');
+    } else {
+      delete button.dataset.copied;
+      button.title = 'Copy original prompt';
+      button.setAttribute('aria-label', 'Copy original prompt');
+    }
+  }
+
+  function isSystemNoticeResponse(responseEl, userBox) {
+    const text = (userBox?.textContent || '').trim();
+    if (/^Selected documents changed to /i.test(text)) return true;
+    const iconLabels = [];
+    responseEl?.querySelectorAll?.('.response-icon [aria-label], .response-icon [svgarialabel], .response-icon title').forEach((el) => {
+      const a = el.getAttribute?.('aria-label');
+      const s = el.getAttribute?.('svgarialabel');
+      const t = el.tagName?.toUpperCase() === 'TITLE' ? el.textContent : '';
+      if (a) iconLabels.push(a);
+      if (s) iconLabels.push(s);
+      if (t) iconLabels.push(t);
+    });
+    if (iconLabels.some((label) => /\b(?:info|information|system|notice)\b/i.test(label) && !/\b(?:human|user|subject|person|avatar)\b/i.test(label))) {
+      return true;
+    }
+    return false;
+  }
+
+  function removeUserCopyButtons() {
+    document.querySelectorAll(`.${USER_COPY_SLOT_CLASS}, .${USER_COPY_BUTTON_CLASS}`).forEach((el) => el.remove());
+  }
+
+  function ensureUserCopyButtons() {
+    if (!isFixerEnabled()) {
+      removeUserCopyButtons();
+      return;
+    }
+    const userBoxes = document.querySelectorAll('.markdown-user');
+    userBoxes.forEach((userBox) => {
+      const responseEl = userBox.closest('.response');
+      if (isSystemNoticeResponse(responseEl, userBox)) return;
+      const container = userBox.closest('.markdown-container') || userBox.parentElement;
+      if (!container) return;
+
+      let slot = Array.from(container.children).find((el) => el.classList?.contains(USER_COPY_SLOT_CLASS)) || null;
+      if (!slot) {
+        slot = document.createElement('div');
+        slot.className = USER_COPY_SLOT_CLASS;
+        userBox.after(slot);
+      }
+
+      if (slot.querySelector(`.${USER_COPY_BUTTON_CLASS}`)) return;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = USER_COPY_BUTTON_CLASS;
+      setUserCopyButtonFeedback(btn, false);
+
+      let feedbackTimer = null;
+      btn.addEventListener('click', async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const markdownEl = userBox.querySelector('markdown, .markdown-container, .message-content') || userBox;
+        try {
+          const raw = await resolveUserPromptRaw(responseEl, markdownEl);
+          await copyText(raw);
+          setUserCopyButtonFeedback(btn, true);
+          clearTimeout(feedbackTimer);
+          feedbackTimer = setTimeout(() => {
+            setUserCopyButtonFeedback(btn, false);
+          }, 1600);
+        } catch (error) {
+          warn('failed to copy user prompt:', error);
+        }
+      });
+
+      slot.appendChild(btn);
+    });
   }
 
   function positionPromptPanel(panel, button) {
@@ -1294,6 +1610,7 @@
 
     placePromptButton(button);
     ensureFixerToggle(button);
+    ensureUserCopyButtons();
     if (!devAutoOpened && isDevEnabled()) {
       devAutoOpened = true;
       try {

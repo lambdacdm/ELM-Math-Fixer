@@ -482,3 +482,47 @@ blockquote .katex-display,
     font: 600 23px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
   }
 }
+
+.elm-mf-user-copy-slot {
+  height: 0;
+  overflow: visible;
+  position: relative;
+  width: 100%;
+}
+
+.elm-mf-user-copy {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #5f6b73;
+  cursor: pointer;
+  display: inline-flex;
+  height: 22px;
+  justify-content: center;
+  margin: 0;
+  opacity: 0.65;
+  padding: 0;
+  position: absolute;
+  right: 4px;
+  top: 2px;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  width: 22px;
+}
+
+.elm-mf-user-copy:hover {
+  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 10%, transparent);
+  color: var(--elm-mf-accent, #2f6f59);
+  opacity: 1;
+}
+
+.elm-mf-user-copy[data-copied="true"] {
+  color: var(--elm-mf-accent, #2f6f59);
+  opacity: 1;
+}
+
+.elm-mf-user-copy:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 35%, transparent);
+  outline-offset: 2px;
+}

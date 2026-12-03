@@ -15,7 +15,7 @@
   // wrong math, which is strictly worse than a miss.
   const ORDER_MATCH_THRESHOLD = 30;
   const REPLY_LIST_FIELDS = ['reply', 'replies', 'messages', 'history', 'data'];
-  const REPLY_TEXT_FIELDS = ['reply', 'content', 'text', 'markdown'];
+  const REPLY_TEXT_FIELDS = ['reply', 'content', 'text', 'markdown', 'prompt'];
   const MAX_EMBEDDED_ENTRIES = 500;
   const MAX_EMBEDDED_BYTES = 2000000;
   const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-native-brace-original, .elm-math-code-original';
@@ -875,6 +875,20 @@
     return out;
   }
 
+  function getRawById(id) {
+    try {
+      if (!cache || id === null || id === undefined || id === '') return null;
+      if (location.href !== cache.href) return null;
+      const target = String(id);
+      const entry = cache.replies.find(
+        (item) => item && item.id !== null && item.id !== undefined && String(item.id) === target
+      );
+      return entry && typeof entry.raw === 'string' ? entry.raw : null;
+    } catch {
+      return null;
+    }
+  }
+
   function clearCache() {
     cache = null;
     inflight = null;
@@ -888,6 +902,7 @@
   globalThis.ELMMathFixerRaw = {
     ensureRaw,
     fetchCurrentRaw,
+    getRawById,
     getRawForContainer,
     getRawForContainerBatch,
     getRawReplies,
