@@ -1959,11 +1959,14 @@ async function setupPage(browser, apiHandler) {
       const ws = document.querySelector('#elm-math-fixer-workspace');
       const kpis = Array.from(ws?.querySelectorAll('.elm-mf-dev-kpi') || []).map((k) => k.textContent || '');
       const text = ws?.querySelector('.elm-mf-devbody')?.textContent || '';
+      const ctxText = ws?.querySelector('.elm-mf-dev-context')?.textContent || '';
+      const details = Array.from(ws?.querySelectorAll('.elm-mf-dev-details') || []);
+      const internalsOpen = details[1] ? details[1].open === true : false;
       const breakdownRows = ws?.querySelectorAll('.elm-mf-dev-msgtable tbody tr').length || 0;
       const copyBtn = Array.from(ws?.querySelectorAll('.elm-mf-dev-topbar button') || [])
         .find((b) => b.textContent.trim() === 'Copy JSON' || b.textContent.trim() === 'Copied');
       copyBtn?.click();
-      return { kpiCount: kpis.length, kpis, text, breakdownRows };
+      return { kpiCount: kpis.length, kpis, text, ctxText, internalsOpen, breakdownRows };
     });
     await wsPage.waitForFunction(() => window.__copiedWrites.some((t) => {
       try { return Boolean(JSON.parse(t)?.repairs); } catch { return false; }
@@ -1982,22 +1985,27 @@ async function setupPage(browser, apiHandler) {
     assert(
       devActiveCheck.kpiCount === 4 &&
       devActiveCheck.breakdownRows >= 1 &&
+      devActiveCheck.internalsOpen &&
+      devActiveCheck.ctxText.includes('Inspecting chat') &&
+      devActiveCheck.ctxText.includes('chat:chat-ws-18') &&
       devActiveCheck.text.includes('Repairs (this chat)') &&
       devActiveCheck.text.includes('fixes') &&
       devActiveCheck.text.includes('rescued') &&
       devActiveCheck.text.includes('Visible math DOM') &&
       devActiveCheck.text.includes('Message breakdown') &&
       devActiveCheck.text.includes('Raw fetch & scan internals'),
-      `Developer active dashboard check failed: ${JSON.stringify({ kpiCount: devActiveCheck.kpiCount, breakdownRows: devActiveCheck.breakdownRows, text: devActiveCheck.text.slice(0, 500) })}`
+      `Developer active dashboard check failed: ${JSON.stringify({ kpiCount: devActiveCheck.kpiCount, ctxText: devActiveCheck.ctxText, internalsOpen: devActiveCheck.internalsOpen, breakdownRows: devActiveCheck.breakdownRows, text: devActiveCheck.text.slice(0, 500) })}`
     );
     assert(
       devCopiedJson &&
+      devCopiedJson.context?.chatId === 'chat-ws-18' &&
+      devCopiedJson.context?.hasChat === true &&
       devCopiedJson.repairs.total >= 2 &&
       devCopiedJson.repairs.rescued >= 2 &&
       devCopiedJson.dom.katexNodes >= 2 &&
       devCopiedJson.perf?.scans >= 1 &&
       devCopiedJson.memory?.rawCacheReplies === 2,
-      `Developer JSON report missing active repairs/perf/memory stats: ${JSON.stringify(devCopiedJson?.repairs)} / ${JSON.stringify(devCopiedJson?.dom)}`
+      `Developer JSON report missing active repairs/perf/memory/context stats: ${JSON.stringify(devCopiedJson?.context)} / ${JSON.stringify(devCopiedJson?.repairs)}`
     );
 
     // Switch to Copy Tools tab -> Always show user copy + Always active selection copy with \(\)
@@ -2160,18 +2168,23 @@ async function setupPage(browser, apiHandler) {
       return {
         open: Boolean(p && !p.hidden),
         compact: Boolean(body?.classList.contains('elm-mf-dev-compact')),
+        hasContext: Boolean(body?.querySelector('.elm-mf-dev-context')),
         kpiCount: body?.querySelectorAll('.elm-mf-dev-kpi').length || 0,
         hasOpenFullBtn: Boolean(p?.querySelector('.elm-mf-dev-openfull')),
         msgCollapsed: details[0] ? details[0].open === false : false,
+        internalsCollapsed: details[1] ? details[1].open === false : false,
         text: body?.textContent || ''
       };
     });
     assert(
       altPopupCheck.open &&
       altPopupCheck.compact &&
+      altPopupCheck.hasContext &&
       altPopupCheck.kpiCount === 4 &&
       altPopupCheck.hasOpenFullBtn &&
       altPopupCheck.msgCollapsed &&
+      altPopupCheck.internalsCollapsed &&
+      altPopupCheck.text.includes('Inspecting chat') &&
       altPopupCheck.text.includes('Off') &&
       altPopupCheck.text.includes('3 active') &&
       altPopupCheck.text.includes('Repairs (this chat)') &&

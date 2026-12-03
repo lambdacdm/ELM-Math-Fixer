@@ -2642,6 +2642,145 @@
     }
   }
 
+  const DEV_STATIC_NAV_LABELS = new Set([
+    'math fixer',
+    'prompts',
+    'model guide',
+    'folders',
+    'chat history',
+    'new chat',
+    'recent chats',
+    'tools',
+    'close tools',
+    'open tools'
+  ]);
+  const DEV_CHAT_MESSAGE_SELECTOR = `${CONTAINER_SELECTOR}, .markdown-user`;
+
+  function cleanDiagTitle(raw, maxLen = 64) {
+    const collapsed = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!collapsed) return '';
+    return collapsed.length > maxLen ? `${collapsed.slice(0, maxLen - 1)}…` : collapsed;
+  }
+
+  function cleanVisibleContainerText(el) {
+    try {
+      if (!el) return '';
+      if (el.querySelector?.(HIDDEN_COPY_BACKUP_SELECTOR)) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll(HIDDEN_COPY_BACKUP_SELECTOR).forEach((node) => node.remove());
+        return String(clone.textContent || '');
+      }
+      return String(el.textContent || '');
+    } catch {
+      return '';
+    }
+  }
+
+  function isCandidateChatTitle(text) {
+    const clean = cleanDiagTitle(text, 120);
+    if (!clean) return false;
+    if (DEV_STATIC_NAV_LABELS.has(clean.toLowerCase())) return false;
+    if (/\bAI BUDGET\b|£\s*\d/i.test(clean)) return false;
+    return true;
+  }
+
+  function detectActiveChatContext(pairing) {
+    let pathname = '/';
+    try {
+      pathname = location.pathname || '/';
+    } catch {
+      pathname = '/';
+    }
+    const rawChatId = pairing?.cache?.chatId;
+    const chatId = rawChatId && !/^https?:\/\//i.test(String(rawChatId)) ? String(rawChatId) : null;
+
+    let messageCount = 0;
+    try {
+      document.querySelectorAll(DEV_CHAT_MESSAGE_SELECTOR).forEach((el) => {
+        if (isExcludedDiagNode(el)) return;
+        if (el.parentElement?.closest?.(DEV_CHAT_MESSAGE_SELECTOR)) return;
+        messageCount += 1;
+      });
+    } catch {
+      messageCount = 0;
+    }
+
+    let title = '';
+    try {
+      const promptBtn = document.getElementById(PROMPT_BUTTON_ID);
+      const sidebarRoot = findSidebarRoot(promptBtn) || document.querySelector('aside, nav, [role="navigation"]');
+      if (sidebarRoot) {
+        const activeSelectors = '[aria-current="page"], .active, .selected, .is-active, .mdc-list-item--activated';
+        const activeItems = Array.from(sidebarRoot.querySelectorAll(activeSelectors));
+        for (const item of activeItems) {
+          if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}`)) continue;
+          if (!isVisible(item)) continue;
+          const text = cleanDiagTitle(item.textContent || '');
+          if (isCandidateChatTitle(text)) {
+            title = text;
+            break;
+          }
+        }
+        if (!title) {
+          const rows = Array.from(sidebarRoot.querySelectorAll('a, button, [role="button"], [role="listitem"], li'));
+          for (const item of rows) {
+            if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}`)) continue;
+            if (!isVisible(item)) continue;
+            const bg = parseRgbColor(getComputedStyle(item).backgroundColor);
+            if (!bg || bg.a <= 0.25 || (bg.r >= 245 && bg.g >= 245 && bg.b >= 245)) continue;
+            const text = cleanDiagTitle(item.textContent || '');
+            if (isCandidateChatTitle(text)) {
+              title = text;
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      title = '';
+    }
+
+    if (!title && messageCount > 0) {
+      try {
+        const docTitle = String(document.title || '')
+          .replace(/\s*(?:[-–—|/]\s*)?ELM\s*$/i, '')
+          .trim();
+        if (docTitle && isCandidateChatTitle(docTitle) && !/^university of edinburgh$/i.test(docTitle)) {
+          title = cleanDiagTitle(docTitle);
+        }
+      } catch {
+        // Ignore document.title read errors.
+      }
+    }
+
+    if (!title && messageCount > 0) {
+      try {
+        const users = Array.from(document.querySelectorAll('.markdown-user'));
+        for (const u of users) {
+          if (isExcludedDiagNode(u)) continue;
+          const snippet = cleanDiagTitle(cleanVisibleContainerText(u), 36);
+          if (snippet) {
+            title = snippet;
+            break;
+          }
+        }
+      } catch {
+        // Ignore DOM read errors.
+      }
+    }
+
+    const isChatRoute = /\/(?:c|chat)\//i.test(pathname);
+    return {
+      hasChat: messageCount > 0,
+      isChatRoute,
+      title: cleanDiagTitle(title),
+      pathname,
+      chatId,
+      refLabel: chatId || pathname,
+      messageCount
+    };
+  }
+
   function collectDevReport(analysisOverride = null) {
     let version = null;
     let katexVersion = null;
@@ -2694,12 +2833,14 @@
       mathCoreCaches = null;
     }
     const analysis = analysisOverride || analyzePageMathRepairs();
+    const context = detectActiveChatContext(pairing);
 
     return {
       enabled: isFixerEnabled(),
       mode: getFixerMode(),
       version,
       katexVersion,
+      context,
       settings: {
         userCopyButton: s.userCopyButton,
         userCopyMode: s.userCopyMode,
@@ -2966,6 +3107,28 @@
     const cacheInfo = report.pairing?.cache || null;
     const pairingDecisions = report.pairing?.decisions || [];
     const scan = report.scan || null;
+    const ctx = report.context || detectActiveChatContext(report.pairing);
+
+    // 0. Active Chat Context Banner
+    const contextBar = devEl('div', 'elm-mf-dev-context');
+    const contextMain = devEl('div', 'elm-mf-dev-context-main');
+    contextMain.appendChild(createDevPill(ctx.hasChat ? 'Inspecting chat' : 'No active chat', ctx.hasChat ? 'ok' : 'muted'));
+    const contextTitle = ctx.title
+      ? ctx.title
+      : ctx.hasChat
+        ? 'Current chat'
+        : `No chat messages on current page (${ctx.pathname})`;
+    contextMain.appendChild(devEl('span', 'elm-mf-dev-context-title', contextTitle));
+    contextBar.appendChild(contextMain);
+
+    const metaParts = [];
+    if (ctx.chatId) metaParts.push(`chat:${ctx.chatId}`);
+    else if (ctx.pathname && ctx.pathname !== '/') metaParts.push(ctx.pathname);
+    if (ctx.messageCount > 0) metaParts.push(`${ctx.messageCount} msgs`);
+    if (metaParts.length > 0) {
+      contextBar.appendChild(devEl('span', 'elm-mf-dev-context-meta', metaParts.join(' · ')));
+    }
+    body.appendChild(contextBar);
 
     // 1. KPI Summary Strip
     const kpiGrid = devEl('div', 'elm-mf-dev-kpi-grid');
@@ -3171,10 +3334,10 @@
     }
     body.appendChild(msgDetails);
 
-    // 4. Collapsible Raw Fetch & Scan Internals
+    // 4. Collapsible Raw Fetch & Scan Internals (no private content; open by default in full view)
     const rawDetails = devEl('details', 'elm-mf-card elm-mf-dev-details');
     const hasFetchProblem = Boolean(fetchMeta?.error) || scan?.degraded === true;
-    rawDetails.open = hasFetchProblem;
+    rawDetails.open = compact ? hasFetchProblem : true;
     const rawSummary = devEl('summary', 'elm-mf-dev-summary');
     rawSummary.appendChild(devEl('span', 'elm-mf-dev-summary-title', 'Raw fetch & scan internals'));
     const rawBadge = fetchMeta?.error
