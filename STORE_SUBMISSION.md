@@ -42,7 +42,7 @@ It locally repairs known failures caused when Markdown alters formulas before Ka
 
 The Fixer switch toggles repairs On or Off (default On). While streaming or loading, it applies fast local repairs immediately and automatically upgrades to a raw-anchored re-render using the page's own first-party chat history (read in memory only), falling back seamlessly to fast local repairs whenever raw text is unavailable.
 
-The extension works independently. Its built-in prompt picker provides optional, partial aids for users who want to reduce malformed formula output at generation time.
+It also provides an in-page Math Fixer workspace in the left Tools sidebar where you can configure custom LaTeX macros, customize user-prompt and selection LaTeX copy behavior, copy optional prompts, and inspect local repair, timing, cache, and memory diagnostics. The extension requests no extra permissions and makes zero external network requests.
 ```
 
 Single purpose:
@@ -54,7 +54,7 @@ Fix KaTeX rendering problems on https://elm.edina.ac.uk/ by re-rendering affecte
 Privacy statement:
 
 ```text
-This extension does not collect, store, transmit, sell, or share user data. It runs only on https://elm.edina.ac.uk/ and modifies page rendering locally in the browser.
+This extension runs only on https://elm.edina.ac.uk/, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics run strictly locally in the browser. User preferences (Fixer state, Copy Tools settings, and custom LaTeX macros) are stored only locally in the browser's localStorage; first-party chat history read for raw-anchored rebuilding stays in memory only and is cleared when switching chats.
 ```
 
 Testing instructions for reviewers:

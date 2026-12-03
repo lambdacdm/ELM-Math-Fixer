@@ -2,7 +2,7 @@
 
 # ELM Math Fixer
 
-> **Disclaimer:** This is an independent, unofficial project created by a third-party developer. It is not developed, operated, maintained, reviewed, endorsed, or affiliated in any way with the University of Edinburgh, EDINA, or the ELM platform. "ELM" is used here solely to describe compatibility with that platform. This extension does not collect, store, transmit, sell, or share any user data — all processing happens locally in your browser.
+> **Disclaimer:** This is an independent, unofficial project created by a third-party developer. It is not developed, operated, maintained, reviewed, endorsed, or affiliated in any way with the University of Edinburgh, EDINA, or the ELM platform. "ELM" is used here solely to describe compatibility with that platform. This extension requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data — all processing runs locally in your browser, with preferences and custom LaTeX macros stored strictly locally in browser `localStorage`.
 
 <details open>
 <summary id="english"><strong>English</strong></summary>
@@ -53,14 +53,14 @@ No setup is needed — the extension works automatically after you refresh ELM.
 
 ## Privacy
 
-This extension runs only on `https://elm.edina.ac.uk/`. It does not collect, store, transmit, sell, or share user data. All rendering fixes happen locally in your browser. In Full mode it additionally reads the first-party chat history described above; the raw text stays in memory, is cleared when you switch chats, and is never transmitted anywhere.
+This extension runs only on `https://elm.edina.ac.uk/`, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics execute strictly inside your browser; your preferences (Fixer state, Copy Tools settings, and custom LaTeX macros) are saved only in your browser's local `localStorage` for `https://elm.edina.ac.uk/`. In Full mode it additionally reads the first-party chat history described above; the raw text and diagnostic metrics stay in memory only, are cleared when you switch chats, and are never transmitted anywhere.
 
 </details>
 
 <details open>
 <summary id="中文"><strong>中文</strong></summary>
 
-> **免责声明：** 本项目为独立第三方开发者制作的非官方工具，与爱丁堡大学（University of Edinburgh）、EDINA 或 ELM 平台**没有任何开发、运营、维护、审核、授权或背书关系**。文中出现的"ELM"仅用于说明本插件与该平台的兼容性。本插件**不会收集、存储、传输、出售或分享任何用户数据**，所有处理均在你本地浏览器中完成。
+> **免责声明：** 本项目为独立第三方开发者制作的非官方工具，与爱丁堡大学（University of Edinburgh）、EDINA 或 ELM 平台**没有任何开发、运营、维护、审核、授权或背书关系**。文中出现的"ELM"仅用于说明本插件与该平台的兼容性。本插件**不索取任何额外权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据**——所有公式修复与诊断均在你本地浏览器中运行，偏好设置与自定义 LaTeX 宏仅保存在你浏览器的本地 `localStorage` 中。
 
 ## 简介
 
@@ -108,6 +108,6 @@ Fixer 开关提供 **开 / 关** 切换（默认开启）。流式输出或首�
 
 ## 隐私
 
-这个插件只在 `https://elm.edina.ac.uk/` 上运行。它不会收集、存储、传输、出售或分享用户数据。所有公式修复都只发生在你的本地浏览器中。完全挡会额外读取上文所述的第一方聊天记录；原文只存内存、切换聊天即清空，不会传到任何地方。
+这个插件只在 `https://elm.edina.ac.uk/` 上运行，不索取额外浏览器权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据。所有公式修复与本地诊断均在你的浏览器内完成；开关状态、Copy Tools 偏好与自定义 LaTeX 宏仅保存在你当前浏览器针对 `https://elm.edina.ac.uk/` 的本地 `localStorage` 中。原文重建模式会额外读取上文所述的第一方聊天记录；原文与诊断统计只存内存、切换聊天即清空，不会传到任何地方。
 
 </details>
