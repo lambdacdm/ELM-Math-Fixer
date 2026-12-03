@@ -534,8 +534,8 @@ blockquote .katex-display,
   border-left: 1px solid #e5ebe8;
   bottom: 0;
   box-sizing: border-box;
-  color: #1f2933;
-  font: 14px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #1a202c;
+  font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   left: 0;
   overflow-y: auto;
   padding: 24px 36px 48px;
@@ -564,7 +564,7 @@ blockquote .katex-display,
 
 .elm-mf-ws-inner {
   margin: 0 auto;
-  max-width: 960px;
+  max-width: 1024px;
 }
 
 .elm-mf-ws-back {
@@ -621,8 +621,8 @@ blockquote .katex-display,
 }
 
 .elm-mf-ws-subtitle {
-  color: #52616b;
-  font-size: 14px;
+  color: #242e36;
+  font-size: 15.5px;
   margin: 6px 0 0;
 }
 
@@ -639,9 +639,9 @@ blockquote .katex-display,
   background: transparent;
   border: 0;
   border-bottom: 2px solid transparent;
-  color: #52616b;
+  color: #374151;
   cursor: pointer;
-  font: 600 14px/1.3 inherit;
+  font: 600 15px/1.3 inherit;
   margin-bottom: -1px;
   padding: 10px 16px;
   transition: color 140ms ease, border-color 140ms ease;
@@ -680,15 +680,15 @@ blockquote .katex-display,
 }
 
 .elm-mf-card-title {
-  color: #162229;
-  font-size: 16px;
+  color: #111827;
+  font-size: 17px;
   font-weight: 650;
   margin: 0;
 }
 
 .elm-mf-card-desc {
-  color: #52616b;
-  font-size: 13.5px;
+  color: #374151;
+  font-size: 14.5px;
   margin: 4px 0 0;
 }
 
@@ -753,8 +753,8 @@ blockquote .katex-display,
 }
 
 .elm-mf-setting-label {
-  color: #2c3a42;
-  font-size: 13.5px;
+  color: #1f2937;
+  font-size: 14.5px;
   font-weight: 550;
 }
 
@@ -771,9 +771,9 @@ blockquote .katex-display,
   background: transparent;
   border: 0;
   border-radius: 6px;
-  color: #465760;
+  color: #374151;
   cursor: pointer;
-  font: 550 13px/1.2 inherit;
+  font: 550 14px/1.2 inherit;
   padding: 6px 12px;
   white-space: nowrap;
 }
@@ -799,9 +799,9 @@ blockquote .katex-display,
 .elm-mf-btn-secondary {
   border-radius: 7px;
   cursor: pointer;
-  font: 600 13.5px/1.2 inherit;
-  min-height: 34px;
-  padding: 7px 14px;
+  font: 600 14px/1.2 inherit;
+  min-height: 36px;
+  padding: 8px 15px;
 }
 
 .elm-mf-btn-primary {
@@ -869,8 +869,8 @@ blockquote .katex-display,
 }
 
 .elm-mf-demo-label {
-  color: #4b5b64;
-  font-size: 13px;
+  color: #1f2937;
+  font-size: 14px;
   font-weight: 600;
   margin-right: 4px;
 }
@@ -883,7 +883,7 @@ blockquote .katex-display,
   color: var(--elm-mf-accent, #2f6f59);
   cursor: pointer;
   display: inline-flex;
-  font: 600 13px/1.2 inherit;
+  font: 600 14px/1.2 inherit;
   gap: 6px;
   padding: 5px 10px;
 }
@@ -907,8 +907,8 @@ blockquote .katex-display,
   background: #f9fbfa;
   border: 1px dashed #c8d8d0;
   border-radius: 8px;
-  color: #52616b;
-  font-size: 13.5px;
+  color: #374151;
+  font-size: 14.5px;
   padding: 20px;
   text-align: center;
 }
@@ -1083,9 +1083,14 @@ blockquote .katex-display,
 }
 
 .elm-mf-ws-disclaimer {
-  color: #65757e;
-  font-size: 12.5px;
+  color: #4b5563;
+  font-size: 13.5px;
   margin: 4px 0 0;
+}
+
+#elm-math-fixer-workspace .elm-mf-help {
+  color: #242e36;
+  font-size: 14px;
 }
 
 /* ---- About Tab ---- */
@@ -1104,13 +1109,13 @@ blockquote .katex-display,
 }
 
 .elm-mf-about-meta-label {
-  color: #52616b;
-  font-size: 13.5px;
+  color: #374151;
+  font-size: 14.5px;
 }
 
 .elm-mf-about-meta-value {
-  color: #162229;
-  font-size: 13.5px;
+  color: #111827;
+  font-size: 14.5px;
   font-weight: 600;
 }
 
@@ -1134,9 +1139,9 @@ blockquote .katex-display,
   color: #2f6f59;
   cursor: pointer;
   display: inline-flex;
-  font: 600 13.5px/1.2 inherit;
-  min-height: 34px;
-  padding: 7px 14px;
+  font: 600 14px/1.2 inherit;
+  min-height: 36px;
+  padding: 8px 15px;
   text-decoration: none;
 }
 

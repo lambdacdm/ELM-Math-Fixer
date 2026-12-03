@@ -1595,6 +1595,7 @@
   let workspaceListenersAttached = false;
   let cachedNativeSurface = null;
   let cachedNativeBackStyle = null;
+  let cachedNativeInnerMaxWidth = null;
 
   function createChevronLeftIconSvg() {
     return createSvgIcon([
@@ -1777,6 +1778,31 @@
       letterSpacing: st.letterSpacing,
       lineHeight: st.lineHeight
     };
+
+    const { left } = computeWorkspaceBaseBounds();
+    const surfaceLeft = left + (cachedNativeSurface?.leftInset || 0);
+    const surfaceRight = window.innerWidth - (cachedNativeSurface?.rightInset || 0);
+    const surfaceWidth = Math.max(200, surfaceRight - surfaceLeft);
+
+    let node = nativeBack.parentElement;
+    for (let depth = 0; node && node !== document.body && depth < 6; depth++) {
+      const nStyle = getComputedStyle(node);
+      const r = node.getBoundingClientRect();
+      const maxW = Number.parseFloat(nStyle.maxWidth);
+      if (Number.isFinite(maxW) && maxW >= 700 && maxW <= 1280 && r.width < surfaceWidth - 40) {
+        cachedNativeInnerMaxWidth = `${Math.round(maxW)}px`;
+        return;
+      }
+      if (r.width >= 700 && r.width <= 1280 && r.width < surfaceWidth - 40) {
+        const leftGap = r.left - surfaceLeft;
+        const rightGap = surfaceRight - r.right;
+        if (leftGap >= 16 && rightGap >= 16 && Math.abs(leftGap - rightGap) <= 40) {
+          cachedNativeInnerMaxWidth = `${Math.round(r.width)}px`;
+          return;
+        }
+      }
+      node = node.parentElement;
+    }
   }
 
   function syncWorkspaceFont(workspace) {
@@ -1849,6 +1875,12 @@
       el.style.removeProperty('border-top-left-radius');
       el.style.removeProperty('border-top-right-radius');
       el.style.removeProperty('border-left-width');
+    }
+
+    const inner = el.querySelector('.elm-mf-ws-inner');
+    if (inner) {
+      if (cachedNativeInnerMaxWidth) inner.style.maxWidth = cachedNativeInnerMaxWidth;
+      else inner.style.removeProperty('max-width');
     }
   }
 
