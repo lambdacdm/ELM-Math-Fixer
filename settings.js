@@ -727,6 +727,7 @@
   globalThis.ELMMathFixerSettings = {
     DEFAULT_SETTINGS,
     DEMO_MACROS,
+    MAX_MACROS_COUNT,
     STORAGE_KEY,
     getSettings,
     updateSettings,

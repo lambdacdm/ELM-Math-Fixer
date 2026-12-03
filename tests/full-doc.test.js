@@ -256,4 +256,15 @@ check(
     html.includes('<annotation encoding="application/x-tex">a \\mapsfrom b</annotation>')
 );
 
+// 38. MC1: Compact row breaks \\c, \\R inside multiline environments stay intact.
+check(
+  'multiline-compact-row-breaks',
+  '$$\\begin{pmatrix} a & b \\\\c & d \\\\R & S \\end{pmatrix}$$',
+  (html) =>
+    html.includes('class="katex-display"') &&
+    !html.includes('katex-error') &&
+    html.includes('\\\\c') &&
+    html.includes('\\\\R')
+);
+
 console.log(`Full-doc tests passed: ${passed} cases.`);

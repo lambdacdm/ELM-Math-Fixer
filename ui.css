@@ -324,7 +324,10 @@ blockquote .katex-display,
   border-radius: 6px;
   color: var(--elm-mf-accent, #2f6f59);
   cursor: pointer;
-  font: 600 12.5px/1.2 inherit;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
   padding: 5px 10px;
 }
 
@@ -661,7 +664,10 @@ blockquote .katex-display,
   border-bottom: 2px solid transparent;
   color: #374151;
   cursor: pointer;
-  font: 600 15px/1.3 inherit;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
   margin-bottom: -1px;
   padding: 10px 16px;
   transition: color 140ms ease, border-color 140ms ease;
@@ -793,7 +799,10 @@ blockquote .katex-display,
   border-radius: 6px;
   color: #374151;
   cursor: pointer;
-  font: 550 14px/1.2 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.2;
   padding: 6px 12px;
   white-space: nowrap;
 }
@@ -819,7 +828,10 @@ blockquote .katex-display,
 .elm-mf-btn-secondary {
   border-radius: 7px;
   cursor: pointer;
-  font: 600 14px/1.2 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
   min-height: 36px;
   padding: 8px 15px;
 }
@@ -903,7 +915,10 @@ blockquote .katex-display,
   color: var(--elm-mf-accent, #2f6f59);
   cursor: pointer;
   display: inline-flex;
-  font: 600 14px/1.2 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
   gap: 6px;
   padding: 5px 10px;
 }
@@ -1148,7 +1163,10 @@ blockquote .katex-display,
   color: #2f6f59;
   cursor: pointer;
   display: inline-flex;
-  font: 600 14px/1.2 inherit;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
   min-height: 36px;
   padding: 8px 15px;
   text-decoration: none;

@@ -402,6 +402,47 @@ phase1.then(async () => {
   assert(raw.getRawById('missing-id') === null, 'getRawById must return null for unknown ID');
   assert(raw.getRawById('') === null && raw.getRawById(null) === null, 'getRawById must return null for empty ID');
 
+  // R1: Short CJK containers and math-heavy English containers with tiny prose must not false-pair.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-r1-guard',
+      reply: [
+        { id: 'r1-cjk', reply: '我们来求解这个非常复杂的微积分方程，首先需要引入辅助函数并验证边界条件成立。' },
+        { id: 'r1-en', reply: 'Let us carefully analyze the linear transformation properties across finite dimensional spaces.' }
+      ]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(
+    raw.getRawForContainer(box('方程')) === null,
+    'short 2-char CJK container falsely paired via reverse fullCjk include'
+  );
+  const tinyEnBox = richBox(
+    'Let ' + 'x_1 y_2 z_3 w_4 u_5 v_6 a_7 b_8 c_9 d_0 '.repeat(2),
+    ['\\alpha_1 + \\beta_2']
+  );
+  assert(
+    raw.getRawForContainer(tinyEnBox) === null,
+    'math-heavy container with tiny prose word falsely paired against unrelated English reply'
+  );
+
+  // R2: Single-token math skeletons ($a_1$ vs $b_2$) must not false-pair at 90.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-r2-guard',
+      reply: [{ id: 'r2-1', reply: 'Look at $a_1$.' }]
+    })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  assert(
+    raw.getRawForContainer(richBox('The answer is', ['b_2'])) === null,
+    'unrelated 1-token math skeleton wrongly paired'
+  );
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

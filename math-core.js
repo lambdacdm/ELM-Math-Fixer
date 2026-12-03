@@ -126,10 +126,34 @@
     );
   }
 
+  function isInsideUnescapedMultilineAt(source, position) {
+    const pattern = /(?<!\\)\\(begin|end)\{([^{}]+)\}/g;
+    const stack = [];
+    let match;
+    while ((match = pattern.exec(source)) !== null && match.index < position) {
+      const [, command, name] = match;
+      if (command === 'begin') stack.push(name);
+      else {
+        const index = stack.lastIndexOf(name);
+        if (index !== -1) stack.splice(index, 1);
+      }
+    }
+    return stack.some(isMultilineMathEnvironment);
+  }
+
   function normalizeLatexBackslashes(source) {
+    const impliedIntervals = collectMultilineImpliedIntervals(source);
     const commands = source.replace(
       /(?<!\\)\\{2}(?=([A-Za-z]+))/g,
-      (slashes, command) => (isKnownLatexCommand(command) ? '\\' : slashes)
+      (slashes, command, offset) => {
+        if (
+          isInsideUnescapedMultilineAt(source, offset) ||
+          impliedIntervals.some(([start, end]) => offset >= start && offset < end)
+        ) {
+          return slashes;
+        }
+        return isKnownLatexCommand(command) ? '\\' : slashes;
+      }
     );
     return normalizePairedEscapedSetBraces(commands);
   }

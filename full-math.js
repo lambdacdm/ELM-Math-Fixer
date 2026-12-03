@@ -80,30 +80,214 @@
 
   // ---- raw splitting (pure, node-testable) ----
 
-  const FENCE_RE = /(`{3,}|~{3,})([^\s`~]*)[ \t]*\r?\n([\s\S]*?)(?:\r?\n?[ \t]*\1[ \t]*(?=\r?\n|$)|$)/g;
+  function countQuotePrefix(line) {
+    let idx = 0;
+    let count = 0;
+    while (idx < line.length) {
+      let ws = idx;
+      while (ws < line.length && (line[ws] === ' ' || line[ws] === '\t')) ws++;
+      if (line[ws] === '>') {
+        count++;
+        idx = ws + 1;
+        if (idx < line.length && (line[idx] === ' ' || line[idx] === '\t')) idx++;
+        continue;
+      }
+      break;
+    }
+    return count;
+  }
+
+  function stripQuotePrefix(line, maxQuotes) {
+    let idx = 0;
+    let stripped = 0;
+    while (stripped < maxQuotes && idx < line.length) {
+      let ws = idx;
+      while (ws < line.length && (line[ws] === ' ' || line[ws] === '\t')) ws++;
+      if (line[ws] === '>') {
+        stripped++;
+        idx = ws + 1;
+        if (idx < line.length && (line[idx] === ' ' || line[idx] === '\t')) idx++;
+        continue;
+      }
+      break;
+    }
+    return line.slice(idx);
+  }
+
+  function matchOpeningFence(line) {
+    const lineMatch = line.match(/^([ \t]*(?:>[ \t]?)*)(`{3,}|~{3,})(.*)$/);
+    if (lineMatch) {
+      const prefix = lineMatch[1];
+      const fence = lineMatch[2];
+      const info = lineMatch[3];
+      if (fence[0] === '`' && info.includes('`')) return null;
+      const lang = (info.trim().split(/\s+/)[0] || '').toLowerCase();
+      return {
+        offsetInLine: prefix.length,
+        quoteDepth: countQuotePrefix(prefix),
+        fenceChar: fence[0],
+        openLen: fence.length,
+        lang
+      };
+    }
+    // Support mid-line opening fences that carry an explicit language tag (e.g.
+    // "prose ```python\n...") without letting bare trailing backticks swallow text.
+    const midMatch = line.match(/(`{3,}|~{3,})([A-Za-z0-9_.+#-]+)[ \t]*$/);
+    if (midMatch) {
+      const idx = midMatch.index;
+      if (idx > 0 && line[idx - 1] === midMatch[1][0]) return null;
+      return {
+        offsetInLine: idx,
+        quoteDepth: 0,
+        fenceChar: midMatch[1][0],
+        openLen: midMatch[1].length,
+        lang: midMatch[2].toLowerCase()
+      };
+    }
+    return null;
+  }
+
+  function isClosingFenceLine(line, openFence) {
+    const inner = openFence.quoteDepth > 0 ? stripQuotePrefix(line, openFence.quoteDepth) : line;
+    const match = inner.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+    if (!match) return false;
+    return match[1][0] === openFence.fenceChar && match[1].length >= openFence.openLen;
+  }
 
   function splitFencedParts(raw) {
     const parts = [];
-    let last = 0;
-    let match;
-    FENCE_RE.lastIndex = 0;
-    while ((match = FENCE_RE.exec(raw)) !== null) {
-      if (match.index > last) parts.push({ kind: 'text', text: raw.slice(last, match.index), start: last });
-      parts.push({ kind: 'fence', lang: (match[2] || '').toLowerCase(), body: match[3].replace(/[\r\n]+$/, ''), full: match[0], start: match.index, end: match.index + match[0].length });
-      last = match.index + match[0].length;
+    const lines = [];
+    let pos = 0;
+    while (pos <= raw.length) {
+      const nl = raw.indexOf('\n', pos);
+      if (nl === -1) {
+        lines.push({ text: raw.slice(pos), start: pos, end: raw.length, nextStart: raw.length });
+        break;
+      }
+      const lineEnd = nl > pos && raw[nl - 1] === '\r' ? nl - 1 : nl;
+      lines.push({ text: raw.slice(pos, lineEnd), start: pos, end: lineEnd, nextStart: nl + 1 });
+      pos = nl + 1;
+      if (pos === raw.length) break;
     }
-    if (last < raw.length) parts.push({ kind: 'text', text: raw.slice(last), start: last });
+
+    let textStart = 0;
+    let i = 0;
+    while (i < lines.length) {
+      const lineInfo = lines[i];
+      const openFence = i + 1 < lines.length ? matchOpeningFence(lineInfo.text) : null;
+      if (!openFence) {
+        i++;
+        continue;
+      }
+      const fenceStart = lineInfo.start + openFence.offsetInLine;
+      if (fenceStart > textStart) {
+        parts.push({ kind: 'text', text: raw.slice(textStart, fenceStart), start: textStart });
+      }
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (isClosingFenceLine(lines[j].text, openFence)) {
+          closeIdx = j;
+          break;
+        }
+      }
+      const bodyLines = [];
+      const bodyEndIdx = closeIdx === -1 ? lines.length : closeIdx;
+      for (let j = i + 1; j < bodyEndIdx; j++) {
+        const bodyLine = openFence.quoteDepth > 0
+          ? stripQuotePrefix(lines[j].text, openFence.quoteDepth)
+          : lines[j].text;
+        bodyLines.push(bodyLine);
+      }
+      while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === '') {
+        bodyLines.pop();
+      }
+      const fenceEnd = closeIdx === -1 ? raw.length : lines[closeIdx].end;
+      parts.push({
+        kind: 'fence',
+        lang: openFence.lang,
+        body: bodyLines.join('\n'),
+        full: raw.slice(fenceStart, fenceEnd),
+        start: fenceStart,
+        end: fenceEnd
+      });
+      if (closeIdx === -1) {
+        textStart = raw.length;
+        break;
+      }
+      textStart = fenceEnd;
+      i = closeIdx + 1;
+    }
+    if (textStart < raw.length) {
+      parts.push({ kind: 'text', text: raw.slice(textStart), start: textStart });
+    }
     return parts;
   }
 
   function maskInlineCode(text) {
-    return String(text).replace(/`[^`\n]+`/g, (segment) => ' '.repeat(segment.length));
+    const str = String(text || '');
+    const out = [];
+    let i = 0;
+    while (i < str.length) {
+      const ch = str[i];
+      if (ch === '\\' && i + 1 < str.length && str[i + 1] !== '\n' && str[i + 1] !== '\r') {
+        out.push(ch, str[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        let n = 1;
+        while (str[i + n] === '`') n++;
+        let close = -1;
+        let j = i + n;
+        while (j < str.length && str[j] !== '\n' && str[j] !== '\r') {
+          if (str[j] === '`') {
+            let m = 1;
+            while (str[j + m] === '`') m++;
+            if (m === n) {
+              close = j;
+              break;
+            }
+            j += m;
+            continue;
+          }
+          j++;
+        }
+        if (close !== -1) {
+          out.push(' '.repeat(close + n - i));
+          i = close + n;
+          continue;
+        }
+        out.push('`'.repeat(n));
+        i += n;
+        continue;
+      }
+      out.push(ch);
+      i++;
+    }
+    return out.join('');
+  }
+
+  function hasUnbalancedDelims(s) {
+    let parens = 0;
+    let brackets = 0;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '(') parens++;
+      else if (ch === ')' && --parens < 0) return true;
+      else if (ch === '[') brackets++;
+      else if (ch === ']' && --brackets < 0) return true;
+    }
+    return parens !== 0 || brackets !== 0;
   }
 
   function scanMathInText(text, baseOffset) {
     const base = baseOffset || 0;
     const masked = maskInlineCode(text);
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)[^$\r\n]+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     const items = [];
     let cursor = 0;
     let match;
@@ -115,19 +299,21 @@
     };
     while ((match = pattern.exec(masked)) !== null) {
       const segment = match[0];
-      const original = text.slice(match.index, match.index + segment.length);
+      let original = text.slice(match.index, match.index + segment.length);
       let kind = null;
       let body = '';
       let display = false;
       if (segment.startsWith('$$')) {
         if (isEscapedAtLocal(text, match.index)) { reject(); continue; }
-        kind = 'math';
         body = original.slice(2, -2);
+        if (!body.trim()) { reject(); continue; }
+        kind = 'math';
         display = true;
       } else if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
         if (isEscapedAtLocal(text, match.index)) { reject(); continue; }
-        kind = 'math';
         body = original.slice(2, -2);
+        if (!body.trim()) { reject(); continue; }
+        kind = 'math';
         display = segment.startsWith('\\[');
       } else {
         const closing = match.index + segment.length - 1;
@@ -142,7 +328,7 @@
         if (/^\d/.test(trimmedBody) && /^\d/.test(following)) { reject(); continue; }
         if (
           /^\d[\d.,]*(?:\s|[，。；：！？,.;:!?])/.test(body) &&
-          (/\s$/.test(body) || /[\u4e00-\u9fff]/.test(body)) &&
+          (/\s$/.test(body) || /[\u4e00-\u9fff]/.test(body) || hasUnbalancedDelims(body)) &&
           !/[\\^_=<>+\-*/|{}]/.test(body)
         ) {
           reject();
@@ -156,6 +342,7 @@
         const linePrefix = text.slice(lineStart, match.index);
         if (/^\s*(?:>\s?)+$/.test(linePrefix)) {
           body = body.split(/\r?\n/).map((line) => line.replace(/^\s*(?:>\s?)+/, '')).join('\n');
+          original = segment.startsWith('$$') ? `$$${body}$$` : `\\[${body}\\]`;
         }
       }
       if (match.index > cursor) {
@@ -233,7 +420,6 @@
         const tokenIndex = tokens.length;
         tokens.push({ type: 'native', el, startVirtual: virtualLength, length: 1 });
         pushText('\u0001', tokenIndex);
-        virtualToken.push(tokenIndex);
         return;
       }
       // Outermost <pre> roots double as code landmarks so math gaps never

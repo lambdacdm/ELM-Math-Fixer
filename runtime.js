@@ -111,8 +111,7 @@
         if (!isMathQuiet()) return;
         const restoreStart = nowMs();
         restoreEverything();
-        const renderMs = roundMs(nowMs() - restoreStart);
-        recordScanReport({ kind: 'off-restore', mode, jobs: 0, degraded: false, renderMs, fetchMs: null, decisions: [] });
+        noteOffRestore(nowMs() - restoreStart);
         return;
       }
 
@@ -215,6 +214,19 @@
     } catch {
       // Diagnostics never break scanning.
     }
+  }
+
+  function noteOffRestore(renderMs = null) {
+    clearQuietUpgradeTimer();
+    recordScanReport({
+      kind: 'off-restore',
+      mode: 'off',
+      jobs: 0,
+      degraded: false,
+      renderMs: roundMs(renderMs),
+      fetchMs: null,
+      decisions: []
+    });
   }
 
   function getScanReport() {
@@ -467,7 +479,7 @@
         UI.setFullDegraded?.(degraded);
         });
       });
-      fullChain = work;
+      fullChain = work.catch(() => {});
       return work;
     }).catch((error) => {
       if (location.href !== scanUrl) return;
@@ -493,6 +505,8 @@
   let debounceTimer = null;
   let settleTimer = null;
   const pendingScanRoots = new Set();
+  const pendingSettleRoots = new Set();
+  let pendingSettleFullDoc = false;
   let pendingUiRefresh = false;
   let pendingSettleScan = false;
   let pendingFullScan = false;
@@ -500,10 +514,12 @@
   // Sustained-growth signal (not single bursts): timestamps of math-content
   // text/child mutations in the recent window. A lone history restore or test
   // setup append must stay "quiet" (immediate toggle); only continuous token
-  // growth counts as active streaming.
+  // growth counts as active streaming, latched until QUIET_MS after the last token.
   const MATH_ACTIVITY_WINDOW_MS = 2000;
   const MATH_ACTIVITY_THRESHOLD = 4;
   let mathMutationTimes = [];
+  let streamingActive = false;
+  let lastMathMutationAt = 0;
 
   function pruneMathMutationTimes(now) {
     while (mathMutationTimes.length > 0 && now - mathMutationTimes[0] > MATH_ACTIVITY_WINDOW_MS) {
@@ -513,8 +529,12 @@
 
   function noteMathContentMutation() {
     const now = Date.now();
+    lastMathMutationAt = now;
     mathMutationTimes.push(now);
     pruneMathMutationTimes(now);
+    if (mathMutationTimes.length >= MATH_ACTIVITY_THRESHOLD) {
+      streamingActive = true;
+    }
   }
 
   function isSelfMutationNode(node) {
@@ -524,15 +544,25 @@
 
   function isMathQuiet(now = Date.now()) {
     pruneMathMutationTimes(now);
-    // Single bursts stay quiet: require both recency AND sustained frequency.
-    if (mathMutationTimes.length < MATH_ACTIVITY_THRESHOLD) return true;
-    return now - mathMutationTimes[mathMutationTimes.length - 1] >= QUIET_MS;
+    // Single bursts stay quiet: require sustained frequency to latch streaming,
+    // then wait QUIET_MS after the latest math mutation before reporting quiet.
+    if (!streamingActive) return true;
+    if (now - lastMathMutationAt >= QUIET_MS) {
+      streamingActive = false;
+      return true;
+    }
+    return false;
   }
 
   function msUntilMathQuiet(now = Date.now()) {
     pruneMathMutationTimes(now);
-    if (mathMutationTimes.length < MATH_ACTIVITY_THRESHOLD) return 0;
-    return Math.max(0, QUIET_MS - (now - mathMutationTimes[mathMutationTimes.length - 1]));
+    if (!streamingActive) return 0;
+    const remaining = QUIET_MS - (now - lastMathMutationAt);
+    if (remaining <= 0) {
+      streamingActive = false;
+      return 0;
+    }
+    return remaining;
   }
 
   // Runs callback once math content has been quiet for QUIET_MS (or after a
@@ -614,7 +644,7 @@
   // gate. Genuine records queued before the call are still processed first.
   // Safe to nest (the debounce caller also disconnects around scan()).
   function runUnobserved(fn) {
-    observer.takeRecords().forEach(handleMutation);
+    drainObserverRecords(true);
     observer.disconnect();
     try {
       return fn();
@@ -628,9 +658,9 @@
     const workspaceSelector = `#${UI.workspaceId || 'elm-math-fixer-workspace'}`;
     const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
     const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
-    if (isIgnoredUiNode(mutation.target)) return;
+    if (isIgnoredUiNode(mutation.target)) return false;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return;
+    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return false;
     pendingScanRoots.add(mutation.target);
     if (mutation.addedNodes.length > 0) {
       mutation.addedNodes.forEach((node) => pendingScanRoots.add(node));
@@ -674,43 +704,72 @@
     mutation.addedNodes.forEach((node) => {
       if (!isInsideMathContent(node)) pendingUiRefresh = true;
     });
+    return true;
   }
 
-  const observer = new MutationObserver((mutations) => {
-    clearTimeout(settleTimer);
-    settleTimer = null;
-    if (location.href !== lastObservedUrl) {
-      lastObservedUrl = location.href;
-      resetPerfStats(lastObservedUrl);
-      clearQuietUpgradeTimer();
-      sawMathMutationWhileOff = false;
-      pendingFullScan = true;
-      pendingSettleScan = true;
-      try {
-        RAW?.clearCache?.();
-      } catch {
-        // Cache clear is best-effort.
-      }
-      // A new chat starts with a clean degraded state; the next scan with
-      // math jobs recomputes it.
-      try {
-        UI.setFullDegraded?.(false);
-      } catch {
-        // UI refresh is best-effort.
-      }
+  function handleUrlChangeIfNeeded() {
+    if (location.href === lastObservedUrl) return false;
+    lastObservedUrl = location.href;
+    resetPerfStats(lastObservedUrl);
+    clearQuietUpgradeTimer();
+    sawMathMutationWhileOff = false;
+    mathMutationTimes = [];
+    streamingActive = false;
+    lastMathMutationAt = 0;
+    pendingSettleRoots.clear();
+    pendingSettleFullDoc = false;
+    pendingFullScan = true;
+    pendingSettleScan = true;
+    try {
+      RAW?.clearCache?.();
+    } catch {
+      // Cache clear is best-effort.
     }
+    // A new chat starts with a clean degraded state; the next scan with
+    // math jobs recomputes it.
+    try {
+      UI.setFullDegraded?.(false);
+    } catch {
+      // UI refresh is best-effort.
+    }
+    return true;
+  }
 
-    mutations.forEach(handleMutation);
+  function drainObserverRecords(scheduleIfAny) {
+    const records = observer.takeRecords();
+    if (records.length === 0) return false;
+    const urlChanged = handleUrlChangeIfNeeded();
+    let anyAccepted = false;
+    records.forEach((record) => {
+      if (handleMutation(record)) anyAccepted = true;
+    });
+    if (scheduleIfAny && (urlChanged || anyAccepted)) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+      scheduleDebouncedScan();
+    }
+    return urlChanged || anyAccepted;
+  }
 
+  function scheduleDebouncedScan() {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      observer.takeRecords().forEach(handleMutation);
+      drainObserverRecords(false);
       const roots = pendingFullScan ? [document] : Array.from(pendingScanRoots);
       const shouldSettle = pendingSettleScan || !pendingFullScan;
       const settleRoots = roots.includes(document)
         ? roots
         : collectScanJobs(roots).map((job) => job.container);
+      if (shouldSettle) {
+        if (settleRoots.includes(document)) {
+          pendingSettleFullDoc = true;
+        } else {
+          settleRoots.forEach((container) => {
+            if (container?.isConnected) pendingSettleRoots.add(container);
+          });
+        }
+      }
       pendingScanRoots.clear();
       const refreshUi =
         pendingUiRefresh ||
@@ -726,21 +785,41 @@
         observePage();
       }
 
-      if (shouldSettle) {
+      if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
+        clearTimeout(settleTimer);
         settleTimer = setTimeout(() => {
           settleTimer = null;
-          observer.takeRecords().forEach(handleMutation);
+          const settleTargets = pendingSettleFullDoc
+            ? [document]
+            : Array.from(pendingSettleRoots).filter((container) => container?.isConnected);
+          pendingSettleRoots.clear();
+          pendingSettleFullDoc = false;
+          drainObserverRecords(true);
+          if (settleTargets.length === 0) return;
           observer.disconnect();
           try {
             // Settle pass refreshes the raw cache so just-settled streaming
             // replies are included in the full-mode upgrade.
-            scan(settleRoots, false, { rawForce: true });
+            scan(settleTargets, false, { rawForce: true });
           } finally {
             observePage();
           }
         }, SETTLE_SCAN_DELAY_MS);
       }
     }, SCAN_DELAY_MS);
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    const urlChanged = handleUrlChangeIfNeeded();
+    let anyAccepted = false;
+    mutations.forEach((mutation) => {
+      if (handleMutation(mutation)) anyAccepted = true;
+    });
+    if (!urlChanged && !anyAccepted) return;
+
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    scheduleDebouncedScan();
   });
 
   function reapplyForSettingsChange(options = {}) {
@@ -755,7 +834,7 @@
     }
   }
 
-  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport, getPerfStats, reapplyForSettingsChange };
+  globalThis.ELMMathFixerRuntime = { scan, isMathQuiet, runWhenMathQuiet, isScanSettled, runWhenScanSettled, runUnobserved, getScanReport, getPerfStats, reapplyForSettingsChange, noteOffRestore };
   log('runtime module loaded');
   scan();
   observePage();

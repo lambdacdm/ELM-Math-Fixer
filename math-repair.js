@@ -537,7 +537,7 @@
       const element = node;
       if (
         element.matches(
-          `.elm-math-local-original, .elm-math-local-chain, .elm-math-native-brace-repair, ${FULL_EXCLUDE_SELECTOR}`
+          `.elm-math-local-original, .elm-math-local-chain, .elm-math-native-brace-repair, .katex-display, .elm-math-rescued-code, .elm-math-rescued-text, .elm-math-rescued-wrapper, .elm-math-rescued-block, .elm-math-hidden-original, ${FULL_EXCLUDE_SELECTOR}`
         )
       ) {
         return;
@@ -1117,10 +1117,42 @@
     mathtt: 1,
     mathit: 1,
     boldsymbol: 1,
+    bm: 1,
+    hat: 1,
+    widehat: 1,
+    bar: 1,
+    overline: 1,
+    underline: 1,
+    vec: 1,
+    tilde: 1,
+    widetilde: 1,
+    check: 1,
+    acute: 1,
+    grave: 1,
+    breve: 1,
+    dot: 1,
+    ddot: 1,
+    dddot: 1,
+    mathring: 1,
+    overrightarrow: 1,
+    overleftarrow: 1,
+    overleftrightarrow: 1,
+    underrightarrow: 1,
+    underleftarrow: 1,
+    boxed: 1,
+    cancel: 1,
+    bcancel: 1,
+    xcancel: 1,
+    sout: 1,
     text: 1,
     textrm: 1,
     textsf: 1,
     texttt: 1,
+    textbf: 1,
+    textit: 1,
+    textnormal: 1,
+    textsc: 1,
+    emph: 1,
     mbox: 1,
     makebox: 1,
     overset: 2,
@@ -1128,9 +1160,37 @@
     stackrel: 2,
     substack: 1,
     pmod: 1,
+    pod: 1,
     operatorname: 1,
+    mathclap: 1,
+    mathllap: 1,
+    mathrlap: 1,
+    smash: 1,
+    xrightarrow: 1,
+    xleftarrow: 1,
+    xRightarrow: 1,
+    xLeftarrow: 1,
+    xleftrightarrow: 1,
+    xLeftrightarrow: 1,
+    xhookleftarrow: 1,
+    xhookrightarrow: 1,
+    xmapsto: 1,
+    xlongequal: 1,
+    xtwoheadleftarrow: 1,
+    xtwoheadrightarrow: 1,
+    mathord: 1,
+    mathbin: 1,
+    mathrel: 1,
+    mathopen: 1,
+    mathclose: 1,
+    mathpunct: 1,
+    mathinner: 1,
+    mathop: 1,
     color: 1,
-    textcolor: 1,
+    textcolor: 2,
+    colorbox: 2,
+    fcolorbox: 3,
+    href: 2,
     begin: 1,
     end: 1,
     underbrace: 1,
@@ -1141,7 +1201,7 @@
     hspace: 1,
     vspace: 1,
     mspace: 1,
-    raisebox: 1,
+    raisebox: 2,
     newcommand: 2,
     renewcommand: 2,
     DeclareMathOperator: 2,
@@ -1150,6 +1210,7 @@
   function restoreEatenLiteralBraces(text) {
     let result = '';
     let pendingArgs = 0;
+    let pendingEnvColSpec = false;
     const braceStack = [];
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
@@ -1161,22 +1222,34 @@
           i++;
           continue;
         }
-        const arity = EATEN_BRACKET_ARGUMENT_COMMANDS[text.slice(i + 1, j)];
+        const cmd = text.slice(i + 1, j);
+        const arity = EATEN_BRACKET_ARGUMENT_COMMANDS[cmd];
         if (arity) pendingArgs += arity;
+        if (cmd === 'begin') pendingEnvColSpec = true;
+        if (j < text.length && text[j] === '*') j++;
         result += text.slice(i, j);
         i = j - 1;
         continue;
       }
       if (ch === '{') {
-        const isArgument = pendingArgs > 0 || text[i - 1] === '^' || text[i - 1] === '_';
+        let prev = i - 1;
+        while (prev >= 0 && /\s/.test(text[prev])) prev--;
+        const afterScript = prev >= 0 && (text[prev] === '^' || text[prev] === '_');
+        const isArgument = pendingArgs > 0 || afterScript;
         if (pendingArgs > 0) pendingArgs--;
-        braceStack.push(isArgument ? 'arg' : 'lit');
+        const trackEnv = pendingEnvColSpec && braceStack.length === 0 && isArgument;
+        if (trackEnv) pendingEnvColSpec = false;
+        braceStack.push({ type: isArgument ? 'arg' : 'lit', trackEnv, start: result.length + 1 });
         result += isArgument ? '{' : '\\{';
         continue;
       }
       if (ch === '}') {
-        const matching = braceStack.length > 0 ? braceStack.pop() : 'lit';
-        result += matching === 'arg' ? '}' : '\\}';
+        const popped = braceStack.length > 0 ? braceStack.pop() : { type: 'lit', trackEnv: false };
+        if (popped.trackEnv) {
+          const envName = result.slice(popped.start).trim().replace(/\*$/, '');
+          if (envName === 'array') pendingArgs++;
+        }
+        result += popped.type === 'arg' ? '}' : '\\}';
         continue;
       }
       if (ch === '[' && pendingArgs > 0 && braceStack.length === 0) {
@@ -1536,6 +1609,10 @@
     );
   }
 
+  function getScrollerViewportTop(el) {
+    return el === document.scrollingElement ? 0 : el.getBoundingClientRect().top;
+  }
+
   function captureScrollAnchor() {
     const centerX = window.innerWidth / 2;
     const centerY = window.innerHeight / 2;
@@ -1608,11 +1685,11 @@
     const scrollers = collectPotentialScrollers(anchor)
       .map((el) => {
         const anchorRect = anchor.getBoundingClientRect();
-        const elRect = el.getBoundingClientRect();
+        const scrollerTop = getScrollerViewportTop(el);
         const max = el.scrollHeight - el.clientHeight;
         return {
           el,
-          anchorOffset: anchorRect.top - elRect.top,
+          anchorOffset: anchorRect.top - scrollerTop,
           scrollTop: el.scrollTop,
           pinnedToBottom: max > MIN_PINNABLE_RANGE_PX && max - el.scrollTop <= BOTTOM_PIN_TOLERANCE_PX,
           pinnedToTop: el.scrollTop <= TOP_PIN_TOLERANCE_PX
@@ -1760,7 +1837,7 @@
     for (const el of freshScrollers) {
       if (!seen.has(el)) {
         const anchorTop = getAnchorTop();
-        const elRect = el.getBoundingClientRect();
+        const scrollerTop = getScrollerViewportTop(el);
         // Fresh scroller had no saved offset; extrapolate from document root delta
         const rootDelta = (() => {
           const rootSaved = saved.scrollers.find((s) => s.el === document.scrollingElement);
@@ -1768,7 +1845,7 @@
           // Not needed for now; use current offset as base (delta 0 => no correction if fresh)
           return 0;
         })();
-        unionScrollers.push({ el, anchorOffset: anchorTop - elRect.top - rootDelta, scrollTop: el.scrollTop });
+        unionScrollers.push({ el, anchorOffset: anchorTop - scrollerTop - rootDelta, scrollTop: el.scrollTop });
       }
     }
 
@@ -1793,8 +1870,8 @@
       }
       // Re-find fresh anchor position for this scroller (anchor may have moved)
       const anchorTop = getAnchorTop();
-      const elRect = el.getBoundingClientRect();
-      const currentOffset = anchorTop - elRect.top;
+      const scrollerTop = getScrollerViewportTop(el);
+      const currentOffset = anchorTop - scrollerTop;
       // Use saved offset if available, otherwise treat as 0 delta (fresh scroller)
       const savedOffset = savedEntry ? savedEntry.anchorOffset : currentOffset;
       const delta = currentOffset - savedOffset;
@@ -2055,6 +2132,7 @@
     if (!text.includes('(') || !text.includes(')') || text.includes('\n')) return false;
     if (text.length > MAX_SPLIT_MATH_LENGTH) return false;
     if (/\\[()]/.test(text)) return false;
+    if (hasMath(text)) return false;
 
     const openIndexes = [];
     const spans = [];
@@ -2214,6 +2292,7 @@
         let totalDollars = dollarCount;
         let totalBrackets = bracketCount;
         let foundEnd = false;
+        let lastChildIndex = i;
         let nextNode = el.nextSibling;
 
         while (nextNode && group.length < MAX_SPLIT_MATH_NODES) {
@@ -2240,7 +2319,6 @@
             totalBrackets += nextCounts.brackets;
             if (totalDelimiters % 2 === 0 && totalDollars % 2 === 0 && totalBrackets % 2 === 0) {
               foundEnd = true;
-              i = children.indexOf(previousEl);
               break;
             }
 
@@ -2293,6 +2371,7 @@
           if (combinedText.length + nextText.length + 1 > MAX_SPLIT_MATH_LENGTH) break;
           combinedText += `\n${nextText}`;
           group.push(nextEl);
+          lastChildIndex = nextIndex;
 
           const nextCounts = countMathDelimiters(nextText);
           totalDelimiters += nextCounts.delimiters;
@@ -2300,7 +2379,6 @@
           totalBrackets += nextCounts.brackets;
           if (totalDelimiters % 2 === 0 && totalDollars % 2 === 0 && totalBrackets % 2 === 0) {
             foundEnd = true;
-            i = nextIndex;
             break;
           }
 
@@ -2308,24 +2386,15 @@
         }
 
         if (foundEnd) {
-          group.forEach((node) => {
-            if (node.nodeType !== Node.ELEMENT_NODE) return;
-            const hidden = node.querySelector(':scope > .elm-math-hidden-original');
-            const oldWrapper = node.querySelector(':scope > .elm-math-rescued-wrapper');
-            if (hidden) {
-              restoreSingleLineElement(node, hidden, oldWrapper);
-              getMathTextCache.delete(node);
-            }
-          });
-
           combinedText = group
-            .map((node) =>
-              node.nodeType === Node.TEXT_NODE
-                ? node.nodeValue || ''
-                : hasNativeRenderedMath(node)
-                  ? getMathAwareTextExcludingRendered(node, true)
-                  : getMathAwareText(node, true)
-            )
+            .map((node) => {
+              if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+              const hidden = node.querySelector(':scope > .elm-math-hidden-original');
+              if (hidden) return getMathAwareText(hidden, true);
+              return hasNativeRenderedMath(node)
+                ? getMathAwareTextExcludingRendered(node, true)
+                : getMathAwareText(node, true);
+            })
             .join('\n');
           combinedText = flattenSplitInlineMath(combinedText);
           const hasSetextHeading = group.some((node) => node.tagName === 'H1' || node.tagName === 'H2');
@@ -2345,7 +2414,19 @@
             continue;
           }
 
-          finalizeSplitMathRescue(group, separatorMarkers, combinedText, setextRepair);
+          group.forEach((node) => {
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            const hidden = node.querySelector(':scope > .elm-math-hidden-original');
+            const oldWrapper = node.querySelector(':scope > .elm-math-rescued-wrapper');
+            if (hidden) {
+              restoreSingleLineElement(node, hidden, oldWrapper);
+              getMathTextCache.delete(node);
+            }
+          });
+
+          if (finalizeSplitMathRescue(group, separatorMarkers, combinedText, setextRepair)) {
+            i = lastChildIndex;
+          }
         }
       } else if (hasMath(text)) {
         const trimmedText = normalizeMathDelimiterWhitespace(text);

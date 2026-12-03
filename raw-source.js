@@ -223,21 +223,26 @@
     if (!compact) return 0;
     if (fp.cjk) {
       if (compact.includes(fp.cjk)) return 100;
-      if (fp.fullCjk && fp.fullCjk.includes(compact.slice(0, 60))) return 100;
+      if (fp.fullCjk && compact.length >= 16 && fp.fullCjk.includes(compact.slice(0, 60))) return 100;
       const containerFp = fingerprintText(compact);
       if (containerFp.cjk && fp.cjk.slice(0, 24) === containerFp.cjk.slice(0, 24)) return 90;
     }
     const proseCompact = stripRawMathSegments(
       containerProseText !== undefined && containerProseText !== null ? containerProseText : containerText
     ).replace(/\s+/g, '');
-    if (
-      fp.head &&
-      (compact.includes(fp.head) ||
-        fp.head.includes(compact.slice(0, 80)) ||
-        (proseCompact && (proseCompact.includes(fp.head) || fp.head.includes(proseCompact.slice(0, 80)))))
-    ) {
-      const strong = fp.head.length >= 40 && Math.max(compact.length, proseCompact.length) >= 40;
-      return strong ? 60 : 45;
+    if (fp.head) {
+      const compactForward = compact.includes(fp.head);
+      const compactReverse = compact.length >= 12 && fp.head.includes(compact.slice(0, 80));
+      const proseForward = Boolean(proseCompact) && proseCompact.includes(fp.head);
+      const proseReverse = Boolean(proseCompact) && proseCompact.length >= 12 && fp.head.includes(proseCompact.slice(0, 80));
+      if (compactForward || compactReverse || proseForward || proseReverse) {
+        const matchedLen = Math.max(
+          compactForward || compactReverse ? compact.length : 0,
+          proseForward || proseReverse ? proseCompact.length : 0
+        );
+        const strong = fp.head.length >= 40 && matchedLen >= 40;
+        return strong ? 60 : 45;
+      }
     }
     if (Array.isArray(fp.proseChunks) && fp.proseChunks.length > 0 && compact.length >= 40) {
       let cursor = 0;
@@ -421,8 +426,11 @@
   function mathTokenCounts(source) {
     const counts = new Map();
     const bump = (token) => counts.set(token, (counts.get(token) || 0) + 1);
-    String(source || '').replace(/\\[A-Za-z]+/g, bump);
-    String(source || '').replace(/[\^_{}]/g, bump);
+    const rest = String(source || '').replace(/\\[A-Za-z]+/g, (cmd) => {
+      bump(cmd);
+      return ' ';
+    });
+    rest.replace(/[\^_{}A-Za-z0-9]/g, bump);
     return counts;
   }
 
@@ -476,7 +484,8 @@
         inter += Math.min(x, y);
         union += Math.max(x, y);
       });
-      return union === 0 ? 0 : (inter / union) * 100;
+      if (inter < 3 || union < 3) return 0;
+      return (inter / union) * 100;
     } catch {
       return 0;
     }

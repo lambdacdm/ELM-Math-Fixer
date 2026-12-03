@@ -1119,9 +1119,18 @@
           }
           return result;
         };
-        return (typeof runtime?.runUnobserved === 'function'
+        const restoreStart = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+        const result = (typeof runtime?.runUnobserved === 'function'
           ? runtime.runUnobserved(run)
           : run());
+        const restoreEnd = typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now();
+        runtime?.noteOffRestore?.(restoreEnd - restoreStart);
+        refreshOpenDevViews();
+        return result;
       };
       if (scrollWatch.wasInteracted() || userScrolledSinceClick(clickSnap)) {
         toggleScrollMemory = null;
@@ -1603,7 +1612,14 @@
   }
 
   function findSidebarRoot(promptBtn) {
-    if (!promptBtn) return null;
+    if (
+      !promptBtn ||
+      !promptBtn.classList?.contains('elm-mf-sidebar') ||
+      !promptBtn.parentElement ||
+      promptBtn.parentElement === document.body
+    ) {
+      return null;
+    }
     const asideOrNav = promptBtn.closest?.('aside, nav');
     if (asideOrNav && isVisible(asideOrNav)) {
       const r = asideOrNav.getBoundingClientRect();
@@ -1882,7 +1898,12 @@
     }
 
     // Sibling item in the exact Tools navigation list (Prompts, Model Guide, Folders, Chat History)
-    const toolsParent = promptBtn?.parentElement;
+    const toolsParent =
+      promptBtn?.classList?.contains('elm-mf-sidebar') &&
+      promptBtn.parentElement &&
+      promptBtn.parentElement !== document.body
+        ? promptBtn.parentElement
+        : null;
     if (toolsParent && toolsParent.contains(target)) {
       const sibling = childUnderAncestor(target, toolsParent);
       if (sibling && sibling !== promptBtn) {
@@ -2143,6 +2164,10 @@
 
   function updateMacroPreviewCell(cell, itemDiag, allActiveMap) {
     cell.replaceChildren();
+    if (!itemDiag) {
+      cell.appendChild(devEl('div', 'elm-mf-macro-error', 'Macro limit reached'));
+      return;
+    }
     if (!itemDiag.valid) {
       cell.appendChild(devEl('div', 'elm-mf-macro-error', itemDiag.error || 'Invalid macro'));
       return;
@@ -2170,10 +2195,25 @@
     cell.appendChild(previewWrap);
   }
 
+  function syncDemoChipStates(panel, macrosList, SETTINGS) {
+    const maxMacros = SETTINGS?.MAX_MACROS_COUNT || 200;
+    const list = Array.isArray(macrosList) ? macrosList : [];
+    const atLimit = list.length >= maxMacros;
+    panel.querySelectorAll('.elm-mf-demo-chip').forEach((chip) => {
+      const name = chip.dataset.demoMacro;
+      const has = list.some((m) => SETTINGS.normalizeMacroName(m.name) === name);
+      chip.disabled = has || atLimit;
+      chip.setAttribute('aria-pressed', String(has));
+      const code = chip.querySelector('code');
+      if (code) code.textContent = has ? `\u2713 ${name}` : `+ ${name}`;
+    });
+  }
+
   function renderWorkspaceMacrosTab(panel) {
     panel.replaceChildren();
     const SETTINGS = globalThis.ELMMathFixerSettings;
     if (!SETTINGS) return;
+    const maxMacros = SETTINGS.MAX_MACROS_COUNT || 200;
 
     const toolbar = devEl('div', 'elm-mf-macros-toolbar');
     const modeSwitch = devEl('div', 'elm-mf-segmented');
@@ -2208,13 +2248,14 @@
     const demoBar = devEl('div', 'elm-mf-demo-bar');
     demoBar.appendChild(devEl('span', 'elm-mf-demo-label', 'Quick examples:'));
     const currentMacros = SETTINGS.getMacros();
+    const initialAtLimit = currentMacros.length >= maxMacros;
     SETTINGS.DEMO_MACROS.forEach((demo) => {
       const exists = currentMacros.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name);
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'elm-mf-demo-chip';
       chip.dataset.demoMacro = demo.name;
-      chip.disabled = exists;
+      chip.disabled = exists || initialAtLimit;
       chip.setAttribute('aria-pressed', String(exists));
       chip.title = `${demo.name} \u2192 ${demo.expansion}`;
 
@@ -2229,13 +2270,50 @@
       if (prev.firstChild) chip.appendChild(prev);
 
       chip.addEventListener('click', () => {
-        const latest = SETTINGS.getMacros();
-        if (latest.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name)) return;
-        const next = [...latest, { name: demo.name, expansion: demo.expansion, enabled: true }];
-        SETTINGS.setMacros(next);
-        macroDrafts = SETTINGS.getMacros();
-        macroDraftsDirty = false;
-        notifySettingsChanged(true);
+        if (macroViewMode === 'source') {
+          const textarea = panel.querySelector('.elm-mf-macro-source');
+          const savedPreamble = SETTINGS.formatMacrosAsPreamble(SETTINGS.getMacros()).trim();
+          if (textarea && textarea.value.trim() !== savedPreamble) {
+            const parsed = SETTINGS.parsePreambleToMacros(textarea.value);
+            const alreadyInSource = parsed.macros.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name);
+            if (!alreadyInSource && parsed.macros.length < maxMacros) {
+              const prefix = textarea.value.trim() ? `${textarea.value.replace(/\s+$/, '')}\n` : '';
+              textarea.value = `${prefix}\\newcommand{${demo.name}}{${demo.expansion}}`;
+              const statusBox = panel.querySelector('.elm-mf-macro-source-status');
+              if (statusBox) {
+                statusBox.replaceChildren(
+                  devEl('div', 'elm-mf-macro-ok', `Added ${demo.name} to source — click Apply to save.`)
+                );
+              }
+            }
+            textarea.focus();
+            return;
+          }
+          const latest = SETTINGS.getMacros();
+          if (latest.length >= maxMacros || latest.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name)) {
+            return;
+          }
+          const next = [...latest, { name: demo.name, expansion: demo.expansion, enabled: true }];
+          SETTINGS.setMacros(next);
+          macroDrafts = SETTINGS.getMacros();
+          macroDraftsDirty = false;
+          notifySettingsChanged(true);
+          renderWorkspaceMacrosTab(panel);
+          return;
+        }
+
+        commitMacroDrafts(true);
+        if (!Array.isArray(macroDrafts)) macroDrafts = SETTINGS.getMacros();
+        if (macroDrafts.length >= maxMacros) return;
+        if (macroDrafts.some((m) => SETTINGS.normalizeMacroName(m.name) === demo.name)) return;
+        macroDrafts.push({
+          id: 'm_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
+          name: demo.name,
+          expansion: demo.expansion,
+          enabled: true
+        });
+        macroDraftsDirty = true;
+        commitMacroDrafts(true);
         renderWorkspaceMacrosTab(panel);
       });
       demoBar.appendChild(chip);
@@ -2279,14 +2357,7 @@
         const diag = SETTINGS.getMacroDiagnostics();
         updateMacroSummaryPill(summaryEl, diag);
         // Update chip disabled states without discarding the user's status message.
-        panel.querySelectorAll('.elm-mf-demo-chip').forEach((chip) => {
-          const name = chip.dataset.demoMacro;
-          const has = parsed.macros.some((m) => SETTINGS.normalizeMacroName(m.name) === name);
-          chip.disabled = has;
-          chip.setAttribute('aria-pressed', String(has));
-          const code = chip.querySelector('code');
-          if (code) code.textContent = has ? `\u2713 ${name}` : `+ ${name}`;
-        });
+        syncDemoChipStates(panel, parsed.macros, SETTINGS);
         notifySettingsChanged(beforeRev !== afterRev);
         const invalidItems = diag.items.filter((item) => !item.valid);
         statusBox.appendChild(devEl('div', 'elm-mf-macro-ok',
@@ -2323,6 +2394,7 @@
         }
       });
       updateMacroSummaryPill(summaryEl, { valid, invalid });
+      syncDemoChipStates(panel, macroDrafts, SETTINGS);
       previewCells.forEach((cell, idx) => {
         if (diagList[idx]) updateMacroPreviewCell(cell, diagList[idx], liveMap);
       });
@@ -2421,8 +2493,13 @@
     const bottomBar = devEl('div', 'elm-mf-actions elm-mf-macros-actions');
     const addBtn = devEl('button', 'elm-mf-btn-primary', '+ Add macro');
     addBtn.type = 'button';
+    if (macroDrafts.length >= maxMacros) {
+      addBtn.disabled = true;
+      addBtn.title = `Maximum ${maxMacros} macros reached`;
+    }
     addBtn.addEventListener('click', () => {
       if (!Array.isArray(macroDrafts)) macroDrafts = [];
+      if (macroDrafts.length >= maxMacros) return;
       macroDrafts.push({
         id: 'draft_' + Date.now().toString(36) + '_' + macroDrafts.length,
         name: '',
@@ -2470,7 +2547,7 @@
   // ---- Workspace Tab 4 + Shared Floating Popup: Developer Diagnostics ----
 
   const NON_FULLDOC_PATCH_SELECTOR =
-    '.elm-math-full-slot, .elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-code-rendered, .elm-math-local-rendered, .elm-math-native-brace-repair';
+    '.elm-math-full-rendered, .elm-math-full-block, .elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-text, .elm-math-rescued-code-rendered, .elm-math-local-rendered, .elm-math-native-brace-repair';
   const RED_KATEX_SELECTOR = '[style*="cc0000" i], [style*="rgb(204, 0, 0)"]';
 
   function isExcludedDiagNode(node) {
@@ -2713,7 +2790,7 @@
         const activeSelectors = '[aria-current="page"], .active, .selected, .is-active, .mdc-list-item--activated';
         const activeItems = Array.from(sidebarRoot.querySelectorAll(activeSelectors));
         for (const item of activeItems) {
-          if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}`)) continue;
+          if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}, #${WORKSPACE_ID}, #${DEV_PANEL_ID}`)) continue;
           if (!isVisible(item)) continue;
           const text = cleanDiagTitle(item.textContent || '');
           if (isCandidateChatTitle(text)) {
@@ -2724,7 +2801,7 @@
         if (!title) {
           const rows = Array.from(sidebarRoot.querySelectorAll('a, button, [role="button"], [role="listitem"], li'));
           for (const item of rows) {
-            if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}`)) continue;
+            if (item.id === PROMPT_BUTTON_ID || item.closest?.(`#${PROMPT_BUTTON_ID}, #${WORKSPACE_ID}, #${DEV_PANEL_ID}`)) continue;
             if (!isVisible(item)) continue;
             const bg = parseRgbColor(getComputedStyle(item).backgroundColor);
             if (!bg || bg.a <= 0.25 || (bg.r >= 245 && bg.g >= 245 && bg.b >= 245)) continue;
@@ -3655,6 +3732,8 @@
       const base = computeWorkspaceBaseBounds();
       sampleNativeMainSurface(base.top, base.left);
       sampleNativeBackButtonStyle();
+    } else if (workspaceActiveTab === 'macros' && macroViewMode === 'table' && (macroDraftsDirty || macroSaveTimer !== null)) {
+      commitMacroDrafts(true);
     }
     workspaceOpenedUrl = location.href;
     macroDrafts = globalThis.ELMMathFixerSettings?.getMacros?.() || [];
@@ -3670,6 +3749,8 @@
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      const ws = document.getElementById(WORKSPACE_ID);
+      if (ws && !ws.hidden) return;
       toggleWorkspace(true);
     });
   }

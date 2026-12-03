@@ -146,11 +146,48 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   assert(JSON.stringify(tildeMath) === JSON.stringify(['a_1']), `tilde fence leaked math: ${JSON.stringify(tildeMath)}`);
 }
 
-// 13. Blockquote multiline display math strips leading `> ` markers from body.
+// 13. Blockquote multiline display math strips leading `> ` markers from body and text.
 {
   const quoted = maths('> Suppose:\n> $$\n> E = mc^2\n> $$');
-  assert(quoted.length === 1 && !quoted[0].body.includes('>') && quoted[0].body.trim() === 'E = mc^2',
-    `blockquote marker leaked into display math body: ${JSON.stringify(quoted)}`);
+  assert(
+    quoted.length === 1 &&
+      !quoted[0].body.includes('>') &&
+      !quoted[0].text.includes('>') &&
+      quoted[0].body.trim() === 'E = mc^2',
+    `blockquote marker leaked into display math body/text: ${JSON.stringify(quoted)}`
+  );
+}
+
+// 14. FM2: Fences with space-separated info strings, longer closing fences, and blockquotes.
+{
+  const spaced = full.splitRaw('```python title="a.py"\nx = "$not_math$"\n```\nAfter $a_1$ end.');
+  assert(spaced.fences.length === 1 && spaced.fences[0].lang === 'python', `spaced info fence missed: ${JSON.stringify(spaced.fences)}`);
+  const spacedMath = spaced.items.filter((i) => i.kind === 'math').map((i) => i.body);
+  assert(JSON.stringify(spacedMath) === JSON.stringify(['a_1']), `spaced info fence swallowed math: ${JSON.stringify(spacedMath)}`);
+
+  const longerClose = full.splitRaw('```js\nconst a = 1;\n````\nTail $b_1$.');
+  assert(longerClose.fences.length === 1 && longerClose.fences[0].body === 'const a = 1;', `longer close leaked backtick: ${JSON.stringify(longerClose.fences)}`);
+
+  const quotedFence = full.splitRaw('> ```py\n> x = "$fake$"\n> ```\n\nReal $c_1$.');
+  assert(quotedFence.fences.length === 1 && quotedFence.fences[0].body === 'x = "$fake$"', `quoted fence kept >: ${JSON.stringify(quotedFence.fences)}`);
+  assert(JSON.stringify(quotedFence.items.filter((i) => i.kind === 'math').map((i) => i.body)) === JSON.stringify(['c_1']), 'quoted fence swallowed math');
+}
+
+// 15. FM6: Multi-backtick & escaped-backtick masking, \$ inside math, currency guard, and empty delimiters.
+{
+  const multiCode = maths('Code `` `$fake$` `` and real $x_1$ end.');
+  assert(JSON.stringify(multiCode.map((i) => i.body)) === JSON.stringify(['x_1']), `multi-backtick code leaked: ${JSON.stringify(multiCode)}`);
+
+  const escapedTick = maths('Literal \\` then $y_1$ then `code` end.');
+  assert(JSON.stringify(escapedTick.map((i) => i.body)) === JSON.stringify(['y_1']), `escaped backtick masked real math: ${JSON.stringify(escapedTick)}`);
+
+  const escapedDollarInMath = maths('Price formula $a + \\$5 + b$ end.');
+  assert(JSON.stringify(escapedDollarInMath.map((i) => i.body)) === JSON.stringify(['a + \\$5 + b']), `escaped $ inside math broke segment: ${JSON.stringify(escapedDollarInMath)}`);
+
+  const parenPrice = maths('Costs $5 ($z_1$) today.');
+  assert(JSON.stringify(parenPrice.map((i) => i.body)) === JSON.stringify(['z_1']), `currency guard missed $5 ($z_1$): ${JSON.stringify(parenPrice)}`);
+
+  assert(maths('Empty $$$$ and \\[\\] and \\(\\) end.').length === 0, 'empty math delimiters were accepted');
 }
 
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

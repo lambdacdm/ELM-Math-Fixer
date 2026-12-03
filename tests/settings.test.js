@@ -156,6 +156,18 @@ function loadSettingsEnv() {
   assert(roundTrip.macros.map((m) => m.name + '=' + m.expansion).join('|') ===
     parsed.macros.map((m) => m.name + '=' + m.expansion).join('|'),
     'round-trip preamble mismatch');
+
+  // 5. MAX_MACROS_COUNT export & prompts.js LaTeX line-break double backslashes
+  assert(S.MAX_MACROS_COUNT === 200, `expected MAX_MACROS_COUNT === 200, got ${S.MAX_MACROS_COUNT}`);
+  const { sandbox } = loadSettingsEnv();
+  vm.runInContext(fs.readFileSync(path.join(root, 'prompts.js'), 'utf8'), sandbox, { filename: 'prompts.js' });
+  const prompts = sandbox.ELMMathFixerPrompts;
+  assert(Array.isArray(prompts) && prompts[0]?.prompts?.length === 2, 'prompts.js did not load');
+  assert(
+    prompts[0].prompts[0].text.includes('with \\\\ line breaks') &&
+    prompts[0].prompts[1].text.includes('配合 \\\\ 处理'),
+    'prompts.js collapsed \\\\ to single backslash'
+  );
 }
 
 console.log('Settings tests passed.');
