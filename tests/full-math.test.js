@@ -225,4 +225,42 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   assert(JSON.stringify(strayTilde.map((i) => i.body)) === JSON.stringify(['z_3']), `stray ~~~word swallowed formula: ${JSON.stringify(strayTilde)}`);
 }
 
+// 18. Batch 4B: MM1 (LaTeX ``...'' quotes in math), MM2 (multi-line code span + boundary stop),
+// MM7c (blockquote depth-bounded strip), MM7d (\[...\] / \(...\) backslash-aware scan).
+{
+  const latexQuotes = maths('$x = \\text{``yes\'\'}$ and $y = \\text{``no\'\'}$');
+  assert(
+    JSON.stringify(latexQuotes.map((i) => i.body)) === JSON.stringify(['x = \\text{``yes\'\'}', 'y = \\text{``no\'\'}']),
+    `MM1 LaTeX quotes paired across formulas: ${JSON.stringify(latexQuotes)}`
+  );
+  const codeAndPrice = maths('Code `` `$x$` `` and Price $5 and code `$x$` end. Wait: $z_1$.');
+  assert(
+    JSON.stringify(codeAndPrice.map((i) => i.body)) === JSON.stringify(['z_1']),
+    `MM1 regressed code/price masking: ${JSON.stringify(codeAndPrice)}`
+  );
+
+  const multilineCode = maths('See `line1\n$fake$` then $w_1$ end.');
+  assert(
+    JSON.stringify(multilineCode.map((i) => i.body)) === JSON.stringify(['w_1']),
+    `MM2 multi-line code span leaked math: ${JSON.stringify(multilineCode)}`
+  );
+  const strayTickBoundary = maths('Stray `tick\n# Heading $h_1$\nTail $t_1$');
+  assert(
+    JSON.stringify(strayTickBoundary.map((i) => i.body)) === JSON.stringify(['h_1', 't_1']),
+    `MM2 stray backtick crossed heading boundary: ${JSON.stringify(strayTickBoundary)}`
+  );
+
+  const quotedDisplay = maths('> $$\n> \\begin{cases} x, & \\text{if } > b \\\\\n> > 0 & \\text{else} \\end{cases}\n> $$');
+  assert(
+    quotedDisplay.length === 1 && quotedDisplay[0].body.includes('\n> 0'),
+    `MM7c over-stripped nested > inside blockquote math: ${JSON.stringify(quotedDisplay)}`
+  );
+
+  const bracketSlash = maths('\\[ a \\\\] + b \\] and \\( c \\\\) + d \\)');
+  assert(
+    JSON.stringify(bracketSlash.map((i) => i.body)) === JSON.stringify([' a \\\\] + b ', ' c \\\\) + d ']),
+    `MM7d backslash before bracket prematurely closed math: ${JSON.stringify(bracketSlash)}`
+  );
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

@@ -442,7 +442,7 @@ blockquote .katex-display,
 }
 
 @media (max-width: 1120px) {
-  #elm-math-fixer-prompt-button {
+  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) {
     background: transparent;
     border-color: var(--elm-mf-accent, #2f6f59);
     border-radius: 8px;
@@ -456,18 +456,18 @@ blockquote .katex-display,
     width: 42px;
   }
 
-  #elm-math-fixer-prompt-button:hover {
+  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar):hover {
     background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 10%, transparent);
     border-color: var(--elm-mf-accent, #2f6f59);
     color: var(--elm-mf-accent, #2f6f59);
   }
 
-  #elm-math-fixer-prompt-button .elm-mf-launcher-icon {
+  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) .elm-mf-launcher-icon {
     display: inline;
     font-size: 16px;
   }
 
-  #elm-math-fixer-prompt-button .elm-mf-launcher-label {
+  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) .elm-mf-launcher-label {
     display: none;
   }
 
@@ -946,6 +946,10 @@ blockquote .katex-display,
   font-size: 14.5px;
   padding: 20px;
   text-align: center;
+}
+
+.elm-mf-macro-table-wrap {
+  overflow-x: auto;
 }
 
 .elm-mf-macro-table {

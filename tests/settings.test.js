@@ -222,6 +222,17 @@ function loadSettingsEnv() {
     r6Parsed.macros.some((m) => m.name === '\\ArgDis' && m.expansion === '\\left|#1\\right|' && m.enabled === false),
     `R6 preamble dropped or corrupted directives: ${JSON.stringify(r6Parsed.macros)}`
   );
+
+  // UC4: Reject unescaped % in macro expansion while allowing escaped \%.
+  const uc4Validated = S.validateMacros([
+    { name: '\\pctBad', expansion: '100%', enabled: true },
+    { name: '\\pctGood', expansion: '100\\%', enabled: true }
+  ]);
+  assert(
+    uc4Validated[0].valid === false && String(uc4Validated[0].error).includes('%') &&
+    uc4Validated[1].valid === true,
+    `UC4 percent validation mismatch: ${JSON.stringify(uc4Validated)}`
+  );
 }
 
 console.log('Settings tests passed.');

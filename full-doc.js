@@ -226,7 +226,7 @@
 
   function isSafeUrl(url) {
     const cleaned = String(url || '').trim();
-    return /^(https?:\/\/|#|\/[^/]|mailto:)/i.test(cleaned) && !/[\s<>"]/.test(cleaned);
+    return /^(https?:\/\/|#|\/[^/\\]|mailto:)/i.test(cleaned) && !/[\s<>"]/.test(cleaned);
   }
 
   function renderInlineMath(token, mathByIndex) {
@@ -349,10 +349,11 @@
         withCodeTokens += plain;
       },
       (codeBody, n) => {
-        const renderedCodeMath = n === 1 ? tryRenderCodeWrappedMath(codeBody) : null;
-        const html = renderedCodeMath !== null ? renderedCodeMath : `<code>${escapeHtml(codeBody)}</code>`;
+        const resolvedBody = resolveLiteralTokens(codeBody, mathByIndex, fenceByIndex, activeMarkers);
+        const renderedCodeMath = n === 1 ? tryRenderCodeWrappedMath(resolvedBody) : null;
+        const html = renderedCodeMath !== null ? renderedCodeMath : `<code>${escapeHtml(resolvedBody)}</code>`;
         const token = m0 + 'C' + codeStash.length + m1;
-        codeStash.push({ html, raw: codeBody });
+        codeStash.push({ html, raw: resolvedBody });
         withCodeTokens += token;
       }
     );
@@ -440,9 +441,40 @@
     return new RegExp('^' + escapeRegex(m0) + 'M[0-9]+' + escapeRegex(m1) + '$').test(line.trim());
   }
 
-  function isPlaceholderTokenLine(line, markers = DEFAULT_MARKERS) {
-    const { m0, m1 } = markers || DEFAULT_MARKERS;
-    return new RegExp('^' + escapeRegex(m0) + '[MF][0-9]+' + escapeRegex(m1) + '$').test(line.trim());
+  function isDisplayOrFenceTokenLine(line, ctx) {
+    const markers = ctx?.markers || DEFAULT_MARKERS;
+    const trimmed = line.trim();
+    if (isFenceTokenLine(trimmed, markers)) return true;
+    if (isMathTokenLine(trimmed, markers)) {
+      return ctx?.mathByIndex?.get(trimmed)?.displayMode === true;
+    }
+    return false;
+  }
+
+  function isHrLine(line) {
+    return /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/.test(line);
+  }
+
+  function isIndentedCodePrefix(line) {
+    return /^(?: {4}|\t)/.test(line);
+  }
+
+  function leadingColumns(line) {
+    const str = String(line || '');
+    let col = 0;
+    let i = 0;
+    while (i < str.length) {
+      if (str[i] === ' ') {
+        col += 1;
+        i += 1;
+      } else if (str[i] === '\t') {
+        col += 4 - (col % 4);
+        i += 1;
+      } else {
+        return col;
+      }
+    }
+    return 0;
   }
 
   function hasClosingBackticks(line, from, tickCount) {
@@ -546,36 +578,37 @@
         i++;
         continue;
       }
-      const atx = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/);
+      const atx = !isIndentedCodePrefix(line) && line.match(/^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/);
       if (atx) {
         flushParagraph();
         blocks.push({ type: 'heading', level: atx[1].length, text: atx[2] });
         i++;
         continue;
       }
-      if (/^([*_-])\1{2,}\s*$/.test(line.trim()) && paragraph.length === 0) {
-        blocks.push({ type: 'hr' });
-        i++;
-        continue;
-      }
       const next = i + 1 < lines.length ? lines[i + 1] : null;
-      if (paragraph.length > 0 && /^=+\s*$/.test(line)) {
+      if (paragraph.length > 0 && /^ {0,3}=+[ \t]*$/.test(line)) {
         blocks.push({ type: 'heading', level: 1, text: paragraph.join('\n') });
         paragraph = [];
         i++;
         continue;
       }
-      if (paragraph.length > 0 && /^-+\s*$/.test(line)) {
+      if (paragraph.length > 0 && /^ {0,3}-+[ \t]*$/.test(line)) {
         blocks.push({ type: 'heading', level: 2, text: paragraph.join('\n') });
         paragraph = [];
         i++;
         continue;
       }
-      if (/^>\s?/.test(line)) {
+      if (!isIndentedCodePrefix(line) && isHrLine(line)) {
+        flushParagraph();
+        blocks.push({ type: 'hr' });
+        i++;
+        continue;
+      }
+      if (/^ {0,3}>\s?/.test(line)) {
         flushParagraph();
         const quoted = [];
-        while (i < lines.length && /^>\s?/.test(lines[i])) {
-          quoted.push(lines[i].replace(/^>\s?/, ''));
+        while (i < lines.length && /^ {0,3}>\s?/.test(lines[i])) {
+          quoted.push(lines[i].replace(/^ {0,3}>\s?/, ''));
           i++;
         }
         blocks.push({ type: 'quote', children: parseBlocks(quoted, ctx) });
@@ -590,6 +623,7 @@
         continue;
       }
       if (
+        !isIndentedCodePrefix(line) &&
         line.includes('|') &&
         next &&
         next.includes('|') &&
@@ -606,7 +640,14 @@
         });
         const rows = [];
         i += 2;
-        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          lines[i].includes('|') &&
+          !fenceLineRe.test(lines[i].trim()) &&
+          !/^ {0,3}(?:#{1,6}\s|>\s?|(?:[-*+]|\d+[.)])\s+)/.test(lines[i]) &&
+          !isHrLine(lines[i])
+        ) {
           rows.push(splitTableRow(lines[i]));
           i++;
         }
@@ -614,10 +655,10 @@
         continue;
       }
       const indented = line.match(/^(?:    |\t)(.*)$/);
-      if (indented && paragraph.length === 0 && !isPlaceholderTokenLine(line, markers)) {
+      if (indented && paragraph.length === 0 && !isDisplayOrFenceTokenLine(line, ctx)) {
         const code = [];
         while (i < lines.length) {
-          if (isPlaceholderTokenLine(lines[i], markers)) break;
+          if (isDisplayOrFenceTokenLine(lines[i], ctx)) break;
           const match = lines[i].match(/^(?:    |\t)(.*)$/);
           if (!match && lines[i].trim()) break;
           code.push(match ? match[1] : '');
@@ -638,9 +679,25 @@
 
   function dedentSubLine(rawLine, contentIndent) {
     if (!rawLine.trim()) return '';
-    if (rawLine.startsWith('\t')) return rawLine.slice(1);
-    const leading = rawLine.match(/^ */)[0].length;
-    return rawLine.slice(Math.min(leading, contentIndent));
+    let col = 0;
+    let idx = 0;
+    while (idx < rawLine.length && col < contentIndent) {
+      const ch = rawLine[idx];
+      if (ch === ' ') {
+        col += 1;
+        idx += 1;
+      } else if (ch === '\t') {
+        const nextCol = col + (4 - (col % 4));
+        idx += 1;
+        if (nextCol > contentIndent) {
+          return ' '.repeat(nextCol - contentIndent) + rawLine.slice(idx);
+        }
+        col = nextCol;
+      } else {
+        break;
+      }
+    }
+    return rawLine.slice(idx);
   }
 
   function parseList(lines, start, ctx) {
@@ -648,9 +705,9 @@
     const first = lines[start].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
     const ordered = /^\d/.test(first[2]);
     const startNum = ordered ? Number.parseInt(first[2], 10) : 1;
-    const baseIndent = first[1].length;
+    const baseIndent = leadingColumns(first[1]);
     const items = [];
-    let currentContentIndent = first[1].length + first[2].length + 1;
+    let currentContentIndent = baseIndent + first[2].length + 1;
     let i = start;
     while (i < lines.length) {
       const line = lines[i];
@@ -661,7 +718,7 @@
         while (j < lines.length && !lines[j].trim()) j++;
         if (j >= lines.length) break;
         const nextLine = lines[j];
-        if (nextLine.search(/\S/) > baseIndent && items.length > 0) {
+        if (leadingColumns(nextLine) > baseIndent && items.length > 0) {
           const item = items[items.length - 1];
           item.blank = true;
           if (item.subLines.length > 0) item.subLines.push('');
@@ -670,21 +727,21 @@
             if (!lines[i].trim()) {
               let k = i + 1;
               while (k < lines.length && !lines[k].trim()) k++;
-              if (k < lines.length && lines[k].search(/\S/) > baseIndent) {
+              if (k < lines.length && leadingColumns(lines[k]) > baseIndent) {
                 item.subLines.push('');
                 i = k;
                 continue;
               }
               break;
             }
-            if (lines[i].search(/\S/) <= baseIndent) break;
+            if (leadingColumns(lines[i]) <= baseIndent) break;
             item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
             i++;
           }
           continue;
         }
         const follower = nextLine.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
-        if (follower && follower[1].length === baseIndent && ordered === /^\d/.test(follower[2])) {
+        if (follower && leadingColumns(follower[1]) === baseIndent && ordered === /^\d/.test(follower[2])) {
           if (items.length > 0) items[items.length - 1].blank = true;
           i = j;
           continue;
@@ -693,7 +750,7 @@
       }
       const match = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
       if (!match) {
-        if (line.search(/\S/) > baseIndent && items.length > 0) {
+        if (leadingColumns(line) > baseIndent && items.length > 0) {
           const item = items[items.length - 1];
           const nextInList = i + 1 < lines.length ? lines[i + 1] : null;
           const dedentedLine = dedentSubLine(line, currentContentIndent);
@@ -701,12 +758,14 @@
           const isTableStart =
             dedentedLine.includes('|') &&
             nextInList !== null &&
-            nextInList.search(/\S/) > baseIndent &&
+            leadingColumns(nextInList) > baseIndent &&
             dedentedNext.includes('|') &&
             isDelimiterRow(dedentedNext) &&
             splitTableRow(dedentedNext).length === splitTableRow(dedentedLine).length;
           const isBlockLine =
             /^\s*>/.test(line) ||
+            /^#{1,6}\s+/.test(dedentedLine) ||
+            (isHrLine(dedentedLine) && !/^ {0,3}-+[ \t]*$/.test(dedentedLine)) ||
             isFenceTokenLine(line, markers) ||
             isMathTokenLine(line, markers) ||
             isTableStart;
@@ -721,20 +780,21 @@
         break;
       }
       const [, indent, marker, text] = match;
-      if (indent.length < baseIndent) break;
-      if (indent.length > baseIndent) {
+      const indentCols = leadingColumns(indent);
+      if (indentCols < baseIndent) break;
+      if (indentCols > baseIndent) {
         if (items.length === 0) break;
         const item = items[items.length - 1];
         while (i < lines.length) {
           if (!lines[i].trim()) break;
-          if (lines[i].search(/\S/) <= baseIndent) break;
+          if (leadingColumns(lines[i]) <= baseIndent) break;
           item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
           i++;
         }
         continue;
       }
       if (ordered !== /^\d/.test(marker)) break;
-      currentContentIndent = indent.length + marker.length + 1;
+      currentContentIndent = indentCols + marker.length + 1;
       items.push({ lines: [text], blank: false, subLines: [] });
       i++;
     }
@@ -778,7 +838,9 @@
       }
       openTags = nextStack;
       if (!hasVisibleContent(part)) return;
-      out += `<${tag}>${wrappedPrefix}${part}${closingHtml(openTags)}</${tag}>`;
+      out += tag
+        ? `<${tag}>${wrappedPrefix}${part}${closingHtml(openTags)}</${tag}>`
+        : `${wrappedPrefix}${part}${closingHtml(openTags)}`;
     });
     return out;
   }
@@ -826,7 +888,9 @@
         const itemsHtml = block.items.map((item) => {
           const inline = renderInline(item.lines.join('\n'), ctx.mathByIndex, ctx.fenceByIndex, markers);
           const sub = item.subLines && item.subLines.length > 0 ? renderBlocks(parseBlocks(item.subLines, ctx), ctx) : '';
-          const head = loose ? liftDisplayBlocks(inline, 'p') : inline;
+          const head = loose
+            ? liftDisplayBlocks(inline, 'p')
+            : (inline.includes('<div>') ? liftDisplayBlocks(inline, null) : inline);
           return `<li>${head}${sub}</li>`;
         }).join('');
         return `${openTag}${itemsHtml}</${tag}>`;
@@ -1023,6 +1087,31 @@
     }
   }
 
+  function hasSubstantiveNonIconText(el) {
+    if (!el) return false;
+    const walk = (node) => {
+      if (!node) return false;
+      if (node.nodeType === 3) {
+        return /[\p{L}\p{N}]/u.test(node.nodeValue || '');
+      }
+      if (node.nodeType !== 1) return false;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'SVG' || tag === 'I' || tag === 'IMG' || tag === 'MAT-ICON') return false;
+      if (node.getAttribute?.('aria-hidden') === 'true') return false;
+      const cls = typeof node.className === 'string' ? node.className : (node.getAttribute?.('class') || '');
+      if (cls && /\bmaterial(?:[-_](?:icons|symbols))\b/i.test(cls) && !node.children?.length) return false;
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (walk(child)) return true;
+      }
+      return false;
+    };
+    return walk(el);
+  }
+
+  function isImageOnlyLink(el) {
+    return !(el?.textContent || '').trim() && Boolean(el?.querySelector?.('img'));
+  }
+
   function isLinkIconElement(node) {
     if (!node || node.nodeType !== 1) return false;
     if (node.matches?.('.katex, .katex-display, math') || node.closest?.('.katex, .katex-display')) {
@@ -1030,10 +1119,11 @@
     }
     const tag = String(node.tagName || '').toUpperCase();
     if (tag === 'SVG' || tag === 'I' || tag === 'IMG' || tag === 'MAT-ICON') return true;
-    if (node.querySelector?.('svg, i, img, mat-icon')) return true;
     if (node.getAttribute?.('aria-hidden') === 'true') return true;
     const cls = typeof node.className === 'string' ? node.className : (node.getAttribute?.('class') || '');
-    if (cls && /\b(?:icon|external|lucide|fa-|bi-|material)/i.test(cls)) return true;
+    if (cls && /\bmaterial(?:[-_](?:icons|symbols))\b/i.test(cls) && !node.children?.length) return true;
+    if (node.querySelector?.('svg, i, img, mat-icon')) return !hasSubstantiveNonIconText(node);
+    if (cls && /\b(?:icon|external|lucide|fa-|bi-|material)/i.test(cls)) return !hasSubstantiveNonIconText(node);
     const text = (node.textContent || '').trim();
     if (!text) return tag === 'SPAN';
     return !/[\p{L}\p{N}]/u.test(text);
@@ -1109,14 +1199,16 @@
       const normKey = normalizeHrefKey(rawHref, baseURI);
       pushKey(normKey, origLink);
       if (rawHref && rawHref !== normKey) pushKey(rawHref, origLink);
-      if (!externalTemplate && /^https?:/i.test(rawHref)) externalTemplate = origLink;
+      if (!externalTemplate && /^https?:/i.test(rawHref) && !isImageOnlyLink(origLink)) {
+        externalTemplate = origLink;
+      }
     });
 
     if (!externalTemplate && doc?.querySelectorAll) {
       const pageLinks = Array.from(
         doc.querySelectorAll('markdown a[href^="http"], .markdown a[href^="http"], .markdown-container a[href^="http"], .elm-math-full-original a[href^="http"]')
       );
-      externalTemplate = pageLinks.find((el) => !rendered.contains(el)) || null;
+      externalTemplate = pageLinks.find((el) => !rendered.contains(el) && !isImageOnlyLink(el)) || null;
     }
 
     rebuiltLinks.forEach((link) => {
@@ -1160,7 +1252,12 @@
     const key = cacheKey || 'full-doc';
     try {
       if (!container?.isConnected) return 'skipped';
-      if (container.dataset.fullGen === key) return 'stamped';
+      if (container.dataset.fullGen === key) {
+        if (container.dataset.fullEngine === 'doc' || container.querySelector(':scope > .elm-math-full-doc')) {
+          return 'stamped';
+        }
+        return 'fallback';
+      }
       if (!isDocEligible(container, raw)) return 'fallback';
       const html = renderDocHtml(raw);
       if (!html || !html.trim()) return 'fallback';
@@ -1188,6 +1285,7 @@
         while (container.firstChild) holder.appendChild(container.firstChild);
         container.append(holder, rendered);
         container.dataset.fullGen = key;
+        container.dataset.fullEngine = 'doc';
         return 'rendered';
       } catch {
         while (holder.firstChild) container.appendChild(holder.firstChild);

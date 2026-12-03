@@ -18,8 +18,15 @@ jobs:
         id: version
         run: |
           VERSION=$(jq -r '.version' manifest.json)
+          if [ "${{ github.ref_name }}" != "v$VERSION" ]; then
+            echo "Tag ${{ github.ref_name }} does not match manifest.json version v$VERSION" >&2
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Building ELM-Math-Fixer v$VERSION"
+
+      - name: Verify metadata
+        run: node tests/metadata.test.js
 
       - name: Read release notes
         id: notes

@@ -2485,6 +2485,85 @@ async function setupPage(browser, apiHandler) {
       if (!d1Doc || d2Doc) {
         return { ok: false, reason: `L2 duplicate container stole claimed reply: d1Doc=${d1Doc}, d2Doc=${d2Doc}` };
       }
+
+      // L6: dataset.fullEngine distinguishes doc vs gaps without colliding on dataset.fullGen.
+      const l6Box = document.createElement('section');
+      l6Box.className = 'markdown';
+      l6Box.innerHTML = '<p>Gaps engine check 中文指纹甲乙丙丁戊己庚辛 <span>x_1</span> 结尾中文指纹测试甲乙丙丁戊己庚辛结束。</p>';
+      document.querySelector('main').appendChild(l6Box);
+      const l6Raw = 'Gaps engine check 中文指纹甲乙丙丁戊己庚辛 $x_1$ 结尾中文指纹测试甲乙丙丁戊己庚辛结束。';
+      const l6GapStatus = globalThis.ELMMathFixerFull.processContainerFull(l6Box, l6Raw, 'l6-key');
+      const l6DocOnGaps = globalThis.ELMMathFixerFullDoc.renderContainerDoc(l6Box, l6Raw, 'l6-key');
+      const l6State = {
+        gapStatus: l6GapStatus,
+        gen: l6Box.dataset.fullGen,
+        engine: l6Box.dataset.fullEngine,
+        docOnGaps: l6DocOnGaps
+      };
+      globalThis.ELMMathFixerFull.restoreContainerFull(l6Box);
+      const l6ClearedEngine = l6Box.dataset.fullEngine || null;
+      l6Box.remove();
+      if (
+        l6State.gapStatus !== 'rendered' ||
+        l6State.gen !== 'l6-key' ||
+        l6State.engine !== 'gaps' ||
+        l6State.docOnGaps !== 'fallback' ||
+        l6ClearedEngine !== null
+      ) {
+        return { ok: false, reason: `L6 fullEngine failed: ${JSON.stringify({ l6State, l6ClearedEngine })}` };
+      }
+
+      // MM7a: cross-block holder anchored inside inline <em> restores cleanly without throwing.
+      const mm7aBox = document.createElement('section');
+      mm7aBox.className = 'markdown';
+      mm7aBox.innerHTML = '<p>Start anchor 中文指纹甲乙丙丁戊己庚辛 <em>$a +</em></p><p><em>b$</em> end anchor 中文指纹。</p>';
+      document.querySelector('main').appendChild(mm7aBox);
+      const mm7aStatus = globalThis.ELMMathFixerFull.processContainerFull(
+        mm7aBox,
+        'Start anchor 中文指纹甲乙丙丁戊己庚辛 $a + b$ end anchor 中文指纹。',
+        'mm7a-key'
+      );
+      globalThis.ELMMathFixerFull.restoreContainerFull(mm7aBox);
+      const mm7aHtml = mm7aBox.innerHTML;
+      mm7aBox.remove();
+      if (mm7aStatus !== 'rendered' || !mm7aHtml.includes('<em>$a +</em>') || !mm7aHtml.includes('<em>b$</em>')) {
+        return { ok: false, reason: `MM7a restoreHolderNode failed: status=${mm7aStatus}, html=${mm7aHtml}` };
+      }
+
+      // MM7b: trailing newline in <pre><code> matches fence body without marking fixed.
+      const mm7bBox = document.createElement('section');
+      mm7bBox.className = 'markdown';
+      mm7bBox.innerHTML = '<pre><code class="language-latex">\\\\frac{1}{2}\n</code></pre>';
+      document.querySelector('main').appendChild(mm7bBox);
+      const mm7bRaw = '```latex\n\\\\frac{1}{2}\n```';
+      const mm7bSplit = globalThis.ELMMathFixerFull.splitRaw(mm7bRaw);
+      const mm7bMatches = globalThis.ELMMathFixerFull._debug.matchCodeBlocks(mm7bBox, mm7bSplit.fences, mm7bSplit.items);
+      const mm7bStatus = globalThis.ELMMathFixerFull.processContainerFull(mm7bBox, mm7bRaw, 'mm7b-key');
+      const mm7bCodeFixed = mm7bBox.querySelector('code')?.dataset.fullCodeFixed || null;
+      mm7bBox.remove();
+      if (mm7bMatches.length !== 1 || mm7bStatus !== 'no-math' || mm7bCodeFixed !== null) {
+        return { ok: false, reason: `MM7b trailing newline mismatch: matches=${mm7bMatches.length}, status=${mm7bStatus}, fixed=${mm7bCodeFixed}` };
+      }
+
+      // MM8b: substantive text + <svg> is not treated as an icon, and image-only link is skipped as externalTemplate.
+      const mm8bBox = document.createElement('section');
+      mm8bBox.className = 'markdown';
+      mm8bBox.innerHTML = [
+        '<p>Ref <a href="https://docs.example.com" class="orig-docs">Docs <span class="ext"><svg width="10" height="10"></svg> Guides</span></a></p>',
+        '<p><a href="https://img.example.com" class="orig-img"><img src="/a.png" alt="Logo"></a> BrandNew and <span>x_1</span> 这是验证链接图标与模板的长中文指纹测试结束。</p>'
+      ].join('');
+      document.querySelector('main').appendChild(mm8bBox);
+      const mm8bStatus = globalThis.ELMMathFixerFullDoc.renderContainerDoc(
+        mm8bBox,
+        'Ref [Docs](https://docs.example.com) [BrandNew](https://brandnew.example.com) and $x_1$ 这是验证链接图标与模板的长中文指纹测试结束。',
+        'mm8b-key'
+      );
+      const mm8bDocsHtml = mm8bBox.querySelector('.elm-math-full-doc a[href="https://docs.example.com"]')?.innerHTML || '';
+      const mm8bNewClass = mm8bBox.querySelector('.elm-math-full-doc a[href="https://brandnew.example.com"]')?.className || '';
+      mm8bBox.remove();
+      if (mm8bStatus !== 'rendered' || mm8bDocsHtml.includes('Guides') || mm8bNewClass.includes('orig-img')) {
+        return { ok: false, reason: `MM8b icon/template check failed: status=${mm8bStatus}, docs=${mm8bDocsHtml}, newClass=${mm8bNewClass}` };
+      }
       return { ok: true };
     });
     assert(batch4aModeCheck.ok, batch4aModeCheck.reason);
@@ -2516,6 +2595,35 @@ async function setupPage(browser, apiHandler) {
     );
     assert(summaryAfterAdd.includes(`${invalidCountBefore + 1} invalid`),
       `UI17 summary pill did not increment invalid count (${invalidCountBefore} -> ${invalidCountBefore + 1}) after + Add macro: ${summaryAfterAdd}`);
+
+    // UC6b & UC6c: Source view demo chip live sync on input/click + >200 macro truncation warning.
+    await wsPage.click('#elm-math-fixer-workspace [data-macro-view="source"]');
+    const uc6SourceCheck = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const textarea = ws.querySelector('.elm-mf-macro-source');
+      const chipR = Array.from(ws.querySelectorAll('.elm-mf-demo-chip')).find((c) => c.dataset.demoMacro === '\\R');
+      textarea.value = '\\newcommand{\\R}{\\mathbb{R}}';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      const disabledWhenPresent = chipR.disabled;
+      textarea.value = '';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      const enabledAfterDelete = !chipR.disabled;
+
+      // >200 truncation warning on Apply, then restore previous macros
+      const prevMacros = globalThis.ELMMathFixerSettings.getMacros();
+      const bigSource = Array.from({ length: 201 }, (_, idx) => `\\newcommand{\\m${'a'.repeat(4)}${String.fromCharCode(65 + (idx % 26))}${'b'.repeat(Math.floor(idx / 26))}}{x}`).join('\n');
+      textarea.value = bigSource;
+      ws.querySelector('.elm-mf-macros-body .elm-mf-btn-primary').click();
+      const statusText = ws.querySelector('.elm-mf-macro-source-status')?.textContent || '';
+      globalThis.ELMMathFixerSettings.setMacros(prevMacros);
+      return { disabledWhenPresent, enabledAfterDelete, statusText };
+    });
+    assert(
+      uc6SourceCheck.disabledWhenPresent &&
+      uc6SourceCheck.enabledAfterDelete &&
+      uc6SourceCheck.statusText.includes('Only the first 200 macros were saved'),
+      `UC6b/c source sync or >200 warning failed: ${JSON.stringify(uc6SourceCheck)}`
+    );
     await wsPage.close();
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');

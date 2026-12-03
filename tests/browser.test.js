@@ -1098,7 +1098,10 @@ For the depth-one basis, one has
       '<p id="b4-r5">See (<strong>Note</strong>) and (\\alpha + \\beta).</p>',
       '<p id="b4-fr1">Compute (\\frac{x^{2} + 1}{y + 1}).</p>',
       '<ul id="b4-fr2"><li><p>Let $x = 1$.</p><p>Then $y = 2$.</p></li></ul>',
-      '<p id="b4-fr3-a">Set <code>$HOME</code> in bash.</p><p id="b4-fr3-b">Then export <code>$PATH</code>.</p>'
+      '<p id="b4-fr3-a">Set <code>$HOME</code> in bash.</p><p id="b4-fr3-b">Then export <code>$PATH</code>.</p>',
+      '<p id="b4-fr4">Pre $x$ <code>$c$</code> and $a<em>_1$ + $b</em>_2$ end.</p>',
+      '<p id="b4-fr5">Keep <em>prose</em> and fix $a<em>i + b</em>j$ end.</p>',
+      '<p id="b4-fr6c">Cross $x<em> + y$ and <strong>bold</strong> $z</em> = 1$ end.</p>'
     ].join('\n');
     document.querySelector('main').appendChild(b4Host);
   });
@@ -1124,7 +1127,13 @@ For the depth-one basis, one has
     b4Fr2HiddenKatex: document.querySelectorAll('#b4-fr2 .elm-math-hidden-original .katex').length,
     b4Fr2HiddenNested: document.querySelectorAll('#b4-fr2 .elm-math-hidden-original .elm-math-hidden-original').length,
     b4Fr3Blocks: document.querySelectorAll('#batch4a-fast-host > .elm-math-rescued-block').length,
-    b4Fr3CodeCount: document.querySelectorAll('#b4-fr3-a code, #b4-fr3-b code').length
+    b4Fr3CodeCount: document.querySelectorAll('#b4-fr3-a code, #b4-fr3-b code').length,
+    b4Fr4KatexCount: document.querySelectorAll('#b4-fr4 .katex').length,
+    b4Fr4CodeText: document.querySelector('#b4-fr4 code')?.textContent,
+    b4Fr5ProseEm: document.querySelector('#b4-fr5 em')?.textContent || null,
+    b4Fr5KatexCount: document.querySelectorAll('#b4-fr5 .katex').length,
+    b4Fr6cKatexCount: document.querySelectorAll('#b4-fr6c .katex').length,
+    b4Fr6cStrongText: document.querySelector('#b4-fr6c strong')?.textContent || null
   }));
   assert(afterMutation.setextBlocks === 1, 'repeated scanning duplicated a display formula');
   assert(afterMutation.lateRendered > 0, 'incrementally added math was not processed');
@@ -1150,6 +1159,57 @@ For the depth-one basis, one has
     `FR2 double-rendered inside hidden original: katex=${afterMutation.b4Fr2HiddenKatex}, nested=${afterMutation.b4Fr2HiddenNested}`);
   assert(afterMutation.b4Fr3Blocks === 1 && afterMutation.b4Fr3CodeCount === 2,
     `FR3 corrupted <code>$HOME</code>/<code>$PATH</code>: blocks=${afterMutation.b4Fr3Blocks}, codes=${afterMutation.b4Fr3CodeCount}`);
+  assert(afterMutation.b4Fr4KatexCount >= 3 && afterMutation.b4Fr4CodeText === '$c$',
+    `FR4 crossing emphasis masked-code failed: katex=${afterMutation.b4Fr4KatexCount}, code=${afterMutation.b4Fr4CodeText}`);
+  assert(afterMutation.b4Fr5ProseEm === 'prose' && afterMutation.b4Fr5KatexCount === 1,
+    `FR5 dropped prose <em> next to rescued math: em=${afterMutation.b4Fr5ProseEm}, katex=${afterMutation.b4Fr5KatexCount}`);
+  assert(afterMutation.b4Fr6cKatexCount === 2 && afterMutation.b4Fr6cStrongText === 'bold',
+    `FR6c crossing strong lost markup: katex=${afterMutation.b4Fr6cKatexCount}, strong=${afterMutation.b4Fr6cStrongText}`);
+
+  const fr6abCheck = await page.evaluate(() => {
+    const dbg = globalThis.ELMMathFixerRepair._debug;
+    const flat = dbg.flattenSplitInlineMath('$5\n + $$y\n+ z$$ and $a\n+ b$');
+    const src = '$5 $$y^2$$';
+    const ranges = dbg.getMathBodyRanges(src);
+    return {
+      flat,
+      rangeCount: ranges.length,
+      rangeSlice: ranges.length === 1 ? src.slice(ranges[0].start, ranges[0].end) : null
+    };
+  });
+  assert(
+    fr6abCheck.flat === '$5\n + $$y\n+ z$$ and $a + b$' &&
+    fr6abCheck.rangeCount === 1 &&
+    fr6abCheck.rangeSlice === 'y^2',
+    `FR6a/b boundary check failed: ${JSON.stringify(fr6abCheck)}`
+  );
+
+  // MM6b/c/d/e: dimension row-breaks, CD env, depth-aware \\{...\\}, >=4 \\ before EOL, bounded command cache.
+  const mm6Check = await page.evaluate(() => {
+    const mc = globalThis.ELMMathFixerCore;
+    const allowRowDim = mc.isSafeMixedTextMath('$\\begin{aligned} a \\\\[6pt] b \\end{aligned}$') === true &&
+      mc.isSafeMixedTextMath('$a \\\\[6pt] b$') === true;
+    const rejectQuadDim = mc.isSafeMixedTextMath('$a \\\\\\\\[6pt] b$') === false;
+    const cdOk = mc.isSafeMixedTextMath('$$\\begin{CD} A @>>> B \\\\ C @= D \\end{CD}$$') === true &&
+      mc.isSafeMixedTextMath('$$\\begin{darray}{cc} a & b \\\\ c & d \\end{darray}$$') === true;
+    const nestedSet = mc.normalizePairedEscapedSetBraces('$\\\\{x, \\\\{y\\\\}\\\\}$');
+    const codeHalf = mc.normalizeCodeBlockLatexLayer('a \\\\\\\\\nb');
+    const codeKeepDouble = mc.normalizeCodeBlockLatexLayer('a \\\\\nb');
+    const katexCmd = mc.normalizeEscapedLatexText('$\\text{a}$');
+    for (let k = 0; k < 530; k++) {
+      mc.normalizeEscapedLatexText(`$\\\\notacmd${k} + x$`);
+    }
+    const cacheStats = mc.getCacheStats();
+    return { allowRowDim, rejectQuadDim, cdOk, nestedSet, codeHalf, codeKeepDouble, katexCmd, cacheStats };
+  });
+  assert(
+    mm6Check.allowRowDim && mm6Check.rejectQuadDim && mm6Check.cdOk &&
+    mm6Check.nestedSet === '$\\{x, \\{y\\}\\}$' &&
+    mm6Check.codeHalf === 'a \\\\\nb' &&
+    mm6Check.codeKeepDouble === 'a \\\\\nb' &&
+    mm6Check.cacheStats.knownCommands <= mm6Check.cacheStats.limit,
+    `MM6b/c/d/e check failed: ${JSON.stringify(mm6Check)}`
+  );
 
   const settleCatchUp = await page.evaluate(async () => {
     const section = document.createElement('section');
@@ -1268,12 +1328,15 @@ For the depth-one basis, one has
     mixedStrongText: document.querySelector('#mixed-valid-and-mispaired > strong')?.textContent,
     unknownOriginal: document.querySelectorAll('#mispaired-native-unknown .katex').length,
     unknownRescuedText: document.querySelectorAll('#mispaired-native-unknown .elm-math-rescued-text').length,
+    mixedEmphasisRestoredEm: document.querySelectorAll('#mixed-emphasis-inline em').length,
+    mixedCrossingRestoredEm: document.querySelectorAll('#mixed-emphasis-crossing em').length,
+    b4Fr5RestoredEm: document.querySelectorAll('#b4-fr5 em').length,
     setextHeadingVisible: getComputedStyle(document.querySelector('#setext-case > h1')).display !== 'none',
     splitMarkerUlVisible: getComputedStyle(document.querySelector('#split-marker-case > ul')).display !== 'none',
     splitMarkerUlClass: document.querySelector('#split-marker-case > ul')?.className
   }));
   assert(restored.blocks === 0 && restored.wrappers === 0 && restored.codeHosts === 0 && restored.boundarySpacers === 0 && restored.localChains === 0 && restored.nativeBraceRepairs === 0,
-    'turning Fixer off did not restore the original DOM');
+    `turning Fixer off did not restore the original DOM: ${JSON.stringify({ blocks: restored.blocks, wrappers: restored.wrappers, codeHosts: restored.codeHosts, boundarySpacers: restored.boundarySpacers, localChains: restored.localChains, nativeBraceRepairs: restored.nativeBraceRepairs })}`);
   assert(restored.codeBlockEscapeRestored?.includes('\\\\frac') && restored.codeBlockEscapeUnescapedLeft === 0,
     'turning Fixer off did not restore the escaped code block content');
   assert(restored.codeBlockMixedRestored?.includes('\\\\frac') && restored.codeBlockMixedUnescapedLeft === 0,
@@ -1293,6 +1356,8 @@ For the depth-one basis, one has
     'turning Fixer off did not restore multiple local mismatches and bold markup');
   assert(restored.mixedOriginal === 1 && restored.mixedRescuedText === 0 && restored.mixedStrongText === '$w=-1$',
     'turning Fixer off did not restore mixed valid and mispaired inline math');
+  assert(restored.mixedEmphasisRestoredEm === 1 && restored.mixedCrossingRestoredEm === 1 && restored.b4Fr5RestoredEm === 2,
+    `FR5 did not restore original <em> nodes on toggle off: inline=${restored.mixedEmphasisRestoredEm}, crossing=${restored.mixedCrossingRestoredEm}, b4=${restored.b4Fr5RestoredEm}`);
   assert(restored.unknownOriginal === 1 && restored.unknownRescuedText === 0,
     'turning Fixer off did not restore an undefined-command local repair');
   assert(restored.nativeBraceOriginal === 'S=\\\\{(\\mathfrak{p})\\\\}',

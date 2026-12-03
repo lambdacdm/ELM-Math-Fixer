@@ -115,6 +115,7 @@
         const restoreStart = nowMs();
         restoreEverything();
         noteOffRestore(nowMs() - restoreStart);
+        if (effectiveRoots.length > 0) UI.refreshOpenDevViews?.();
         return;
       }
 
@@ -526,7 +527,9 @@
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
                   if (status === 'rendered') anyWorkDone = true;
-                  entry.engine = 'gaps';
+                  entry.engine = status === 'stamped' && container.dataset.fullEngine
+                    ? container.dataset.fullEngine
+                    : 'gaps';
                 } else if (status === 'rendered-partial') {
                   anyWorkDone = true;
                   processContainer(container, null);

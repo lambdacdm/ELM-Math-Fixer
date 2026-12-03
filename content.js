@@ -196,6 +196,7 @@
       scrollWatch?.stop?.();
       return;
     }
+    const verifyUrl = options.url || location.href;
     const baseline = readScrollerTops(saved);
     const runtime = globalThis.ELMMathFixerRuntime;
     const runSettled = runtime?.runWhenScanSettled;
@@ -203,7 +204,7 @@
       ? options.restoreFn
       : () => MATH_REPAIR.restoreScrollAnchor?.(saved);
     const verify = () => {
-      if (clickToken !== toggleScrollToken) {
+      if (clickToken !== toggleScrollToken || location.href !== verifyUrl) {
         scrollWatch?.stop?.();
         return;
       }
@@ -224,10 +225,14 @@
       options.onSettled?.();
     };
     const withFonts = () => {
+      if (clickToken !== toggleScrollToken || location.href !== verifyUrl) {
+        scrollWatch?.stop?.();
+        return;
+      }
       const fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
       const timeout = new Promise((resolve) => setTimeout(resolve, FONTS_READY_TIMEOUT_MS));
       Promise.race([fontsReady, timeout]).then(() => {
-        if (clickToken !== toggleScrollToken) {
+        if (clickToken !== toggleScrollToken || location.href !== verifyUrl) {
           scrollWatch?.stop?.();
           return;
         }
@@ -1011,6 +1016,7 @@
     clearUserScrollWatcher();
     MATH_REPAIR.cancelPendingRestores?.();
     const clickToken = ++toggleScrollToken;
+    const toggleUrl = location.href;
     const wasEnabled = isFixerEnabled();
     const fromKey = wasEnabled ? 'on' : 'off';
     const toKey = enabled ? 'on' : 'off';
@@ -1043,7 +1049,7 @@
     // During active streaming the content work waits for quiet (silent
     // gate, no UI change); the state flip above is already instant.
     const doApplyRepairs = () => {
-      if (clickToken !== toggleScrollToken) {
+      if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
         scrollWatch.stop();
         return;
       }
@@ -1064,7 +1070,7 @@
         return;
       }
       requestAnimationFrame(() => {
-        if (clickToken !== toggleScrollToken) {
+        if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
           scrollWatch.stop();
           return;
         }
@@ -1078,6 +1084,7 @@
         const hasTarget = Boolean(saved || targetMemorySnapshot);
         if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
         const verifyOpts = {
+          url: toggleUrl,
           restoreFn: () => applyTargetPosition(saved),
           onSettled: () => recordToggleMemory(toKey, saved),
           hasMemoryTarget: Boolean(targetMemorySnapshot)
@@ -1086,7 +1093,7 @@
         if (maybePromise && typeof maybePromise.then === 'function') {
           maybePromise.then(() => {
             refreshOpenDevViews();
-            if (clickToken !== toggleScrollToken) {
+            if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
               scrollWatch.stop();
               return;
             }
@@ -1103,7 +1110,7 @@
             applyTargetPosition(saved);
             recordToggleMemory(toKey, saved);
             requestAnimationFrame(() => {
-              if (clickToken !== toggleScrollToken) {
+              if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
                 scrollWatch.stop();
                 return;
               }
@@ -1124,7 +1131,7 @@
         }
         refreshOpenDevViews();
         if (hasTarget) requestAnimationFrame(() => {
-          if (clickToken !== toggleScrollToken) {
+          if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
             scrollWatch.stop();
             return;
           }
@@ -1141,7 +1148,7 @@
       });
     };
     const doRestoreOriginal = () => {
-      if (clickToken !== toggleScrollToken) {
+      if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
         scrollWatch.stop();
         return;
       }
@@ -1192,6 +1199,7 @@
       const saved = MATH_REPAIR.captureScrollAnchor?.();
       if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
       const verifyOpts = {
+        url: toggleUrl,
         restoreFn: () => applyTargetPosition(saved),
         onSettled: () => recordToggleMemory(toKey, saved),
         hasMemoryTarget: Boolean(targetMemorySnapshot)
@@ -1201,7 +1209,7 @@
         applyScrollerSnapshot(targetMemorySnapshot);
         recordToggleMemory(toKey, saved);
         requestAnimationFrame(() => {
-          if (clickToken !== toggleScrollToken) {
+          if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
             scrollWatch.stop();
             return;
           }
@@ -1220,7 +1228,7 @@
         preserveScroll: Boolean(saved),
         savedScroll: saved,
         onComplete: () => {
-          if (clickToken !== toggleScrollToken) {
+          if (clickToken !== toggleScrollToken || location.href !== toggleUrl) {
             scrollWatch.stop();
             return;
           }
@@ -1954,9 +1962,6 @@
     if (!btn) return;
     const workspace = document.getElementById(WORKSPACE_ID);
     const isOpen = Boolean(workspace && !workspace.hidden);
-    if (btn.classList.contains('elm-mf-sidebar-active') !== isOpen) {
-      btn.classList.toggle('elm-mf-sidebar-active', isOpen);
-    }
     if (isOpen) {
       if (btn.getAttribute('aria-current') !== 'page') btn.setAttribute('aria-current', 'page');
     } else if (btn.hasAttribute('aria-current')) {
@@ -2094,20 +2099,26 @@
     btn.type = 'button';
     btn.textContent = label;
     let resetTimer = null;
+    let clickToken = 0;
     btn.addEventListener('click', async () => {
+      const myToken = ++clickToken;
       clearTimeout(resetTimer);
+      resetTimer = null;
       try {
         await copyText(getText());
+        if (myToken !== clickToken) return;
         btn.textContent = 'Copied';
       } catch (error) {
+        if (myToken !== clickToken) return;
         warn('failed to copy text:', error);
         btn.textContent = 'Copy failed';
-      } finally {
-        resetTimer = window.setTimeout(() => {
-          resetTimer = null;
-          btn.textContent = label;
-        }, 1600);
       }
+      clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        if (myToken !== clickToken) return;
+        resetTimer = null;
+        btn.textContent = label;
+      }, 1600);
     });
     return btn;
   }
@@ -2155,6 +2166,7 @@
     userCheck.type = 'checkbox';
     userCheck.checked = s.userCopyButton;
     userCheck.dataset.setting = 'userCopyButton';
+    userCheck.setAttribute('aria-label', 'Enable User Prompt Copy Button');
     userCheck.addEventListener('change', () => {
       SETTINGS?.updateSettings?.({ userCopyButton: userCheck.checked });
       notifySettingsChanged(false);
@@ -2198,6 +2210,7 @@
     copyCheck.type = 'checkbox';
     copyCheck.checked = s.selectionCopyTex;
     copyCheck.dataset.setting = 'selectionCopyTex';
+    copyCheck.setAttribute('aria-label', 'Enable Selection LaTeX Copy');
     copyCheck.addEventListener('change', () => {
       SETTINGS?.updateSettings?.({ selectionCopyTex: copyCheck.checked });
       notifySettingsChanged(false);
@@ -2409,6 +2422,7 @@
             if (!alreadyInSource && parsed.macros.length < maxMacros) {
               const prefix = textarea.value.trim() ? `${textarea.value.replace(/\s+$/, '')}\n` : '';
               textarea.value = `${prefix}\\newcommand{${demo.name}}{${demo.expansion}}`;
+              syncDemoChipStates(panel, SETTINGS.parsePreambleToMacros(textarea.value).macros, SETTINGS);
               const statusBox = panel.querySelector('.elm-mf-macro-source-status');
               if (statusBox) {
                 statusBox.replaceChildren(
@@ -2464,6 +2478,9 @@
       textarea.spellcheck = false;
       textarea.placeholder = '% Example:\n\\newcommand{\\PL}{\\mathrm{PL}}\n\\newcommand{\\abs}[1]{\\left|#1\\right|}\n\\DeclareMathOperator{\\Spec}{Spec}';
       textarea.value = SETTINGS.formatMacrosAsPreamble(SETTINGS.getMacros());
+      textarea.addEventListener('input', () => {
+        syncDemoChipStates(panel, SETTINGS.parsePreambleToMacros(textarea.value).macros, SETTINGS);
+      });
       bodyContainer.appendChild(textarea);
 
       const statusBox = devEl('div', 'elm-mf-macro-source-status');
@@ -2487,11 +2504,15 @@
         const diag = SETTINGS.getMacroDiagnostics();
         updateMacroSummaryPill(summaryEl, diag);
         // Update chip disabled states without discarding the user's status message.
-        syncDemoChipStates(panel, parsed.macros, SETTINGS);
+        syncDemoChipStates(panel, macroDrafts, SETTINGS);
         notifySettingsChanged(beforeRev !== afterRev);
         const invalidItems = diag.items.filter((item) => !item.valid);
         statusBox.appendChild(devEl('div', 'elm-mf-macro-ok',
           `Applied ${diag.valid} active macro${diag.valid === 1 ? '' : 's'}.`));
+        if (parsed.macros.length > maxMacros) {
+          statusBox.appendChild(devEl('div', 'elm-mf-macro-error',
+            `Only the first ${maxMacros} macros were saved (${parsed.macros.length - maxMacros} extra ignored).`));
+        }
         invalidItems.forEach((item) => {
           statusBox.appendChild(devEl('div', 'elm-mf-macro-error',
             `${item.name || '(empty)'}: ${item.error || 'Invalid macro'}`));
@@ -3146,16 +3167,19 @@
 
     const rescanButton = devEl('button', 'elm-mf-copy', 'Force page rescan');
     rescanButton.type = 'button';
+    let rescanTimer = null;
     rescanButton.addEventListener('click', () => {
       try {
         globalThis.ELMMathFixerRuntime?.scan?.([document], true, { rawForce: true, explicitRescan: true });
       } catch (error) {
         warn('dev rescan failed:', error);
       }
+      clearTimeout(rescanTimer);
       rescanButton.textContent = 'Scanning...';
-      window.setTimeout(() => {
+      rescanTimer = window.setTimeout(() => {
+        rescanTimer = null;
         rescanButton.textContent = 'Force page rescan';
-        onRefresh();
+        if (rescanButton.isConnected) onRefresh();
       }, 600);
     });
     actions.appendChild(rescanButton);
@@ -3623,7 +3647,12 @@
     topbar.appendChild(devEl('div', 'elm-mf-help',
       'In-memory diagnostics (same live data as Alt+click on the top-bar Fixer switch). JSON includes chat identifiers and short previews; review before sharing.'));
     const body = devEl('div', 'elm-mf-devbody elm-mf-dev-dashboard');
-    const actions = buildDiagnosticsActions(() => renderDiagnosticsDashboard(body, { compact: false }));
+    const actions = buildDiagnosticsActions(() => {
+      const workspace = document.getElementById(WORKSPACE_ID);
+      if (body.isConnected && workspace && !workspace.hidden && workspaceActiveTab === 'developer') {
+        renderDiagnosticsDashboard(body, { compact: false });
+      }
+    });
     topbar.appendChild(actions);
     panel.appendChild(topbar);
     panel.appendChild(body);
@@ -4082,7 +4111,7 @@
     const body = document.createElement('div');
     body.className = 'elm-mf-devbody elm-mf-dev-dashboard elm-mf-dev-compact';
     const actions = buildDiagnosticsActions(() => {
-      if (!panel.hidden) renderDevPanel(panel);
+      if (panel.isConnected && !panel.hidden) renderDevPanel(panel);
     });
     // Actions first: the diagnostic body can grow taller than the viewport
     // (the panel scrolls), so the buttons stay reachable without scrolling.
@@ -4156,6 +4185,20 @@
     }
     refreshOpenDevViews();
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => {
+      if (!Array.isArray(macroDrafts) || (!macroDraftsDirty && macroSaveTimer === null)) return;
+      clearTimeout(macroSaveTimer);
+      macroSaveTimer = null;
+      macroDraftsDirty = false;
+      try {
+        globalThis.ELMMathFixerSettings?.setMacros?.(macroDrafts);
+      } catch {
+        // Best-effort draft save on pagehide without DOM rerender.
+      }
+    });
+  }
 
   log('UI module loaded');
 })();

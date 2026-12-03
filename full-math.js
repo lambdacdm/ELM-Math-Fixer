@@ -223,14 +223,83 @@
     return parts;
   }
 
+  function isBlockBoundaryLine(line) {
+    if (/^[ \t]*$/.test(line)) return true;
+    if (/^[ \t]{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
+    if (/^[ \t]{0,3}>/.test(line)) return true;
+    if (/^[ \t]{0,3}(?:[-*+]|\d+[.)])\s/.test(line)) return true;
+    if (/^[ \t]{0,3}(?:`{3,}|~{3,})/.test(line)) return true;
+    if (/^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/.test(line)) return true;
+    if (/^[ \t]{0,3}\|/.test(line)) return true;
+    return false;
+  }
+
+  function isInsideUnclosedMathPrefix(prefix) {
+    let inDoubleDollar = false;
+    let inBracket = false;
+    let inParen = false;
+    let inSingleDollar = false;
+    for (let i = 0; i < prefix.length; i++) {
+      const ch = prefix[i];
+      if (ch === '\\') {
+        const next = prefix[i + 1];
+        if (!inDoubleDollar && !inSingleDollar && !inBracket && !inParen) {
+          if (next === '[') { inBracket = true; i++; continue; }
+          if (next === '(') { inParen = true; i++; continue; }
+        } else if (inBracket && next === ']') {
+          inBracket = false; i++; continue;
+        } else if (inParen && next === ')') {
+          inParen = false; i++; continue;
+        }
+        i++;
+        continue;
+      }
+      if (inBracket || inParen) continue;
+      if (ch === '$') {
+        if (prefix[i + 1] === '$' && !inSingleDollar) {
+          inDoubleDollar = !inDoubleDollar;
+          i++;
+          continue;
+        }
+        if (!inDoubleDollar) {
+          if (!inSingleDollar) {
+            // Currency-like `$5 ` at opener without math characters should not trigger LaTeX quote un-masking.
+            if (/^\d[\d.,]*\s/.test(prefix.slice(i + 1))) continue;
+            inSingleDollar = true;
+          } else {
+            inSingleDollar = false;
+          }
+        }
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        inSingleDollar = false;
+      }
+    }
+    return inDoubleDollar || inBracket || inParen || inSingleDollar;
+  }
+
   function maskInlineCode(text) {
     const str = String(text || '');
     const out = [];
+    let recentPara = '';
+    const appendOut = (chunk) => {
+      out.push(chunk);
+      const breakIdx = chunk.lastIndexOf('\n');
+      if (breakIdx !== -1 && chunk.includes('\n\n')) {
+        recentPara = chunk.slice(chunk.lastIndexOf('\n\n') + 2);
+      } else {
+        recentPara += chunk;
+        if (recentPara.includes('\n\n')) {
+          recentPara = recentPara.slice(recentPara.lastIndexOf('\n\n') + 2);
+        }
+      }
+    };
     let i = 0;
     while (i < str.length) {
       const ch = str[i];
       if (ch === '\\' && i + 1 < str.length && str[i + 1] !== '\n' && str[i + 1] !== '\r') {
-        out.push(ch, str[i + 1]);
+        appendOut(ch + str[i + 1]);
         i += 2;
         continue;
       }
@@ -239,7 +308,17 @@
         while (str[i + n] === '`') n++;
         let close = -1;
         let j = i + n;
-        while (j < str.length && str[j] !== '\n' && str[j] !== '\r') {
+        while (j < str.length) {
+          if (str[j] === '\r' || str[j] === '\n') {
+            const nlStep = (str[j] === '\r' && str[j + 1] === '\n') ? 2 : 1;
+            const nextStart = j + nlStep;
+            let lineEnd = str.indexOf('\n', nextStart);
+            if (lineEnd === -1) lineEnd = str.length;
+            const nextLine = str.slice(nextStart, lineEnd).replace(/\r$/, '');
+            if (isBlockBoundaryLine(nextLine)) break;
+            j = nextStart;
+            continue;
+          }
           if (str[j] === '`') {
             let m = 1;
             while (str[j + m] === '`') m++;
@@ -253,15 +332,25 @@
           j++;
         }
         if (close !== -1) {
-          out.push(' '.repeat(close + n - i));
+          const inner = str.slice(i + n, close);
+          if (
+            n === 2 &&
+            /''/.test(inner) &&
+            isInsideUnclosedMathPrefix(recentPara)
+          ) {
+            appendOut('``');
+            i += 2;
+            continue;
+          }
+          appendOut(str.slice(i, close + n).replace(/[^\r\n]/g, ' '));
           i = close + n;
           continue;
         }
-        out.push('`'.repeat(n));
+        appendOut('`'.repeat(n));
         i += n;
         continue;
       }
-      out.push(ch);
+      appendOut(ch);
       i++;
     }
     return out.join('');
@@ -287,7 +376,7 @@
   function scanMathInText(text, baseOffset) {
     const base = baseOffset || 0;
     const masked = maskInlineCode(text);
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     const items = [];
     let cursor = 0;
     let match;
@@ -340,8 +429,9 @@
       if (display && body.includes('\n')) {
         const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
         const linePrefix = text.slice(lineStart, match.index);
-        if (/^\s*(?:>\s?)+$/.test(linePrefix)) {
-          body = body.split(/\r?\n/).map((line) => line.replace(/^\s*(?:>\s?)+/, '')).join('\n');
+        const quoteDepth = countQuotePrefix(linePrefix);
+        if (quoteDepth > 0 && /^\s*(?:>\s?)+$/.test(linePrefix)) {
+          body = body.split(/\r?\n/).map((line) => stripQuotePrefix(line, quoteDepth)).join('\n');
           original = segment.startsWith('$$') ? `$$${body}$$` : `\\[${body}\\]`;
         }
       }
@@ -618,6 +708,14 @@
     return el?.closest?.(CROSS_BLOCK_SELECTOR) || null;
   }
 
+  function isBlockElementNode(node) {
+    return Boolean(
+      node &&
+      node.nodeType === 1 &&
+      node.matches?.('p, div, ul, ol, li, blockquote, pre, table, hr, h1, h2, h3, h4, h5, h6')
+    );
+  }
+
   function restoreHolderNode(holder) {
     if (!holder) return;
     const parent = holder.parentNode;
@@ -625,31 +723,37 @@
       holder.remove();
       return;
     }
-    if (holder.dataset?.crossBlock === '1' && holder.parentElement?.matches?.(CROSS_BLOCK_SELECTOR)) {
-      const startBlock = holder.parentElement;
-      const tailBlock = startBlock.nextElementSibling;
-      const firstEl = holder.firstElementChild;
-      if (firstEl && firstEl === holder.firstChild && firstEl.tagName === startBlock.tagName) {
-        while (firstEl.firstChild) parent.insertBefore(firstEl.firstChild, holder);
-        firstEl.remove();
-      }
-      const lastEl = holder.lastElementChild;
-      if (lastEl && lastEl === holder.lastChild && tailBlock && lastEl.tagName === tailBlock.tagName) {
-        while (lastEl.lastChild) tailBlock.insertBefore(lastEl.lastChild, tailBlock.firstChild);
-        lastEl.remove();
-      }
-      const blockParent = startBlock.parentNode;
-      const insertAnchor = tailBlock || startBlock.nextSibling;
-      while (holder.firstChild) {
-        const node = holder.firstChild;
-        if (node.nodeType === 1 && blockParent && startBlock.matches('p, h1, h2, h3, h4, h5, h6')) {
-          blockParent.insertBefore(node, insertAnchor);
-        } else {
-          parent.insertBefore(node, holder);
+    if (holder.dataset?.crossBlock === '1') {
+      const startBlock = holder.parentElement?.closest?.(CROSS_BLOCK_SELECTOR);
+      if (startBlock) {
+        const tailBlock = startBlock.nextElementSibling;
+        const firstEl = holder.firstElementChild;
+        if (firstEl && firstEl === holder.firstChild && firstEl.tagName === startBlock.tagName) {
+          while (firstEl.firstChild) parent.insertBefore(firstEl.firstChild, holder);
+          firstEl.remove();
         }
+        const lastEl = holder.lastElementChild;
+        if (lastEl && lastEl === holder.lastChild && tailBlock && lastEl.tagName === tailBlock.tagName) {
+          while (lastEl.lastChild) tailBlock.insertBefore(lastEl.lastChild, tailBlock.firstChild);
+          lastEl.remove();
+        }
+        const blockParent = startBlock.parentNode;
+        const insertAnchor = tailBlock || startBlock.nextSibling;
+        while (holder.firstChild) {
+          const node = holder.firstChild;
+          if (
+            isBlockElementNode(node) &&
+            blockParent &&
+            (holder.parentElement !== startBlock || startBlock.matches('p, h1, h2, h3, h4, h5, h6'))
+          ) {
+            blockParent.insertBefore(node, insertAnchor);
+          } else {
+            parent.insertBefore(node, holder);
+          }
+        }
+        holder.remove();
+        return;
       }
-      holder.remove();
-      return;
     }
     while (holder.firstChild) parent.insertBefore(holder.firstChild, holder);
     holder.remove();
@@ -857,6 +961,7 @@
       return 'no-anchors';
     }
     container.dataset.fullGen = cacheKey;
+    container.dataset.fullEngine = 'gaps';
     return 'rendered';
   }
 
@@ -894,6 +999,10 @@
     return kept;
   }
 
+  function stripTrailingNewlines(value) {
+    return String(value || '').replace(/[\r\n]+$/, '');
+  }
+
   // Match raw fences to live <pre> blocks (stripped equality: whitespace and
   // backslash doubling ignored). Matches double as code landmarks so math gaps
   // never span across code, and as the basis for text-only code correction.
@@ -912,10 +1021,11 @@
     pres.forEach((pre) => {
       const codeEl = pre.querySelector?.('code') || pre;
       const current = codeEl.textContent || '';
+      const trimmedCurrent = stripTrailingNewlines(current);
       for (const fence of candidates) {
         if (used.has(fence.fenceIndex)) continue;
         if (
-          current === fence.body ||
+          trimmedCurrent === stripTrailingNewlines(fence.body) ||
           (current.includes('\\') && strippedCode(current) === strippedCode(fence.body))
         ) {
           const itemIndex = byFence.get(fence.fenceIndex);
@@ -937,7 +1047,7 @@
       const code = pre.querySelector?.('code') || pre;
       if (code.dataset.fullCodeOriginal) return;
       const current = code.textContent || '';
-      if (current === fence.body) return;
+      if (stripTrailingNewlines(current) === stripTrailingNewlines(fence.body)) return;
       code.dataset.fullCodeOriginal = current;
       code.dataset.fullCodeFixed = '1';
       code.textContent = fence.body;
@@ -961,6 +1071,7 @@
       delete el.dataset.fullCodeFixed;
     });
     delete container.dataset.fullGen;
+    delete container.dataset.fullEngine;
     container.normalize?.();
   }
 
@@ -979,8 +1090,9 @@
       delete el.dataset.fullCodeOriginal;
       delete el.dataset.fullCodeFixed;
     });
-    scope.querySelectorAll('[data-full-gen]').forEach((el) => {
+    scope.querySelectorAll('[data-full-gen], [data-full-engine]').forEach((el) => {
       if (el.dataset && 'fullGen' in el.dataset) delete el.dataset.fullGen;
+      if (el.dataset && 'fullEngine' in el.dataset) delete el.dataset.fullEngine;
     });
     scope.normalize?.();
   }
@@ -988,7 +1100,7 @@
   function processContainerFull(container, raw, cacheKey) {
     if (!container?.isConnected) return 'skipped';
     const key = cacheKey || 'full';
-    if (container.dataset.fullGen === key) return 'stamped';
+    if (container.dataset.fullGen === key && container.dataset.fullEngine !== 'doc') return 'stamped';
     restoreContainerFull(container);
     try {
       globalThis.ELMMathFixerRepair?.restoreContainerRescuedMath?.(container);
@@ -999,6 +1111,7 @@
     const mathItems = items.filter((item) => item.kind === 'math');
     if (mathItems.length === 0 && fences.length === 0) {
       container.dataset.fullGen = key;
+      container.dataset.fullEngine = 'gaps-no-op';
       return 'no-math';
     }
     const codeMatches = matchCodeBlocks(container, fences, items);
@@ -1032,6 +1145,7 @@
     }
     if (good.length === 0) {
       container.dataset.fullGen = key;
+      container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
       return codeFixed > 0 ? 'rendered' : 'no-math';
     }
     const mathBetween = (fromItem, toItem) =>
@@ -1094,10 +1208,12 @@
     if (needsNormalize) container.normalize?.();
     if (mathItems.length === 0) {
       container.dataset.fullGen = key;
+      container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
       return codeFixed > 0 ? 'rendered' : 'no-math';
     }
     if (renderedAny) {
       container.dataset.fullGen = key;
+      container.dataset.fullEngine = skippedMathGap ? 'gaps-partial' : 'gaps';
       return skippedMathGap ? 'rendered-partial' : 'rendered';
     }
     restoreContainerFull(container);

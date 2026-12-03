@@ -403,6 +403,50 @@ check(
     mm5Html.includes('<a href="https://a.com">https://a.com</a>，<a href="https://b.com">https://b.com</a>'),
     `MM5 merged adjacent autolinks: ${mm5Html}`
   );
+
+  // Batch 4B: MM4 (indented code with $x$ stays code while indented $$x$$ still renders),
+  // MM2 (multiline inline code with $x$ resolves literally), MM8a (/\evil.com blocked),
+  // MM8c (spaced HR, indented ---, table terminated by quote/HR, tight list display math, list heading).
+  const mm4CodeHtml = doc.renderDocHtml('    const v = $x_1$;\n\n    $$y_1^2$$');
+  assert(
+    mm4CodeHtml.includes('<pre><code>const v = $x_1$;</code></pre>') &&
+    mm4CodeHtml.includes('class="katex-display"'),
+    `MM4 broke indented inline/display distinction: ${mm4CodeHtml}`
+  );
+
+  const mm2CodeHtml = doc.renderDocHtml('Use `first\n$x_1$` here.');
+  assert(
+    mm2CodeHtml.includes('<code>first\n$x_1$</code>') && !mm2CodeHtml.includes('<span class="katex">'),
+    `MM2 did not resolve multiline code token literally: ${mm2CodeHtml}`
+  );
+
+  assert(!doc.renderDocHtml('[bad](/\\evil.com)').includes('<a '), 'MM8a allowed /\\ protocol-relative URL');
+
+  const mm8cHrHtml = doc.renderDocHtml('Para\n\n* * *\n\n    ---');
+  assert(
+    mm8cHrHtml.includes('<hr>') && mm8cHrHtml.includes('<pre><code>---</code></pre>'),
+    `MM8c spaced HR or indented --- failed: ${mm8cHrHtml}`
+  );
+
+  const mm8cTableHtml = doc.renderDocHtml('| A | B |\n| - | - |\n| 1 | 2 |\n> quoted | tail');
+  assert(
+    mm8cTableHtml.includes('</table><blockquote><p>quoted | tail</p></blockquote>'),
+    `MM8c table swallowed following blockquote: ${mm8cTableHtml}`
+  );
+
+  const mm8cTightListHtml = doc.renderDocHtml('- **Text $$x^2$$ more**');
+  assert(
+    !mm8cTightListHtml.includes('<p>') &&
+    mm8cTightListHtml.includes('<li><strong>Text </strong><div>') &&
+    mm8cTightListHtml.includes('</div><strong> more</strong></li>'),
+    `MM8c tight list display math failed: ${mm8cTightListHtml}`
+  );
+
+  const mm8cListHeadingHtml = doc.renderDocHtml('- Item\n  ### Sub');
+  assert(
+    mm8cListHeadingHtml.includes('<h3>Sub</h3>'),
+    `MM8c sub-heading inside list item failed: ${mm8cListHeadingHtml}`
+  );
   passed++;
 }
 

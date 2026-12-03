@@ -193,6 +193,17 @@
       .trim();
   }
 
+  function hasUnescapedPercent(str) {
+    const text = String(str || '');
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] !== '%') continue;
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && text[j] === '\\'; j--) backslashes++;
+      if (backslashes % 2 === 0) return true;
+    }
+    return false;
+  }
+
   function sanitizeMacroEntry(rawEntry) {
     const obj = rawEntry && typeof rawEntry === 'object' ? rawEntry : {};
     return {
@@ -227,6 +238,9 @@
       } else if (entry.expansion.length > MAX_MACRO_EXPANSION_LENGTH) {
         valid = false;
         error = `Expansion exceeds ${MAX_MACRO_EXPANSION_LENGTH} characters`;
+      } else if (hasUnescapedPercent(entry.expansion)) {
+        valid = false;
+        error = 'Unescaped % in macro expansion acts as a LaTeX comment (use \\% for a literal percent)';
       } else if (entry.enabled) {
         if (seenEnabled.has(entry.name)) {
           valid = false;

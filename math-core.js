@@ -3,11 +3,12 @@
 
   const MULTILINE_MATH_ENVIRONMENTS = new Set([
     'align', 'aligned', 'alignedat', 'alignat', 'array', 'bmatrix', 'Bmatrix',
-    'cases', 'dcases', 'drcases', 'flalign', 'gather', 'gathered', 'matrix',
-    'multline', 'pmatrix', 'rcases', 'smallmatrix', 'split', 'subarray',
-    'Vmatrix', 'vmatrix'
+    'cases', 'CD', 'darray', 'dcases', 'drcases', 'flalign', 'gather',
+    'gathered', 'matrix', 'multline', 'pmatrix', 'rcases', 'smallmatrix',
+    'split', 'subarray', 'Vmatrix', 'vmatrix'
   ]);
   const MULTILINE_IMPLYING_COMMANDS = new Set(['substack']);
+  const ROW_BREAK_DIMEN_RE = /^\[[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[ \t]*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu)[ \t]*\]/;
   const KNOWN_LATEX_COMMAND_CACHE = new Map();
   const VALIDATION_CACHE_LIMIT = 500;
   const VALIDATION_CACHE = new Map();
@@ -96,11 +97,20 @@
   function isKnownLatexCommand(command) {
     if (Object.prototype.hasOwnProperty.call(getUserMacros(), '\\' + command)) return true;
     if (!globalThis.katex?.renderToString) return false;
-    if (KNOWN_LATEX_COMMAND_CACHE.has(command)) return KNOWN_LATEX_COMMAND_CACHE.get(command);
+    if (KNOWN_LATEX_COMMAND_CACHE.has(command)) {
+      const cached = KNOWN_LATEX_COMMAND_CACHE.get(command);
+      KNOWN_LATEX_COMMAND_CACHE.delete(command);
+      KNOWN_LATEX_COMMAND_CACHE.set(command, cached);
+      return cached;
+    }
     const result = validateLatex(`\\${command}`, { strict: 'ignore' });
     const known = result.ok ||
       Boolean(result.error && !String(result.error.message).includes('Undefined control sequence'));
     KNOWN_LATEX_COMMAND_CACHE.set(command, known);
+    if (KNOWN_LATEX_COMMAND_CACHE.size > VALIDATION_CACHE_LIMIT) {
+      const firstKey = KNOWN_LATEX_COMMAND_CACHE.keys().next().value;
+      KNOWN_LATEX_COMMAND_CACHE.delete(firstKey);
+    }
     return known;
   }
 
@@ -120,11 +130,37 @@
   }
 
   function normalizePairedEscapedSetBraces(source) {
-    return source.replace(
-      /(?<!\\)\\{2}\{([\s\S]*?)(?<!\\)\\{2}\}/g,
-      (match, body, offset) =>
-        isInsideMultilineEnvironmentAt(source, offset) ? match : `\\{${body}\\}`
-    );
+    const openStack = [];
+    const replaceAt = new Set();
+    let i = 0;
+    while (i < source.length) {
+      if (source[i] !== '\\') {
+        i++;
+        continue;
+      }
+      const start = i;
+      while (source[i] === '\\') i++;
+      const count = i - start;
+      const next = source[i];
+      if (count === 2 && (next === '{' || next === '}')) {
+        if (!isInsideMultilineEnvironmentAt(source, start)) {
+          if (next === '{') {
+            openStack.push(start);
+          } else if (openStack.length > 0) {
+            const openPos = openStack.pop();
+            replaceAt.add(openPos);
+            replaceAt.add(start);
+          }
+        }
+        i++;
+      }
+    }
+    if (replaceAt.size === 0) return source;
+    let out = '';
+    for (let k = 0; k < source.length; k++) {
+      if (!replaceAt.has(k)) out += source[k];
+    }
+    return out;
   }
 
   function isInsideUnescapedMultilineAt(source, position) {
@@ -236,6 +272,9 @@
       const runPattern = /\\{2,}(?=\S)/g;
       let run;
       while ((run = runPattern.exec(segment)) !== null) {
+        if (run[0].length === 2 && ROW_BREAK_DIMEN_RE.test(segment.slice(run.index + 2))) {
+          continue;
+        }
         const position = offset + run.index;
         const insideImplied = impliedIntervals.some(
           ([start, end]) => position >= start && position < end
@@ -293,7 +332,7 @@
   }
 
   function normalizeMathBackslashes(text) {
-    const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?:\\.|[^$\\\r\n])*?\$/g;
+    const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?:\\.|[^$\\\r\n])*?\$/g;
     return text.replace(pattern, (segment) => {
       if (/^\\{2,}[\[\(]/.test(segment)) {
         return normalizeDoubledDelimiterSegment(segment);
@@ -313,11 +352,9 @@
     return normalizeLatexBackslashes(normalizeMathBackslashes(text));
   }
 
-  const ROW_BREAK_DIMEN_RE = /^\[[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[ \t]*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu)[ \t]*\]/;
-
   function normalizeCodeBlockLatexLayer(text) {
     const impliedIntervals = collectMultilineImpliedIntervals(text);
-    return text.replace(
+    const commandsFixed = text.replace(
       /(?<!\\)((?:\\{2})+)(?=[A-Za-z\[\]\(\)\{\}])/g,
       (match, slashes, offset) => {
         if (slashes.length === 2) {
@@ -332,10 +369,14 @@
         return '\\'.repeat(slashes.length / 2);
       }
     );
+    return commandsFixed.replace(
+      /(?<!\\)((?:\\{2}){2,})(?=\s|$)/g,
+      (_, slashes) => '\\'.repeat(slashes.length / 2)
+    );
   }
 
   function normalizeMathDelimiterWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     return text.replace(pattern, (segment) => {
       const length = segment.startsWith('$$') ? 2 : 1;
       if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
@@ -346,7 +387,7 @@
   }
 
   function protectMathBoundaryWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
     const characters = text.split('');
     let match;
     while ((match = pattern.exec(text)) !== null) {
@@ -387,7 +428,7 @@
     }
 
     const result = (() => {
-      const pattern = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+      const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
       const ranges = [];
       let found = false;
       let match;
