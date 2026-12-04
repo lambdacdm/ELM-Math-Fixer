@@ -18,6 +18,17 @@
   const ROW_BREAK_DIMEN_RE = /^\[[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[ \t]*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu)[ \t]*\]/;
   const VALIDATION_CACHE_LIMIT = 500;
 
+  const MULTILINE_IMPLYING_PATTERNS = Array.from(MULTILINE_IMPLYING_COMMANDS).map((name) => ({
+    needle: `\\${name}{`,
+    pattern: new RegExp(`\\\\${name}\\{`, 'g')
+  }));
+  const MIXED_TEXT_MATH_RE = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
+  const DELIM_TRIM_MATH_RE = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
+  const BOUNDARY_WS_MATH_RE = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
+  const CMD_STICKY_RE = /[A-Za-z]+/y;
+  const ENV_ALL_RE = /\\(begin|end)\{([^{}]+)\}/g;
+  const ENV_UNESCAPED_RE = /(?<!\\)\\(begin|end)\{([^{}]+)\}/g;
+
   function createLruCache(limit) {
     const map = new Map();
     return {
@@ -34,6 +45,9 @@
           map.delete(map.keys().next().value);
         }
       },
+      clear() {
+        map.clear();
+      },
       get size() {
         return map.size;
       }
@@ -43,13 +57,29 @@
   const KNOWN_LATEX_COMMAND_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
   const VALIDATION_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
   const SEGMENT_VALIDATION_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
+  const LITERAL_VALIDATION_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
+  const STRICT_FN_IDS = new WeakMap();
+  let nextStrictFnId = 1;
+  let lastValidationMacroRev = -1;
+  let lastLiteralRenderFn = null;
+  let lastLiteralMacroRev = -1;
+  let lastLiteralMacroRef = null;
 
-  function getUserMacros() {
+  function getUserMacrosReadonly() {
     try {
-      return globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
+      const settings = globalThis.ELMMathFixerSettings;
+      if (!settings) return {};
+      if (typeof settings.getActiveMacroMapReadonly === 'function') {
+        return settings.getActiveMacroMapReadonly() || {};
+      }
+      return settings.getActiveMacroMap?.() || {};
     } catch {
       return {};
     }
+  }
+
+  function getUserMacros() {
+    return { ...getUserMacrosReadonly() };
   }
 
   function getMacroRevision() {
@@ -60,28 +90,32 @@
     }
   }
 
-  function validateLatex(source, options = {}) {
-    const renderer = globalThis.katex;
-    if (!renderer || typeof renderer.renderToString !== 'function') {
-      return { ok: false, error: null };
-    }
+  function runKatexValidation(renderer, source, options, macrosCopy) {
     try {
       // Validation only needs the success/failure boolean, which is decided at
       // parse time. Skipping the HTML tree build (output: 'mathml') is ~8x
       // faster and empirically throws identically across output modes.
-      const macros = { ...getUserMacros(), ...(options.macros || {}) };
       renderer.renderToString(source, {
         throwOnError: true,
         strict: 'error',
         output: 'mathml',
         maxExpand: 100,
         ...options,
-        macros
+        macros: macrosCopy
       });
       return { ok: true, error: null };
     } catch (error) {
       return { ok: false, error };
     }
+  }
+
+  function validateLatex(source, options = {}) {
+    const renderer = globalThis.katex;
+    if (!renderer || typeof renderer.renderToString !== 'function') {
+      return { ok: false, error: null };
+    }
+    const macros = { ...getUserMacrosReadonly(), ...(options.macros || {}) };
+    return runKatexValidation(renderer, source, options, macros);
   }
 
   function getUndefinedCommand(error) {
@@ -92,16 +126,98 @@
     return `\\mathord{\\backslash\\mathrm{${command.slice(1)}}}`;
   }
 
+  function isCacheableLiteralOptions(options, initialMacros) {
+    if (initialMacros && Object.keys(initialMacros).length > 0) return false;
+    if (!options) return true;
+    if (options.macros && Object.keys(options.macros).length > 0) return false;
+    for (const key in options) {
+      if (
+        Object.prototype.hasOwnProperty.call(options, key) &&
+        key !== 'displayMode' &&
+        key !== 'strict' &&
+        key !== 'maxExpand'
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function getStrictCacheId(strict) {
+    if (strict === undefined) return 'u';
+    if (typeof strict === 'function') {
+      let id = STRICT_FN_IDS.get(strict);
+      if (!id) {
+        id = nextStrictFnId++;
+        STRICT_FN_IDS.set(strict, id);
+      }
+      return `f:${id}`;
+    }
+    return `v:${String(strict)}`;
+  }
+
   function validateWithLiteralUnknownCommands(source, options = {}, initialMacros = {}) {
-    const macros = { ...getUserMacros(), ...(options.macros || {}), ...initialMacros };
+    const renderer = globalThis.katex;
+    const renderFn = typeof renderer?.renderToString === 'function' ? renderer.renderToString : null;
+    const settings = globalThis.ELMMathFixerSettings;
+    const readonlyMap = getUserMacrosReadonly();
+    const canCache = Boolean(
+      renderFn &&
+      (!settings || typeof settings.getActiveMacroMapReadonly === 'function') &&
+      isCacheableLiteralOptions(options, initialMacros)
+    );
+    let cacheKey = null;
+    if (canCache) {
+      const macroRev = getMacroRevision();
+      if (
+        renderFn !== lastLiteralRenderFn ||
+        macroRev !== lastLiteralMacroRev ||
+        readonlyMap !== lastLiteralMacroRef
+      ) {
+        LITERAL_VALIDATION_CACHE.clear();
+        lastLiteralRenderFn = renderFn;
+        lastLiteralMacroRev = macroRev;
+        lastLiteralMacroRef = readonlyMap;
+      }
+      const displayKey = options?.displayMode ? '1' : '0';
+      const maxExpandKey = options?.maxExpand !== undefined ? String(options.maxExpand) : '100';
+      cacheKey = `${displayKey}\u0000${getStrictCacheId(options?.strict)}\u0000${maxExpandKey}\u0000${source}`;
+      const hit = LITERAL_VALIDATION_CACHE.get(cacheKey);
+      if (hit !== undefined) {
+        return {
+          ok: hit.ok,
+          macros: { ...hit.macros },
+          ...(hit.ok ? {} : { error: hit.error })
+        };
+      }
+    }
+
+    const macros = { ...readonlyMap, ...(options.macros || {}), ...initialMacros };
+    if (!renderFn) {
+      return { ok: false, macros, error: null };
+    }
     for (let attempt = 0; attempt < 16; attempt++) {
-      const result = validateLatex(source, { maxExpand: 100, ...options, macros });
-      if (result.ok) return { ok: true, macros };
+      const result = runKatexValidation(renderer, source, { maxExpand: 100, ...options }, { ...macros });
+      if (result.ok) {
+        if (cacheKey !== null) {
+          LITERAL_VALIDATION_CACHE.set(cacheKey, { ok: true, macros: { ...macros }, error: null });
+        }
+        return { ok: true, macros };
+      }
       const command = getUndefinedCommand(result.error);
-      if (!command || macros[command]) return { ok: false, macros, error: result.error };
+      if (!command || macros[command]) {
+        if (cacheKey !== null) {
+          LITERAL_VALIDATION_CACHE.set(cacheKey, { ok: false, macros: { ...macros }, error: result.error });
+        }
+        return { ok: false, macros, error: result.error };
+      }
       macros[command] = literalUnknownCommandMacro(command);
     }
-    return { ok: false, macros, error: new Error('too many undefined control sequences') };
+    const overflowErr = new Error('too many undefined control sequences');
+    if (cacheKey !== null) {
+      LITERAL_VALIDATION_CACHE.set(cacheKey, { ok: false, macros: { ...macros }, error: overflowErr });
+    }
+    return { ok: false, macros, error: overflowErr };
   }
 
   function isMultilineMathEnvironment(name) {
@@ -109,41 +225,73 @@
   }
 
   function isKnownLatexCommand(command) {
-    if (Object.prototype.hasOwnProperty.call(getUserMacros(), '\\' + command)) return true;
+    const full = '\\' + command;
+    const settings = globalThis.ELMMathFixerSettings;
+    if (settings && typeof settings.hasActiveMacro === 'function') {
+      if (settings.hasActiveMacro(full)) return true;
+    } else if (Object.prototype.hasOwnProperty.call(getUserMacrosReadonly(), full)) {
+      return true;
+    }
     if (!globalThis.katex?.renderToString) return false;
     const cached = KNOWN_LATEX_COMMAND_CACHE.get(command);
     if (cached !== undefined) return cached;
-    const result = validateLatex(`\\${command}`, { strict: 'ignore' });
+    const result = validateLatex(full, { strict: 'ignore' });
     const known = result.ok ||
       Boolean(result.error && !String(result.error.message).includes('Undefined control sequence'));
     KNOWN_LATEX_COMMAND_CACHE.set(command, known);
     return known;
   }
 
-  function isInsideMultilineEnvironmentAt(source, position, unescapedOnly = false) {
-    const pattern = unescapedOnly
-      ? /(?<!\\)\\(begin|end)\{([^{}]+)\}/g
-      : /\\(begin|end)\{([^{}]+)\}/g;
+  function collectMultilineEnvIntervals(source, unescapedOnly = false) {
+    const pattern = unescapedOnly ? ENV_UNESCAPED_RE : ENV_ALL_RE;
+    pattern.lastIndex = 0;
+    const intervals = [];
     const stack = [];
+    let multilineDepth = 0;
+    let intervalStart = 0;
     let match;
-    while ((match = pattern.exec(source)) !== null && match.index < position) {
-      const [, command, name] = match;
-      if (command === 'begin') stack.push(name);
-      else {
+    while ((match = pattern.exec(source)) !== null) {
+      const command = match[1];
+      const name = match[2];
+      if (command === 'begin') {
+        stack.push(name);
+        if (isMultilineMathEnvironment(name)) {
+          if (multilineDepth === 0) intervalStart = match.index + 1;
+          multilineDepth++;
+        }
+      } else {
         const index = stack.lastIndexOf(name);
-        if (index !== -1) stack.splice(index, 1);
+        if (index !== -1) {
+          const removed = stack.splice(index, 1)[0];
+          if (isMultilineMathEnvironment(removed)) {
+            multilineDepth--;
+            if (multilineDepth === 0) {
+              intervals.push([intervalStart, match.index + 1]);
+            }
+          }
+        }
       }
     }
-    return stack.some(isMultilineMathEnvironment);
+    if (multilineDepth > 0) {
+      intervals.push([intervalStart, source.length + 1]);
+    }
+    return intervals;
   }
 
   function isInsideIntervals(intervals, offset) {
-    return intervals.some(([start, end]) => offset >= start && offset < end);
+    for (let i = 0; i < intervals.length; i++) {
+      const pair = intervals[i];
+      if (offset < pair[0]) return false;
+      if (offset < pair[1]) return true;
+    }
+    return false;
   }
 
   function normalizePairedEscapedSetBraces(source) {
+    if (!source || !source.includes('\\\\')) return source;
     const openStack = [];
     const replaceAt = new Set();
+    let envIntervals = null;
     let i = 0;
     while (i < source.length) {
       if (source[i] !== '\\') {
@@ -155,7 +303,8 @@
       const count = i - start;
       const next = source[i];
       if (count === 2 && (next === '{' || next === '}')) {
-        if (!isInsideMultilineEnvironmentAt(source, start, false)) {
+        if (envIntervals === null) envIntervals = collectMultilineEnvIntervals(source, false);
+        if (!isInsideIntervals(envIntervals, start)) {
           if (next === '{') {
             openStack.push(start);
           } else if (openStack.length > 0) {
@@ -176,12 +325,15 @@
   }
 
   function normalizeLatexBackslashes(source) {
+    if (!source || !source.includes('\\\\')) return source;
     const impliedIntervals = collectMultilineImpliedIntervals(source);
+    let envIntervals = null;
     const commands = source.replace(
       /(?<!\\)\\{2}(?=([A-Za-z]+))/g,
       (slashes, command, offset) => {
+        if (envIntervals === null) envIntervals = collectMultilineEnvIntervals(source, true);
         if (
-          isInsideMultilineEnvironmentAt(source, offset, true) ||
+          isInsideIntervals(envIntervals, offset) ||
           isInsideIntervals(impliedIntervals, offset)
         ) {
           return slashes;
@@ -193,6 +345,7 @@
   }
 
   function unwrapEscapedLatexLayer(source, options = {}) {
+    if (!source || !source.includes('\\\\')) return source;
     const runs = [];
     let knownCommands = 0;
     for (let i = 0; i < source.length;) {
@@ -202,8 +355,9 @@
       const length = i - start;
       runs.push({ start, length });
       if (length === 2) {
-        const command = source.slice(i).match(/^([A-Za-z]+)/)?.[1];
-        if (command && isKnownLatexCommand(command)) knownCommands++;
+        CMD_STICKY_RE.lastIndex = i;
+        const cmdMatch = CMD_STICKY_RE.exec(source);
+        if (cmdMatch && isKnownLatexCommand(cmdMatch[0])) knownCommands++;
       }
     }
     if (runs.length < 3 || knownCommands < 3 || runs.some((run) => run.length % 2 !== 0)) {
@@ -227,8 +381,10 @@
 
   function collectMultilineImpliedIntervals(source) {
     const intervals = [];
-    for (const name of MULTILINE_IMPLYING_COMMANDS) {
-      const pattern = new RegExp(`\\\\${name}\\{`, 'g');
+    for (let p = 0; p < MULTILINE_IMPLYING_PATTERNS.length; p++) {
+      const { needle, pattern } = MULTILINE_IMPLYING_PATTERNS[p];
+      if (!source.includes(needle)) continue;
+      pattern.lastIndex = 0;
       let match;
       while ((match = pattern.exec(source)) !== null) {
         let depth = 1;
@@ -245,11 +401,12 @@
         if (depth === 0) intervals.push([match.index, index]);
       }
     }
-    intervals.sort((a, b) => a[0] - b[0]);
+    if (intervals.length > 1) intervals.sort((a, b) => a[0] - b[0]);
     return intervals;
   }
 
   function hasUnresolvedDoubledBackslash(source) {
+    if (!source || !source.includes('\\\\')) return false;
     const pattern = /\\+(begin|end)\{([^{}]+)\}/g;
     const stack = [];
     let cursor = 0;
@@ -316,8 +473,10 @@
   }
 
   function normalizeMathBackslashes(text) {
+    if (!text || !text.includes('\\\\')) return text;
     const pattern = /\\{2,}\[[\s\S]*?\\{2,}\]|\\{2,}\([\s\S]*?\\{2,}\)|\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?:\\.|[^$\\\r\n])*?\$/g;
     return text.replace(pattern, (segment) => {
+      if (!segment.includes('\\\\')) return segment;
       if (/^\\{2,}[\[\(]/.test(segment)) {
         return normalizeDoubledDelimiterSegment(segment);
       }
@@ -333,18 +492,22 @@
   }
 
   function normalizeEscapedLatexText(text) {
+    if (!text || !text.includes('\\\\')) return text;
     return normalizeLatexBackslashes(normalizeMathBackslashes(text));
   }
 
   function normalizeCodeBlockLatexLayer(text) {
+    if (!text || !text.includes('\\\\')) return text;
     const impliedIntervals = collectMultilineImpliedIntervals(text);
+    let envIntervals = null;
     const commandsFixed = text.replace(
       /(?<!\\)((?:\\{2})+)(?=[A-Za-z\[\]\(\)\{\}])/g,
       (match, slashes, offset) => {
         if (slashes.length === 2) {
+          if (envIntervals === null) envIntervals = collectMultilineEnvIntervals(text, true);
           if (
             ROW_BREAK_DIMEN_RE.test(text.slice(offset + 2)) ||
-            isInsideMultilineEnvironmentAt(text, offset, true) ||
+            isInsideIntervals(envIntervals, offset) ||
             isInsideIntervals(impliedIntervals, offset)
           ) {
             return match;
@@ -359,25 +522,39 @@
     );
   }
 
+  function hasPotentialMathDelimiter(text) {
+    return typeof text === 'string' && (text.includes('$') || text.includes('\\(') || text.includes('\\['));
+  }
+
   function normalizeMathDelimiterWhitespace(text) {
-    const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
-    return text.replace(pattern, (segment) => {
+    if (!hasPotentialMathDelimiter(text)) return text;
+    DELIM_TRIM_MATH_RE.lastIndex = 0;
+    return text.replace(DELIM_TRIM_MATH_RE, (segment) => {
       const length = segment.startsWith('$') && !segment.startsWith('$$') ? 1 : 2;
       return `${segment.slice(0, length)}${safeTrimMathBody(segment.slice(length, -length))}${segment.slice(-length)}`;
     });
   }
 
   function protectMathBoundaryWhitespace(text) {
-    const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
-    const characters = text.split('');
+    if (!hasPotentialMathDelimiter(text)) return text;
+    BOUNDARY_WS_MATH_RE.lastIndex = 0;
+    let characters = null;
     let match;
-    while ((match = pattern.exec(text)) !== null) {
+    while ((match = BOUNDARY_WS_MATH_RE.exec(text)) !== null) {
       const before = match.index - 1;
       const after = match.index + match[0].length;
-      if (before >= 0 && /[ \t]/.test(characters[before])) characters[before] = '\u00a0';
-      if (after < characters.length && /[ \t]/.test(characters[after])) characters[after] = '\u00a0';
+      const bChar = before >= 0 ? (characters ? characters[before] : text[before]) : '';
+      const aChar = after < text.length ? (characters ? characters[after] : text[after]) : '';
+      if (bChar === ' ' || bChar === '\t') {
+        if (!characters) characters = text.split('');
+        characters[before] = '\u00a0';
+      }
+      if (aChar === ' ' || aChar === '\t') {
+        if (!characters) characters = text.split('');
+        characters[after] = '\u00a0';
+      }
     }
-    return characters.join('');
+    return characters ? characters.join('') : text;
   }
 
   function isEscapedAt(text, index) {
@@ -397,19 +574,25 @@
   }
 
   function isSafeMixedTextMath(text, options = {}) {
+    if (!hasPotentialMathDelimiter(text)) return false;
     if (!globalThis.katex?.renderToString) return false;
     const { allowUndefinedCommands = false } = options;
     const macroRev = getMacroRevision();
+    if (macroRev !== lastValidationMacroRev) {
+      VALIDATION_CACHE.clear();
+      SEGMENT_VALIDATION_CACHE.clear();
+      lastValidationMacroRev = macroRev;
+    }
     const cacheKey = `${macroRev}\u0000${text}\u0000${allowUndefinedCommands ? '1' : '0'}`;
     const cachedResult = VALIDATION_CACHE.get(cacheKey);
     if (cachedResult !== undefined) return cachedResult;
 
     const result = (() => {
-      const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
+      MIXED_TEXT_MATH_RE.lastIndex = 0;
       const ranges = [];
       let found = false;
       let match;
-      while ((match = pattern.exec(text)) !== null) {
+      while ((match = MIXED_TEXT_MATH_RE.exec(text)) !== null) {
         const segment = match[0];
         const closing = match.index + segment.length - 1;
         const singleDollar = segment.startsWith('$') && !segment.startsWith('$$');
@@ -458,19 +641,44 @@
     }
   }
 
+  function isSimpleSelectorList(selector) {
+    const parts = selector.split(',');
+    for (let i = 0; i < parts.length; i++) {
+      if (/[\s>+~]/.test(parts[i].trim())) return false;
+    }
+    return true;
+  }
+
+  function collectTextExcludingWalker(el, selector) {
+    const chunks = [];
+    const visit = (node) => {
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        const type = child.nodeType;
+        if (type === 3 || type === 4) {
+          if (child.nodeValue) chunks.push(child.nodeValue);
+        } else if (type === 1) {
+          if (typeof child.matches === 'function' && child.matches(selector)) continue;
+          visit(child);
+        }
+      }
+    };
+    visit(el);
+    return chunks.join('');
+  }
+
   function getTextExcluding(el, selector, options = {}) {
     if (!el) return '';
     const { rethrow = false, fallbackOnError } = options;
     try {
-      if (
-        selector &&
-        typeof el.cloneNode === 'function' &&
-        typeof el.querySelector === 'function' &&
-        el.querySelector(selector)
-      ) {
-        const clone = el.cloneNode(true);
-        clone.querySelectorAll?.(selector).forEach((node) => node.remove());
-        return clone.textContent || '';
+      if (selector && typeof el.querySelector === 'function' && el.querySelector(selector)) {
+        if ('firstChild' in el && isSimpleSelectorList(selector)) {
+          return collectTextExcludingWalker(el, selector);
+        }
+        if (typeof el.cloneNode === 'function') {
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll?.(selector).forEach((node) => node.remove());
+          return clone.textContent || '';
+        }
       }
       return el.textContent || '';
     } catch (error) {
@@ -480,6 +688,55 @@
   }
 
   function getPreviewText(el, selector = HIDDEN_BACKUP_SELECTOR, maxLen = 16) {
+    if (!el || maxLen === 0) return '';
+    if (
+      maxLen > 0 &&
+      'firstChild' in el &&
+      (!selector || (typeof el.querySelector === 'function' && isSimpleSelectorList(selector)))
+    ) {
+      try {
+        let out = '';
+        let pendingSpace = false;
+        let done = false;
+        const pushStr = (s) => {
+          for (let i = 0; i < s.length; i++) {
+            const ch = s[i];
+            if (/\s/.test(ch)) {
+              if (out.length > 0) pendingSpace = true;
+            } else {
+              if (pendingSpace) {
+                out += ' ';
+                pendingSpace = false;
+                if (out.length >= maxLen) {
+                  done = true;
+                  return;
+                }
+              }
+              out += ch;
+              if (out.length >= maxLen) {
+                done = true;
+                return;
+              }
+            }
+          }
+        };
+        const visit = (node) => {
+          for (let child = node.firstChild; child && !done; child = child.nextSibling) {
+            const type = child.nodeType;
+            if (type === 3 || type === 4) {
+              if (child.nodeValue) pushStr(child.nodeValue);
+            } else if (type === 1) {
+              if (selector && typeof child.matches === 'function' && child.matches(selector)) continue;
+              visit(child);
+            }
+          }
+        };
+        visit(el);
+        return out;
+      } catch {
+        return '';
+      }
+    }
     return String(getTextExcluding(el, selector, { fallbackOnError: '' }))
       .replace(/\s+/g, ' ')
       .trim()
@@ -555,7 +812,7 @@
       );
       if (normalized !== textNode.textContent) textNode.textContent = normalized;
     });
-    const macros = getUserMacros();
+    const macros = getUserMacrosReadonly();
     globalThis.renderMathInElement(el, {
       delimiters: [
         { left: '$$', right: '$$', display: true },
@@ -587,6 +844,7 @@
     RAW_MATH_SEGMENT_SOURCE,
     MD_ESCAPE_RE,
     getUserMacros,
+    getUserMacrosReadonly,
     isConnectedSafe,
     getTextExcluding,
     getPreviewText,

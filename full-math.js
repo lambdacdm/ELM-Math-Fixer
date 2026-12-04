@@ -240,19 +240,13 @@
 
   function maskInlineCode(text) {
     const str = String(text || '');
+    if (!str.includes('`')) return str;
     const out = [];
-    let recentPara = '';
-    const appendOut = (chunk) => {
-      out.push(chunk);
-      recentPara += chunk;
-      const paraBreak = recentPara.lastIndexOf('\n\n');
-      if (paraBreak !== -1) recentPara = recentPara.slice(paraBreak + 2);
-    };
+    let plainStart = 0;
     let i = 0;
     while (i < str.length) {
       const ch = str[i];
       if (ch === '\\' && i + 1 < str.length && str[i + 1] !== '\n' && str[i + 1] !== '\r') {
-        appendOut(ch + str[i + 1]);
         i += 2;
         continue;
       }
@@ -286,26 +280,30 @@
         }
         if (close !== -1) {
           const inner = str.slice(i + n, close);
-          if (
-            n === 2 &&
-            /''/.test(inner) &&
-            isInsideUnclosedMathPrefix(recentPara)
-          ) {
-            appendOut('``');
-            i += 2;
-            continue;
+          if (n === 2 && inner.includes("''")) {
+            const prefix = out.length === 0
+              ? str.slice(0, i)
+              : out.join('') + str.slice(plainStart, i);
+            const pb = prefix.lastIndexOf('\n\n');
+            const recentPara = pb === -1 ? prefix : prefix.slice(pb + 2);
+            if (isInsideUnclosedMathPrefix(recentPara)) {
+              i += 2;
+              continue;
+            }
           }
-          appendOut(str.slice(i, close + n).replace(/[^\r\n]/g, ' '));
+          if (i > plainStart) out.push(str.slice(plainStart, i));
+          out.push(str.slice(i, close + n).replace(/[^\r\n]/g, ' '));
           i = close + n;
+          plainStart = i;
           continue;
         }
-        appendOut('`'.repeat(n));
         i += n;
         continue;
       }
-      appendOut(ch);
       i++;
     }
+    if (out.length === 0) return str;
+    if (plainStart < str.length) out.push(str.slice(plainStart));
     return out.join('');
   }
 
@@ -326,10 +324,13 @@
     return parens !== 0 || brackets !== 0;
   }
 
+  const SCAN_MATH_RE = new RegExp(CORE.MATH_SEGMENT_PATTERN_SOURCE, 'g');
+
   function scanMathInText(text, baseOffset) {
     const base = baseOffset || 0;
     const masked = maskInlineCode(text);
-    const pattern = new RegExp(CORE.MATH_SEGMENT_PATTERN_SOURCE, 'g');
+    const pattern = SCAN_MATH_RE;
+    pattern.lastIndex = 0;
     const items = [];
     let cursor = 0;
     let match;
@@ -436,16 +437,17 @@
     const chunks = [];
     let virtualLength = 0;
     const virtualToken = [];
+    if (container.closest?.(IGNORED_CLOSEST) || container.closest?.('.katex, .katex-display')) {
+      return { tokens, codeSpans, virtual: '', virtualToken, doc };
+    }
+    const startInPre = Boolean(container.closest?.('pre'));
     function pushText(value, tokenIndex) {
       chunks.push(value);
       for (let i = 0; i < value.length; i++) virtualToken.push(tokenIndex);
       virtualLength += value.length;
     }
-    function visit(node) {
+    function visit(node, inPre) {
       if (node.nodeType === 3) {
-        const parent = node.parentElement;
-        if (parent?.closest?.(IGNORED_CLOSEST)) return;
-        if (parent?.closest?.('.katex, .katex-display')) return;
         const value = node.nodeValue || '';
         if (!value) return;
         const tokenIndex = tokens.length;
@@ -456,10 +458,7 @@
       if (node.nodeType !== 1) return;
       const el = node;
       if (el.matches?.(IGNORED_CLOSEST)) return;
-      if (
-        el.matches?.('.katex, .katex-display') &&
-        !el.parentElement?.closest?.('.katex, .katex-display')
-      ) {
+      if (el.matches?.('.katex, .katex-display')) {
         const tokenIndex = tokens.length;
         tokens.push({ type: 'native', el, startVirtual: virtualLength, length: 1 });
         pushText('\u0001', tokenIndex);
@@ -467,13 +466,13 @@
       }
       // Outermost <pre> roots double as code landmarks so math gaps never
       // span across code blocks (which must keep code rendering).
-      const isCodeRoot = el.matches?.('pre') && !el.parentElement?.closest?.('pre');
+      const isCodeRoot = !inPre && (el.tagName?.toUpperCase?.() === 'PRE' || el.matches?.('pre'));
+      const nextInPre = inPre || isCodeRoot;
       const spanStart = virtualLength;
-      for (let child = el.firstChild; child; child = child.nextSibling) visit(child);
+      for (let child = el.firstChild; child; child = child.nextSibling) visit(child, nextInPre);
       if (isCodeRoot) codeSpans.push({ el, startVirtual: spanStart, endVirtual: virtualLength });
-      return;
     }
-    for (let child = container.firstChild; child; child = child.nextSibling) visit(child);
+    for (let child = container.firstChild; child; child = child.nextSibling) visit(child, startInPre);
     return { tokens, codeSpans, virtual: chunks.join(''), virtualToken, doc };
   }
 
@@ -481,11 +480,32 @@
     const chars = [];
     const map = [];
     for (let i = 0; i < virtual.length; i++) {
-      if (/\s/.test(virtual[i])) continue;
+      const c = virtual.charCodeAt(i);
+      if (c === 32 || (c >= 9 && c <= 13) || (c >= 160 && /\s/.test(virtual[i]))) continue;
       chars.push(virtual[i]);
       map.push(i);
     }
     return { text: chars.join(''), map };
+  }
+
+  function lowerBoundMap(map, target) {
+    let lo = 0;
+    let hi = map.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (map[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  function collectMathBetween(items, fromItem, toItem) {
+    const out = [];
+    for (let idx = fromItem + 1; idx < toItem; idx++) {
+      const item = items[idx];
+      if (item && item.kind === 'math') out.push(item);
+    }
+    return out;
   }
 
   const MIN_LOCAL_ANCHOR_COMPACT = 4;
@@ -504,10 +524,8 @@
     }
     if (internos.length === 0) return null;
     const { text, map } = compacted;
-    let vcStart = 0;
-    while (vcStart < map.length && map[vcStart] < gap.start) vcStart++;
-    let vcEnd = vcStart;
-    while (vcEnd < map.length && map[vcEnd] < gap.end) vcEnd++;
+    const vcStart = lowerBoundMap(map, gap.start);
+    const vcEnd = lowerBoundMap(map, gap.end);
     const bounds = [];
     let cursor = vcStart;
     for (const prosa of internos) {
@@ -527,9 +545,7 @@
       subGaps.push({
         start: prevEnd,
         end: endVirtual,
-        maths: gap.items.filter(
-          (item, itemIndex2) => item.kind === 'math' && itemIndex2 > prevItem && itemIndex2 < itemIndex
-        ),
+        maths: collectMathBetween(gap.items, prevItem, itemIndex),
         items: gap.items,
         fromItem: prevItem,
         toItem: itemIndex
@@ -540,9 +556,7 @@
     subGaps.push({
       start: prevEnd,
       end: gap.end,
-      maths: gap.items.filter(
-        (item, itemIndex2) => item.kind === 'math' && itemIndex2 > prevItem && itemIndex2 < gap.toItem
-      ),
+      maths: collectMathBetween(gap.items, prevItem, gap.toItem),
       items: gap.items,
       fromItem: prevItem,
       toItem: gap.toItem
@@ -637,11 +651,13 @@
     return range;
   }
 
-  function rangeTouchesCode(doc, startBoundary, endBoundary) {
+  function rangeTouchesCode(doc, startBoundary, endBoundary, hasCode = true) {
+    if (!hasCode) return false;
     try {
       if (boundaryElement(startBoundary)?.closest?.('pre, code') || boundaryElement(endBoundary)?.closest?.('pre, code')) {
         return true;
       }
+      if (startBoundary?.node && startBoundary.node === endBoundary?.node) return false;
       const probe = tempRangeFor(doc, startBoundary, endBoundary).cloneContents();
       if (probe.querySelector?.('pre, code')) return true;
     } catch {
@@ -806,8 +822,8 @@
   function hideEmptiedBlocks(container) {
     container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li').forEach((el) => {
       if (el.classList.contains(FULL_HIDDEN_CLASS)) return;
-      if (el.querySelector(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .katex, img, svg, video, audio, canvas, iframe, hr, input, object, embed, math`)) return;
       if ((el.textContent || '').trim()) return;
+      if (el.querySelector(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .katex, img, svg, video, audio, canvas, iframe, hr, input, object, embed, math`)) return;
       el.dataset.elmMathOriginalDisplay = el.style.display;
       el.classList.add(FULL_HIDDEN_CLASS);
       el.style.display = 'none';
@@ -835,7 +851,6 @@
     if (!renderAndVerifyMathNode(rendered, () => { rendered.remove(); restoreHolderNode(holder); })) {
       return false;
     }
-    hideEmptiedBlocks(container);
     return true;
   }
 
@@ -885,6 +900,14 @@
   function filterMonotonicAnchors(list) {
     if (!Array.isArray(list) || list.length <= 1) return list ? list.slice() : [];
     const n = list.length;
+    let alreadyMonotonic = true;
+    for (let i = 1; i < n; i++) {
+      if (!(list[i - 1].endVirtual <= list[i].startVirtual)) {
+        alreadyMonotonic = false;
+        break;
+      }
+    }
+    if (alreadyMonotonic) return list.slice();
     const dp = new Array(n).fill(1);
     const prev = new Array(n).fill(-1);
     let bestEnd = 0;
@@ -911,9 +934,17 @@
   // backslash doubling ignored). Matches double as code landmarks so math gaps
   // never span across code, and as the basis for text-only code correction.
   function matchCodeBlocks(container, fences, items) {
-    const candidates = (fences || [])
-      .map((fence, fenceIndex) => ({ ...fence, fenceIndex }))
-      .filter((fence) => Boolean(fence.body));
+    const candidates = [];
+    (fences || []).forEach((fence, fenceIndex) => {
+      if (fence && fence.body) {
+        candidates.push({
+          fenceIndex,
+          rawFence: { ...fence, fenceIndex },
+          trimmedBody: stripTrailingNewlines(fence.body),
+          strippedBody: null
+        });
+      }
+    });
     if (candidates.length === 0) return [];
     const pres = Array.from(container.querySelectorAll('pre')).filter(
       (el) => !el.closest?.(`.${FULL_ORIGINAL_CLASS}, .${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}`)
@@ -926,17 +957,22 @@
       const codeEl = pre.querySelector?.('code') || pre;
       const current = codeEl.textContent || '';
       const trimmedCurrent = stripTrailingNewlines(current);
-      for (const fence of candidates) {
-        if (used.has(fence.fenceIndex)) continue;
-        if (
-          trimmedCurrent === stripTrailingNewlines(fence.body) ||
-          (current.includes('\\') && strippedCode(current) === strippedCode(fence.body))
-        ) {
-          const itemIndex = byFence.get(fence.fenceIndex);
+      const hasBackslash = current.includes('\\');
+      let strippedCurrent = null;
+      for (const cand of candidates) {
+        if (used.has(cand.fenceIndex)) continue;
+        let matched = trimmedCurrent === cand.trimmedBody;
+        if (!matched && hasBackslash) {
+          if (strippedCurrent === null) strippedCurrent = strippedCode(current);
+          if (cand.strippedBody === null) cand.strippedBody = strippedCode(cand.rawFence.body);
+          matched = strippedCurrent === cand.strippedBody;
+        }
+        if (matched) {
+          const itemIndex = byFence.get(cand.fenceIndex);
           // Exact-equal and non-fixable blocks still landmark (split gaps)
           // even though they need no text fix.
-          if (itemIndex !== undefined) matches.push({ pre, fence, itemIndex });
-          used.add(fence.fenceIndex);
+          if (itemIndex !== undefined) matches.push({ pre, fence: cand.rawFence, itemIndex });
+          used.add(cand.fenceIndex);
           return;
         }
       }
@@ -1046,16 +1082,15 @@
       }
       return renderWholeContainerFallback(container, mathItems, key, items);
     }
-    const mathBetween = (fromItem, toItem) =>
-      items.filter((item, itemIndex) => item.kind === 'math' && itemIndex > fromItem && itemIndex < toItem);
     const makeGap = (start, end, fromItem, toItem) => ({
       start,
       end,
-      maths: mathBetween(fromItem, toItem),
+      maths: collectMathBetween(items, fromItem, toItem),
       items,
       fromItem,
       toItem
     });
+    const hasCodeEl = Boolean(container.closest?.('pre, code') || container.querySelector?.('pre, code'));
     let renderedAny = false;
     let skippedMathGap = false;
     let needsNormalize = false;
@@ -1077,7 +1112,7 @@
         return;
       }
       const bounds = gapBoundaries(model, gap.start, gap.end);
-      if (!bounds || rangeTouchesCode(model.doc, bounds.startBoundary, bounds.endBoundary)) {
+      if (!bounds || rangeTouchesCode(model.doc, bounds.startBoundary, bounds.endBoundary, hasCodeEl)) {
         skippedMathGap = true;
         return;
       }
@@ -1105,6 +1140,7 @@
     }
     if (needsNormalize) container.normalize?.();
     if (renderedAny) {
+      hideEmptiedBlocks(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = skippedMathGap ? 'gaps-partial' : 'gaps';
       return skippedMathGap ? 'rendered-partial' : 'rendered';

@@ -2034,8 +2034,33 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
       <section class="markdown" id="distribution-case">
         <p id="distribution-p">Let <span><span class="katex"><annotation encoding="application/x-tex">\\xi</annotation></span></span> be a primitive <span><span class="katex"><annotation encoding="application/x-tex">r</annotation></span></span>-th root of unity and put <span><span class="katex"><annotation encoding="application/x-tex">c=p^{n-1}</annotation></span></span>. The distribution relation gives $ \\operatorname{Li}<em>n^{\\mathfrak u}(\\xi)=c\\sum</em>{x^p=\\xi}\\operatorname{Li}_n^{\\mathfrak u}(x) $.</p>
       </section>
+      <section class="markdown" id="split-em-textnodes-case"></section>
     </main>
   </body></html>`);
+  await page.evaluate(() => {
+    const host = document.querySelector('#split-em-textnodes-case');
+    const bq = document.createElement('blockquote');
+    const p = document.createElement('p');
+    p.id = 'split-em-p';
+    const katex1 = document.createElement('span');
+    katex1.className = 'katex';
+    katex1.innerHTML = '<annotation encoding="application/x-tex">p\\notin S</annotation>';
+    p.appendChild(document.createTextNode('设 '));
+    p.appendChild(katex1);
+    p.appendChild(document.createTextNode(' 且 $$ \\mathcal G^{D}'));
+    p.appendChild(document.createTextNode(''));
+    const em1 = document.createElement('em');
+    em1.appendChild(document.createTextNode('{S\\cup\\{p\\}}'));
+    em1.appendChild(document.createTextNode('\\to \\mathcal G^{MT}'));
+    p.appendChild(em1);
+    p.appendChild(document.createTextNode('{\\mathbb Q,S}\\otimes\\mathbb Q_p $$ 且 $ b'));
+    const em2 = document.createElement('em');
+    em2.appendChild(document.createTextNode('p=(\\eta^{\\mathrm{ur}}'));
+    p.appendChild(em2);
+    p.appendChild(document.createTextNode('p)^{-1} $, 结束。'));
+    bq.appendChild(p);
+    host.appendChild(bq);
+  });
   await loadContentScripts(page);
   await page.waitForTimeout(900);
 
@@ -2045,6 +2070,9 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
     const propAnnotations = [...propRoot.querySelectorAll('annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
     const fullAnnotations = [...document.querySelectorAll('#full-katex-heal-case annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
     const distP = document.querySelector('#distribution-p');
+    const splitEmP = document.querySelector('#split-em-p');
+    const splitEmRescued = splitEmP.querySelectorAll('.elm-math-rescued-text').length;
+    const splitEmTex = [...splitEmP.querySelectorAll('.elm-math-rescued-text annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
     return {
       propChains,
       proseKept: (propRoot.textContent || '').includes('对应'),
@@ -2053,6 +2081,8 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
       distRescued: distP.querySelectorAll('.elm-math-rescued-text').length,
       distEm: distP.querySelectorAll(':scope em').length,
       distTex: [...distP.querySelectorAll('.elm-math-rescued-text annotation[encoding="application/x-tex"]')].map((n) => n.textContent || '').join('|'),
+      splitEmRescued,
+      splitEmTex,
       settledBefore: globalThis.ELMMathFixerRuntime.isScanSettled(),
       propSnapA: propRoot.innerHTML,
       fullSnapA: document.querySelector('#full-katex-heal-case').innerHTML
@@ -2067,6 +2097,12 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
     `full-katex proposition failed to heal: ${JSON.stringify(initial.fullAnnotations)}`);
   assert(initial.distRescued === 1 && initial.distEm === 0 && initial.distTex.includes('\\operatorname{Li}_n^{\\mathfrak u}(\\xi)=c\\sum_{x^p=\\xi}'),
     `distribution relation emphasis+subscript case failed: ${JSON.stringify(initial)}`);
+  assert(
+    initial.splitEmRescued >= 1 &&
+    initial.splitEmTex.some((t) => t.includes('_{S\\cup\\{p\\}}')) &&
+    initial.splitEmTex.some((t) => t.includes('_{\\mathbb Q,S}')),
+    `split-textnode emphasis formula failed on first ON pass: ${JSON.stringify({ splitEmRescued: initial.splitEmRescued, splitEmTex: initial.splitEmTex })}`
+  );
   assert(initial.settledBefore, 'runtime did not report settled after quiet period');
 
   // Second scan must remain byte-identical and settled.
@@ -2092,12 +2128,24 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
     };
   });
   const semA = await semanticSnapshot();
-  await page.evaluate(() => {
+  const splitOffCheck = await page.evaluate(() => {
+    let offState = null;
     globalThis.ELMMathFixerRuntime.runUnobserved(() => {
       globalThis.ELMMathFixerRepair.restoreAllRescuedMath();
+      const splitP = document.querySelector('#split-em-p');
+      offState = {
+        rescued: splitP.querySelectorAll('.elm-math-rescued-text').length,
+        emCount: splitP.querySelectorAll('em').length,
+        nativeKatex: splitP.querySelectorAll('.katex').length
+      };
       globalThis.ELMMathFixerRuntime.scan();
     });
+    return offState;
   });
+  assert(
+    splitOffCheck.rescued === 0 && splitOffCheck.emCount === 2 && splitOffCheck.nativeKatex === 1,
+    `restore did not cleanly restore split-em nodes: ${JSON.stringify(splitOffCheck)}`
+  );
   await page.waitForTimeout(600);
   const semC = await semanticSnapshot();
   assert(JSON.stringify(semA) === JSON.stringify(semC),

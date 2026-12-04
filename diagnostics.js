@@ -74,7 +74,8 @@
 
   const NON_FULLDOC_PATCH_SELECTOR =
     '.elm-math-full-rendered, .elm-math-full-block, .elm-math-rescued-block, .elm-math-rescued-wrapper, .elm-math-rescued-text, .elm-math-rescued-code-rendered, .elm-math-local-rendered, .elm-math-native-brace-repair';
-  const RED_KATEX_SELECTOR = '[style*="cc0000" i], [style*="rgb(204, 0, 0)"]';
+  const RED_KATEX_DESCENDANT_SELECTOR = '.katex [style*="cc0000" i], .katex [style*="rgb(204, 0, 0)"]';
+  const diagFullDocCache = new WeakMap();
 
   function isExcludedDiagNode(node) {
     return Boolean(
@@ -101,11 +102,25 @@
       katexErrorNodes += 1;
     });
 
+    const redRoots = new Set();
+    const redNodes = root.querySelectorAll(RED_KATEX_DESCENDANT_SELECTOR);
+    for (let i = 0; i < redNodes.length; i++) {
+      let outer = redNodes[i].closest?.('.katex');
+      while (outer && outer.parentElement) {
+        const next = outer.parentElement.closest?.('.katex');
+        if (!next || (root !== document && !root.contains(next))) break;
+        outer = next;
+      }
+      if (outer && (!skipExcluded || !isExcludedDiagNode(outer))) {
+        redRoots.add(outer);
+      }
+    }
+
     root.querySelectorAll('.katex').forEach((el) => {
       if (el.parentElement?.closest?.('.katex')) return;
       if (skipExcluded && isExcludedDiagNode(el)) return;
       katexCount += 1;
-      if (el.querySelector?.(RED_KATEX_SELECTOR)) redKatexNodes += 1;
+      if (redRoots.has(el)) redKatexNodes += 1;
       const tex = extractKatexTex(el).replace(/\s+/g, ' ').trim();
       texList.push(tex);
     });
@@ -136,7 +151,7 @@
     return unmatched;
   }
 
-  function analyzePageMathRepairs() {
+  function analyzePageMathRepairs(bypassCache = false) {
     const empty = {
       dom: { katexNodes: 0, fullDocContainers: 0, gapOrFastPatches: 0, remainingErrors: 0 },
       repairs: { total: 0, rescued: 0, errorsCleared: 0, rewritten: 0, repairedReplies: 0, remainingErrors: 0 },
@@ -180,19 +195,41 @@
         if (isExcludedDiagNode(fullDoc)) return;
         fullDocContainers += 1;
         const container = fullDoc.parentElement;
-        const origHolder = container?.querySelector?.(':scope > .elm-math-full-original') || null;
-        const after = countFormulaStats(fullDoc, false);
-        const before = origHolder
-          ? countFormulaStats(origHolder, false)
-          : { katexCount: 0, katexErrorNodes: 0, redKatexNodes: 0, errorCount: 0, texList: [] };
+        const fullGen = container?.dataset?.fullGen || '';
+        const childCount = container?.children?.length ?? -1;
+        const cached = !bypassCache && container && fullGen ? diagFullDocCache.get(container) : null;
 
-        const beforeTotal = before.katexCount + before.katexErrorNodes;
-        const afterTotal = after.katexCount + after.katexErrorNodes;
-        const rescued = Math.max(0, afterTotal - beforeTotal);
-        const errorsCleared = Math.max(0, before.errorCount - after.errorCount);
-        const redCleared = Math.max(0, before.redKatexNodes - after.redKatexNodes);
-        const unmatched = countUnmatchedTex(before.texList, after.texList);
-        const rewritten = Math.max(0, Math.min(after.katexCount, unmatched) - redCleared);
+        let rescued;
+        let errorsCleared;
+        let rewritten;
+        if (cached && cached.gen === fullGen && cached.childCount === childCount) {
+          rescued = cached.rescued;
+          errorsCleared = cached.errorsCleared;
+          rewritten = cached.rewritten;
+        } else {
+          const origHolder = container?.querySelector?.(':scope > .elm-math-full-original') || null;
+          const after = countFormulaStats(fullDoc, false);
+          const before = origHolder
+            ? countFormulaStats(origHolder, false)
+            : { katexCount: 0, katexErrorNodes: 0, redKatexNodes: 0, errorCount: 0, texList: [] };
+
+          const beforeTotal = before.katexCount + before.katexErrorNodes;
+          const afterTotal = after.katexCount + after.katexErrorNodes;
+          rescued = Math.max(0, afterTotal - beforeTotal);
+          errorsCleared = Math.max(0, before.errorCount - after.errorCount);
+          const redCleared = Math.max(0, before.redKatexNodes - after.redKatexNodes);
+          const unmatched = countUnmatchedTex(before.texList, after.texList);
+          rewritten = Math.max(0, Math.min(after.katexCount, unmatched) - redCleared);
+          if (container && fullGen) {
+            diagFullDocCache.set(container, {
+              gen: fullGen,
+              childCount,
+              rescued,
+              errorsCleared,
+              rewritten
+            });
+          }
+        }
 
         totalRescued += rescued;
         totalErrorsCleared += errorsCleared;
@@ -648,8 +685,8 @@
     const savedScrollTop = scroller ? scroller.scrollTop : 0;
     const savedBodyScrollTop = body.scrollTop;
 
-    const analysis = analyzePageMathRepairs();
-    const report = collectDevReport(analysis);
+    const analysis = options.snapshot?.analysis || analyzePageMathRepairs(options.bypassCache === true);
+    const report = options.snapshot?.report || collectDevReport(analysis);
     const frag = document.createDocumentFragment();
 
     const rep = report.repairs || { total: 0, rescued: 0, errorsCleared: 0, rewritten: 0, repairedReplies: 0, remainingErrors: 0 };
@@ -952,7 +989,7 @@
     const actions = buildDiagnosticsActions(() => {
       const workspace = document.getElementById(WORKSPACE_ID);
       if (body.isConnected && workspace && !workspace.hidden && (!isTabStillActive || isTabStillActive())) {
-        renderDiagnosticsDashboard(body, { compact: false });
+        renderDiagnosticsDashboard(body, { compact: false, bypassCache: true });
       }
     });
     topbar.appendChild(actions);
@@ -1059,7 +1096,7 @@
     const body = document.createElement('div');
     body.className = 'elm-mf-devbody elm-mf-dev-dashboard elm-mf-dev-compact';
     const actions = buildDiagnosticsActions(() => {
-      if (panel.isConnected && !panel.hidden) renderDevPanel(panel);
+      if (panel.isConnected && !panel.hidden) renderDevPanel(panel, { bypassCache: true });
     });
     // Actions first: the diagnostic body can grow taller than the viewport
     // (the panel scrolls), so the buttons stay reachable without scrolling.
@@ -1070,9 +1107,9 @@
     return panel;
   }
 
-  function renderDevPanel(panel) {
+  function renderDevPanel(panel, options = {}) {
     const body = panel.querySelector('.elm-mf-devbody');
-    if (body) renderDiagnosticsDashboard(body, { compact: true });
+    if (body) renderDiagnosticsDashboard(body, { compact: true, ...options });
   }
 
   function toggleDevPanel(force) {
@@ -1094,9 +1131,18 @@
   Object.assign(INTERNAL.diagnostics, {
     renderDiagnosticsDashboard,
     renderWorkspaceDeveloperTab,
-    refreshPopupIfOpen() {
+    isPopupOpen() {
       const devPanel = document.getElementById(DEV_PANEL_ID);
-      if (devPanel && !devPanel.hidden) renderDevPanel(devPanel);
+      return Boolean(devPanel && !devPanel.hidden);
+    },
+    createSharedSnapshot(bypassCache = false) {
+      const analysis = analyzePageMathRepairs(bypassCache);
+      const report = collectDevReport(analysis);
+      return { analysis, report };
+    },
+    refreshPopupIfOpen(snapshot = null) {
+      const devPanel = document.getElementById(DEV_PANEL_ID);
+      if (devPanel && !devPanel.hidden) renderDevPanel(devPanel, { snapshot });
     },
     repositionIfOpen() {
       const devPanel = document.getElementById(DEV_PANEL_ID);

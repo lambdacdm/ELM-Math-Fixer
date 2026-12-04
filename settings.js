@@ -38,14 +38,19 @@
   ]);
 
   const builtinCommandCache = new Map();
+  const macroProbeCache = new Map();
+  const MACRO_PROBE_CACHE_LIMIT = 500;
+  const MACRO_DEF_PRIMITIVE_RE = /\\(?:g?def|e?def|xdef|let|global|newcommand|renewcommand|providecommand)\b/;
   const listeners = new Set();
 
   let memoryStorageFallback = null;
   let cachedSettings = null;
   let cachedDiagnostics = null;
-  let cachedActiveMap = {};
+  let cachedActiveMap = Object.freeze({});
   let cachedActiveSignature = '';
   let macroRevision = 0;
+  let lastProbeKatexFn = null;
+  let lastValidatedKatexFn = undefined;
 
   function makeId() {
     return 'm_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -270,7 +275,12 @@
     }
 
     const katex = globalThis.katex;
-    if (katex && typeof katex.renderToString === 'function') {
+    const renderFn = katex && typeof katex.renderToString === 'function' ? katex.renderToString : null;
+    if (renderFn) {
+      if (renderFn !== lastProbeKatexFn) {
+        macroProbeCache.clear();
+        lastProbeKatexFn = renderFn;
+      }
       const probeMacro = (item, macrosMap) => {
         const args = item.argCount > 0 ? '{x}'.repeat(item.argCount) : '';
         try {
@@ -287,36 +297,106 @@
         }
       };
 
-      // Build active map of all structurally valid + non-cyclic enabled macros,
-      // then test each one independently; remove failures so one bad macro never
-      // breaks valid macros (nor causes indirect Undefined control sequence on others
-      // iteratively).
+      const directRefs = new Map();
       const candidateMap = {};
+      let builtinOverrideCount = 0;
+      let worklist = [];
       for (const item of preliminary) {
         if (item.enabled && item.valid) {
           candidateMap[item.name] = item.expansion;
+          directRefs.set(item, extractCommandRefs(item.expansion));
+          if (item.overridesBuiltin) builtinOverrideCount++;
+          worklist.push(item);
         }
       }
 
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const item of preliminary) {
+      const itemByName = new Map();
+      for (const item of worklist) itemByName.set(item.name, item);
+
+      const probeWithCache = (item) => {
+        if (builtinOverrideCount > 0) {
+          return probeMacro(item, { ...candidateMap, [item.name]: item.expansion });
+        }
+        // Fast transitive closure lookup via itemByName
+        const visited = new Set([item.name]);
+        const closure = { [item.name]: item.expansion };
+        const deps = [];
+        const queue = Array.from(directRefs.get(item) || extractCommandRefs(item.expansion));
+        let hasDefPrimitive = MACRO_DEF_PRIMITIVE_RE.test(item.expansion);
+        for (let q = 0; q < queue.length; q++) {
+          const ref = queue[q];
+          if (visited.has(ref)) continue;
+          visited.add(ref);
+          if (!Object.prototype.hasOwnProperty.call(candidateMap, ref)) continue;
+          const exp = candidateMap[ref];
+          closure[ref] = exp;
+          deps.push(`${ref}=${exp}`);
+          if (MACRO_DEF_PRIMITIVE_RE.test(exp)) hasDefPrimitive = true;
+          const refItem = itemByName.get(ref);
+          const subRefs = refItem ? directRefs.get(refItem) : null;
+          if (subRefs) {
+            for (const sub of subRefs) {
+              if (!visited.has(sub)) queue.push(sub);
+            }
+          }
+        }
+        if (hasDefPrimitive) {
+          return probeMacro(item, { ...candidateMap, [item.name]: item.expansion });
+        }
+        deps.sort();
+        const cacheKey = `${item.name}\u0000${item.argCount}\u0000${item.expansion}\u0000${deps.join('\u0001')}`;
+        if (macroProbeCache.has(cacheKey)) {
+          return macroProbeCache.get(cacheKey);
+        }
+        const err = probeMacro(item, closure);
+        if (macroProbeCache.size >= MACRO_PROBE_CACHE_LIMIT) macroProbeCache.clear();
+        macroProbeCache.set(cacheKey, err);
+        return err;
+      };
+
+      while (worklist.length > 0) {
+        const removedNames = new Set();
+        let removedBuiltinOverride = false;
+        for (const item of worklist) {
           if (!item.enabled || !item.valid) continue;
-          const err = probeMacro(item, { ...candidateMap });
+          const err = probeWithCache(item);
           if (err !== null) {
             item.valid = false;
             item.error = err;
             delete candidateMap[item.name];
-            changed = true;
+            itemByName.delete(item.name);
+            if (item.overridesBuiltin) {
+              builtinOverrideCount--;
+              removedBuiltinOverride = true;
+            }
+            removedNames.add(item.name);
           }
         }
+        if (removedNames.size === 0) break;
+        const nextWorklist = [];
+        for (const item of preliminary) {
+          if (!item.enabled || !item.valid) continue;
+          if (removedBuiltinOverride) {
+            nextWorklist.push(item);
+          } else {
+            const refs = directRefs.get(item);
+            if (refs) {
+              for (const removed of removedNames) {
+                if (refs.has(removed)) {
+                  nextWorklist.push(item);
+                  break;
+                }
+              }
+            }
+          }
+        }
+        worklist = nextWorklist;
       }
 
       // Also validate disabled macros individually so users see errors before enabling.
       for (const item of preliminary) {
         if (item.enabled || !item.valid) continue;
-        const err = probeMacro(item, { ...candidateMap, [item.name]: item.expansion });
+        const err = probeWithCache(item);
         if (err !== null) {
           item.valid = false;
           item.error = err;
@@ -356,7 +436,7 @@
 
   function writeRawStorage(settings) {
     const serialized = JSON.stringify(settings);
-    memoryStorageFallback = JSON.parse(serialized);
+    memoryStorageFallback = cloneSettings(settings);
     try {
       if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
         localStorage.setItem(STORAGE_KEY, serialized);
@@ -371,6 +451,7 @@
   }
 
   function recomputeDiagnostics(settings, bumpRevisionOnDiff) {
+    lastValidatedKatexFn = globalThis.katex?.renderToString || null;
     const items = validateMacros(settings.macros);
     const activeMap = {};
     let enabled = 0;
@@ -393,7 +474,7 @@
       macroRevision++;
     }
     cachedActiveSignature = sig;
-    cachedActiveMap = activeMap;
+    cachedActiveMap = Object.freeze(activeMap);
     cachedDiagnostics = {
       total: items.length,
       enabled,
@@ -409,13 +490,19 @@
     recomputeDiagnostics(cachedSettings, false);
   }
 
-  function cloneSettings(settings) {
+  function cloneGeneralSettings(settings) {
     return {
       userCopyButton: settings.userCopyButton,
       userCopyMode: settings.userCopyMode,
       selectionCopyTex: settings.selectionCopyTex,
       selectionCopyMode: settings.selectionCopyMode,
-      selectionCopyDelimiters: settings.selectionCopyDelimiters,
+      selectionCopyDelimiters: settings.selectionCopyDelimiters
+    };
+  }
+
+  function cloneSettings(settings) {
+    return {
+      ...cloneGeneralSettings(settings),
       macros: settings.macros.map((m) => ({ ...m }))
     };
   }
@@ -435,8 +522,14 @@
     return cloneSettings(cachedSettings);
   }
 
+  function getGeneralSettings() {
+    ensureLoaded();
+    return cloneGeneralSettings(cachedSettings);
+  }
+
   function updateSettings(patch) {
     ensureLoaded();
+    const hasMacrosPatch = Boolean(patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'macros'));
     const next = sanitizeSettings({
       ...cachedSettings,
       ...(patch && typeof patch === 'object' ? patch : {})
@@ -444,7 +537,10 @@
     const prevSig = cachedActiveSignature;
     cachedSettings = next;
     writeRawStorage(next);
-    recomputeDiagnostics(next, true);
+    const currentKatexFn = globalThis.katex?.renderToString || null;
+    if (hasMacrosPatch || cachedDiagnostics === null || lastValidatedKatexFn !== currentKatexFn) {
+      recomputeDiagnostics(next, true);
+    }
     const macrosChanged = cachedActiveSignature !== prevSig;
     notifyListeners({ macrosChanged });
     return cloneSettings(cachedSettings);
@@ -478,6 +574,16 @@
   function getActiveMacroMap() {
     ensureLoaded();
     return { ...cachedActiveMap };
+  }
+
+  function getActiveMacroMapReadonly() {
+    ensureLoaded();
+    return cachedActiveMap;
+  }
+
+  function hasActiveMacro(name) {
+    ensureLoaded();
+    return Object.prototype.hasOwnProperty.call(cachedActiveMap, name);
   }
 
   function getMacroRevision() {
@@ -568,13 +674,9 @@
     return null;
   }
 
-  function lineNumberAt(str, index) {
-    let line = 1;
-    for (let i = 0; i < index && i < str.length; i++) {
-      if (str[i] === '\n') line++;
-    }
-    return line;
-  }
+  const NEWCMD_STICKY_RE = /\\(?:newcommand|renewcommand|providecommand)\*?(?=[\s{\\])/y;
+  const OP_STICKY_RE = /\\DeclareMathOperator(\*?)(?=[\s{\\])/y;
+  const DEF_STICKY_RE = /\\(?:def|gdef)(?=[\s\\])/y;
 
   function braceBalanceDepth(str) {
     let depth = 0;
@@ -596,6 +698,14 @@
     const macros = [];
     const errors = [];
     let i = 0;
+    let lineCursor = 0;
+    let currentLine = 1 + lineOffset;
+    const lineAt = (idx) => {
+      while (lineCursor < idx && lineCursor < cleaned.length) {
+        if (cleaned[lineCursor++] === '\n') currentLine++;
+      }
+      return currentLine;
+    };
 
     const skipAfterError = (cursor, line, message) => {
       errors.push(`Line ${line}: ${message}`);
@@ -623,9 +733,9 @@
       i = skipSpaces(cleaned, i);
       if (i >= cleaned.length) break;
 
-      const rest = cleaned.slice(i);
-      const line = lineOffset + lineNumberAt(cleaned, i);
-      const newCmdMatch = rest.match(/^\\(?:newcommand|renewcommand|providecommand)\*?(?=[\s{\\])/);
+      const line = lineAt(i);
+      NEWCMD_STICKY_RE.lastIndex = i;
+      const newCmdMatch = NEWCMD_STICKY_RE.exec(cleaned);
       if (newCmdMatch) {
         i = parseCommandBody(
           newCmdMatch[0].length,
@@ -646,7 +756,8 @@
         continue;
       }
 
-      const opMatch = rest.match(/^\\DeclareMathOperator(\*?)(?=[\s{\\])/);
+      OP_STICKY_RE.lastIndex = i;
+      const opMatch = OP_STICKY_RE.exec(cleaned);
       if (opMatch) {
         const starred = opMatch[1] === '*';
         i = parseCommandBody(
@@ -659,7 +770,8 @@
         continue;
       }
 
-      const defMatch = rest.match(/^\\(?:def|gdef)(?=[\s\\])/);
+      DEF_STICKY_RE.lastIndex = i;
+      const defMatch = DEF_STICKY_RE.exec(cleaned);
       if (defMatch) {
         i = parseCommandBody(
           defMatch[0].length,
@@ -706,15 +818,15 @@
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
       if (/^\s*%/.test(line)) {
-        let normalReady = true;
-        if (normalLines.length > 0) {
-          const cleanedNormal = stripLatexComments(normalLines.join('\n'));
-          normalReady = braceBalanceDepth(cleanedNormal) === 0 &&
-            parseDirectiveBlock(cleanedNormal, 0).errors.length === 0;
-        }
-        if (normalReady) {
-          const uncommented = line.replace(/^\s*%+[ \t]?/, '');
-          if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
+        const uncommented = line.replace(/^\s*%+[ \t]?/, '');
+        if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
+          let normalReady = true;
+          if (normalLines.length > 0) {
+            const cleanedNormal = stripLatexComments(normalLines.join('\n'));
+            normalReady = braceBalanceDepth(cleanedNormal) === 0 &&
+              parseDirectiveBlock(cleanedNormal, 0).errors.length === 0;
+          }
+          if (normalReady) {
             const collected = [uncommented];
             let j = idx + 1;
             let parsed = null;
@@ -816,12 +928,15 @@
     MAX_MACROS_COUNT,
     STORAGE_KEY,
     getSettings,
+    getGeneralSettings,
     updateSettings,
     resetGeneralSettings,
     resetSettings,
     getMacros,
     setMacros,
     getActiveMacroMap,
+    getActiveMacroMapReadonly,
+    hasActiveMacro,
     getMacroRevision,
     getMacroDiagnostics,
     validateMacros,

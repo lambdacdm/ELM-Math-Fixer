@@ -7,15 +7,18 @@
   const warn = (...args) => { if (DEBUG) console.warn('[ELM Math Fixer]', ...args); };
 
   const hasMath = (text) => text.includes('$') || text.includes('\\(') || text.includes('\\[');
+  const DELIM_COUNT_RE = /(?<!\\)(?:\\\\)*\$\$|(?<!\\)(?:\\\\)*\$(?!\$)|(?<!\\)(?:\\\\)*\\[\[\]()]/g;
+  const ZERO_DELIM_COUNTS = Object.freeze({ delimiters: 0, dollars: 0, brackets: 0 });
 
   function countMathDelimiters(text) {
-    const tokens = text.match(
-      /(?<!\\)(?:\\\\)*\$\$|(?<!\\)(?:\\\\)*\$(?!\$)|(?<!\\)(?:\\\\)*\\[\[\]()]/g
-    ) || [];
+    if (!text || (!text.includes('$') && !text.includes('\\'))) return ZERO_DELIM_COUNTS;
+    DELIM_COUNT_RE.lastIndex = 0;
     let delimiters = 0;
     let dollars = 0;
     let brackets = 0;
-    for (const token of tokens) {
+    let m;
+    while ((m = DELIM_COUNT_RE.exec(text)) !== null) {
+      const token = m[0];
       if (token.endsWith('$$')) delimiters++;
       else if (token.endsWith('$')) dollars++;
       else brackets++;
@@ -108,6 +111,8 @@
   }
 
   function rescueCodeWrappedMath(container) {
+    if (!container?.querySelector?.('code')) return false;
+    let changed = false;
     container.querySelectorAll('code').forEach((code) => {
       const mathText = getCodeWrappedMathText(code);
       if (!mathText) return;
@@ -129,10 +134,12 @@
         code.replaceWith(host);
         host.appendChild(code);
         host.appendChild(rendered);
+        changed = true;
       } catch (error) {
         warn('failed to render code-wrapped math:', error);
       }
     });
+    return changed;
   }
 
   function rescueMixedTextMath(el) {
@@ -230,13 +237,21 @@
 
   function extractMaskedSelectorText(root, selector) {
     if (!selector || !root.querySelector?.(selector)) return root.textContent || '';
-    const masked = root.cloneNode(true);
-    masked.querySelectorAll(selector).forEach((el) => {
-      collectTextNodes(el).forEach((tn) => {
-        tn.nodeValue = ' '.repeat((tn.nodeValue || '').length);
-      });
-    });
-    return masked.textContent || '';
+    const chunks = [];
+    const walk = (node, masked) => {
+      if (node.nodeType === 3) {
+        const val = node.nodeValue || '';
+        if (val) chunks.push(masked ? ' '.repeat(val.length) : val);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const nextMasked = masked || Boolean(node.matches?.(selector));
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        walk(child, nextMasked);
+      }
+    };
+    walk(root, false);
+    return chunks.join('');
   }
 
   // A Markdown emphasis element can span two broken inline formulas at once:
@@ -362,11 +377,25 @@
   // group as one formula when the reconstructed text validates while no
   // individual member run did.
   function rescueEmphasisSplitMathRuns(runs) {
+    const hasOnlyTextChildren = (el) => {
+      if (!el?.firstChild) return false;
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType !== Node.TEXT_NODE) return false;
+      }
+      return true;
+    };
+    const nextNonEmptySibling = (node) => {
+      let cur = node?.nextSibling || null;
+      while (cur && cur.nodeType === Node.TEXT_NODE && (cur.nodeValue || '') === '') {
+        cur = cur.nextSibling;
+      }
+      return cur;
+    };
     const bridgeAnchor = (node) => {
       if (!node || node.nodeType !== Node.TEXT_NODE) return null;
       let anchor = node;
       let em = node.parentElement;
-      while (em && em.matches('em, i') && !em.querySelector('*') && em.childNodes.length === 1) {
+      while (em && em.matches('em, i') && hasOnlyTextChildren(em)) {
         anchor = em;
         em = em.parentElement;
       }
@@ -389,7 +418,7 @@
       const previousRun = currentGroup.runs[currentGroup.runs.length - 1];
       const endAnchor = bridgeAnchor(previousRun.nodes[previousRun.nodes.length - 1]);
       const startAnchor = bridgeAnchor(run.nodes[0]);
-      if (!endAnchor || endAnchor.nextSibling !== startAnchor) {
+      if (!endAnchor || (endAnchor.nextSibling !== startAnchor && nextNonEmptySibling(endAnchor) !== startAnchor)) {
         currentGroup = { runs: [run] };
         groups.push(currentGroup);
         continue;
@@ -440,9 +469,28 @@
           if (!replaceTargets.includes(target)) replaceTargets.push(target);
         });
         if (replaceTargets.length === 0) return;
+        const expandedTargets = [];
+        for (let k = 0; k < replaceTargets.length; k++) {
+          const target = replaceTargets[k];
+          if (!expandedTargets.includes(target)) expandedTargets.push(target);
+          const nextTarget = k + 1 < replaceTargets.length ? replaceTargets[k + 1] : null;
+          if (nextTarget && target.parentNode === nextTarget.parentNode) {
+            let cursor = target.nextSibling;
+            const skippedEmpty = [];
+            while (cursor && cursor !== nextTarget && cursor.nodeType === Node.TEXT_NODE && (cursor.nodeValue || '') === '') {
+              skippedEmpty.push(cursor);
+              cursor = cursor.nextSibling;
+            }
+            if (cursor === nextTarget) {
+              for (let s = 0; s < skippedEmpty.length; s++) {
+                if (!expandedTargets.includes(skippedEmpty[s])) expandedTargets.push(skippedEmpty[s]);
+              }
+            }
+          }
+        }
         const originalFrag = document.createDocumentFragment();
-        replaceTargets[0].replaceWith(host);
-        replaceTargets.forEach((target) => originalFrag.appendChild(target));
+        expandedTargets[0].replaceWith(host);
+        expandedTargets.forEach((target) => originalFrag.appendChild(target));
         rescuedEmphasisOriginals.set(host, originalFrag);
       } catch (error) {
         warn('failed to render emphasis-split mixed text math:', error);
@@ -859,7 +907,13 @@
     const positionedNodes = emphasisNodes.map((node) => {
       rangeForPos.setEndBefore(node);
       const start = rangeForPos.toString().length;
-      return { node, start, end: start + (node.textContent || '').length };
+      const text = node.textContent || '';
+      return {
+        node,
+        start,
+        end: start + text.length,
+        hasCodeOrPre: Boolean(node.querySelector('code, pre'))
+      };
     });
 
     const containedNodes = positionedNodes.filter(({ start, end }) =>
@@ -882,6 +936,10 @@
     const mathNodes = [...containedNodes, ...crossingNodes, ...spanningNodes];
     if (mathNodes.length === 0) return clone;
 
+    const containedNodeSet = new Set(containedNodes.map((cn) => cn.node));
+    const spanningNodeSet = new Set(spanningNodes.map((sn) => sn.node));
+    const mathNodeSet = new Set(mathNodes.map((mn) => mn.node));
+
     const replaceMathEmNode = (node, leading, trailing, preserveChildren) => {
       if (!preserveChildren) {
         const text = node.textContent || '';
@@ -896,20 +954,23 @@
     };
 
     const tryEmphasisTrial = (resolveNodeReplacement) => {
-      const trial = clone.cloneNode(true);
-      const trialNodes = Array.from(trial.querySelectorAll('em, i, strong, b')).filter(
-        (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
-      );
-      trialNodes.forEach((node, idx) => {
+      const parts = [];
+      let cursor = 0;
+      const replacements = new Array(positionedNodes.length);
+      for (let idx = 0; idx < positionedNodes.length; idx++) {
         const pn = positionedNodes[idx];
-        if (!pn) return;
-        const replacement = resolveNodeReplacement(node, pn);
-        if (replacement) {
-          replaceMathEmNode(node, replacement.leading, replacement.trailing, replacement.preserveChildren);
-        }
-      });
-      trial.normalize();
-      let validationText = normalizeMathDelimiterWhitespace(extractMaskedCodeCloneText(trial));
+        const rep = resolveNodeReplacement(pn.node, pn);
+        replacements[idx] = rep;
+        if (!rep) continue;
+        if (pn.start > cursor) parts.push(fullText.slice(cursor, pn.start));
+        const innerText = !rep.preserveChildren && pn.hasCodeOrPre
+          ? (pn.node.textContent || '')
+          : fullText.slice(pn.start, pn.end);
+        parts.push(rep.leading, innerText, rep.trailing);
+        cursor = pn.end;
+      }
+      if (cursor < fullText.length) parts.push(fullText.slice(cursor));
+      let validationText = normalizeMathDelimiterWhitespace(parts.join(''));
       if (assumeMath) {
         const open = validationText.startsWith('$$');
         const close = validationText.endsWith('$$');
@@ -917,20 +978,26 @@
         else if (open && !close) validationText = validationText + '$$';
         else if (!open && !close) validationText = '$$' + validationText + '$$';
       }
-      return isSafeMixedTextMath(validationText, { allowUndefinedCommands: true }) ? trial : null;
+      if (!isSafeMixedTextMath(validationText, { allowUndefinedCommands: true })) return null;
+      for (let idx = 0; idx < positionedNodes.length; idx++) {
+        const rep = replacements[idx];
+        if (rep) replaceMathEmNode(positionedNodes[idx].node, rep.leading, rep.trailing, rep.preserveChildren);
+      }
+      clone.normalize();
+      return clone;
     };
 
     const candidateSets = [['_', '__'], ['*', '**'], ['', '']];
     for (const [emMarker, strongMarker] of candidateSets) {
       const trial = tryEmphasisTrial((node, pn) => {
-        if (!mathNodes.some((mn) => mn.node === pn.node)) return null;
+        if (!mathNodeSet.has(pn.node)) return null;
         const marker = node.matches('strong, b') ? strongMarker : emMarker;
         const startInBody = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
         const endInBody = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
         return {
           leading: startInBody ? marker : '',
           trailing: endInBody ? marker : '',
-          preserveChildren: !containedNodes.some((cn) => cn.node === pn.node)
+          preserveChildren: !containedNodeSet.has(pn.node)
         };
       });
       if (trial) return trial;
@@ -942,15 +1009,15 @@
     // braces. Try `}` + marker to restore `\operatorname{per}_{p,v}...`.
     if (spanningNodes.length > 0) {
       const trial = tryEmphasisTrial((node, pn) => {
-        const isSpanning = spanningNodes.some((mn) => mn.node === pn.node);
-        if (!isSpanning && !mathNodes.some((mn) => mn.node === pn.node)) return null;
+        const isSpanning = spanningNodeSet.has(pn.node);
+        if (!isSpanning && !mathNodeSet.has(pn.node)) return null;
         const marker = node.matches('strong, b') ? '__' : '_';
         const startInBody = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
         const endInBody = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
         return {
           leading: startInBody ? (isSpanning ? `}${marker}` : marker) : '',
           trailing: endInBody ? marker : '',
-          preserveChildren: isSpanning || !containedNodes.some((cn) => cn.node === pn.node)
+          preserveChildren: isSpanning || !containedNodeSet.has(pn.node)
         };
       });
       if (trial) return trial;
@@ -1416,12 +1483,19 @@
   }
 
   function hasBlockingKatexError(root) {
-    return [...root.querySelectorAll('.katex-error')].some((node) => !isBenignKatexError(node));
+    const errors = root.querySelectorAll('.katex-error');
+    for (let i = 0; i < errors.length; i++) {
+      if (!isBenignKatexError(errors[i])) return true;
+    }
+    return false;
   }
 
   function hasAcceptableMathResult(root) {
     if (hasBlockingKatexError(root)) return false;
-    if ([...root.querySelectorAll('.katex-mathml annotation')].some((node) => !(node.textContent || '').trim())) return false;
+    const annotations = root.querySelectorAll('.katex-mathml annotation');
+    for (let i = 0; i < annotations.length; i++) {
+      if (!(annotations[i].textContent || '').trim()) return false;
+    }
     return Boolean(root.querySelector('.katex')) || root.querySelectorAll('.katex-error').length > 0;
   }
 
@@ -1548,7 +1622,7 @@
       .replace(/\s+/g, '');
   }
 
-  function findProseStartRect(containerEl, proseTarget) {
+  function findProseStartRange(containerEl, proseTarget) {
     if (!containerEl || !proseTarget || proseTarget.length < 6) return null;
     try {
       const doc = containerEl.ownerDocument;
@@ -1590,8 +1664,7 @@
       const range = doc.createRange();
       range.setStart(hit.node, hit.offset);
       range.setEnd(hit.node, Math.min((hit.node.nodeValue || '').length, hit.offset + 1));
-      const rect = range.getBoundingClientRect();
-      return rect && rect.height > 0 ? rect : null;
+      return range;
     } catch {
       return null;
     }
@@ -1830,9 +1903,19 @@
     }
     if (!anchor.isConnected) return;
 
-    const getAnchorTop = () =>
-      (useSubProseRect ? findProseStartRect(anchor, saved.anchorProse)?.top : null) ??
-      anchor.getBoundingClientRect().top;
+    let cachedProseRange;
+    const getAnchorTop = () => {
+      if (useSubProseRect) {
+        if (cachedProseRange === undefined) {
+          cachedProseRange = findProseStartRange(anchor, saved.anchorProse);
+        }
+        if (cachedProseRange) {
+          const rect = cachedProseRange.getBoundingClientRect();
+          if (rect && rect.height > 0) return rect.top;
+        }
+      }
+      return anchor.getBoundingClientRect().top;
+    };
 
     for (const savedEntry of saved.scrollers) {
       const el = savedEntry.el;
@@ -1891,30 +1974,92 @@
     }
   }
 
+  const ALL_REPAIR_SELECTOR = [
+    '.elm-math-local-chain',
+    '.elm-math-native-brace-repair',
+    '.elm-math-hidden-original',
+    '.elm-math-code-unescaped',
+    '.elm-math-rescued-code',
+    '.elm-math-rescued-text',
+    '.elm-math-boundary-space',
+    '.elm-math-crossing-normalized',
+    '.elm-math-rescued-block',
+    '.elm-math-split-original',
+    '.elm-math-rescued-container'
+  ].join(', ');
+
   function restoreRescuedMathInRoot(root, checkElementInRoot) {
+    const matched = root.querySelectorAll(ALL_REPAIR_SELECTOR);
+    if (matched.length === 0) {
+      if (root !== document) {
+        root.classList.remove('elm-math-rescued-container');
+        let ancestor = root.parentElement;
+        for (let depth = 0; depth < 4 && ancestor && ancestor !== document.body && ancestor !== document.documentElement; depth++) {
+          if (ancestor.classList.contains('elm-math-rescued-container') && !ancestor.querySelector('.elm-math-rescued-block')) {
+            ancestor.classList.remove('elm-math-rescued-container');
+          }
+          ancestor = ancestor.parentElement;
+        }
+      }
+      return;
+    }
+
+    const phase1Chain = [];
+    const phase1Brace = [];
+    const phase2Hidden = [];
+    const phase3aCodeUnescaped = [];
+    const phase3bHosts = [];
+    const phase3cCrossing = [];
+    const phase4Blocks = [];
+    const phase4Splits = [];
+    const phase5Containers = [];
+
+    for (let i = 0; i < matched.length; i++) {
+      const el = matched[i];
+      const cl = el.classList;
+      if (cl.contains('elm-math-local-chain')) phase1Chain.push(el);
+      if (cl.contains('elm-math-native-brace-repair')) phase1Brace.push(el);
+      if (cl.contains('elm-math-hidden-original')) phase2Hidden.push(el);
+      if (cl.contains('elm-math-code-unescaped')) phase3aCodeUnescaped.push(el);
+      if (
+        cl.contains('elm-math-rescued-code') ||
+        cl.contains('elm-math-rescued-text') ||
+        cl.contains('elm-math-boundary-space')
+      ) {
+        phase3bHosts.push(el);
+      }
+      if (cl.contains('elm-math-crossing-normalized')) phase3cCrossing.push(el);
+      if (cl.contains('elm-math-rescued-block')) phase4Blocks.push(el);
+      if (cl.contains('elm-math-split-original')) phase4Splits.push(el);
+      if (cl.contains('elm-math-rescued-container')) phase5Containers.push(el);
+    }
+
     const boundaryParents = new Set();
     // Phase 1: local chain + native brace repair
-    root.querySelectorAll('.elm-math-local-chain, .elm-math-native-brace-repair').forEach((el) => {
-      if (el.classList.contains('elm-math-local-chain')) restoreLocalMathChain(el);
-      else restoreNativeBraceRepair(el);
-    });
+    for (let i = 0; i < phase1Chain.length; i++) restoreLocalMathChain(phase1Chain[i]);
+    for (let i = 0; i < phase1Brace.length; i++) restoreNativeBraceRepair(phase1Brace[i]);
     // Phase 2: hidden original unwrap
-    root.querySelectorAll('.elm-math-hidden-original').forEach((hiddenOriginal) => {
+    for (let i = 0; i < phase2Hidden.length; i++) {
+      const hiddenOriginal = phase2Hidden[i];
       const el = hiddenOriginal.parentElement;
-      if (!el || (checkElementInRoot && !root.contains(el))) return;
+      if (!el || (checkElementInRoot && !root.contains(el))) continue;
       const wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
       restoreSingleLineElement(el, hiddenOriginal, wrapper);
-    });
-    // Phase 3: rescued code + rescued text + boundary space + unescaped code
-    root.querySelectorAll('.elm-math-code-unescaped').forEach((el) => {
+    }
+    // Phase 3a: unescaped code
+    for (let i = 0; i < phase3aCodeUnescaped.length; i++) {
+      const el = phase3aCodeUnescaped[i];
       if ('elmMathOriginalText' in el.dataset) {
         el.textContent = el.dataset.elmMathOriginalText;
         delete el.dataset.elmMathOriginalText;
       }
       delete el.dataset.elmMathRepairedText;
       el.classList.remove('elm-math-code-unescaped');
-    });
-    root.querySelectorAll('.elm-math-rescued-code, .elm-math-rescued-text, .elm-math-boundary-space').forEach((host) => {
+    }
+    // Phase 3b: rescued code + rescued text + boundary space
+    for (let i = 0; i < phase3bHosts.length; i++) {
+      const host = phase3bHosts[i];
+      if (!host.isConnected) continue;
       if (host.classList.contains('elm-math-rescued-code')) {
         const original = host.querySelector(':scope > code.elm-math-code-original');
         if (original) {
@@ -1922,7 +2067,7 @@
           delete original.dataset.elmMathOriginalDisplay;
           original.classList.remove('elm-math-code-original');
           host.replaceWith(original);
-          return;
+          continue;
         }
         const fallback = document.createElement('code');
         fallback.textContent = host.dataset.rawText || '';
@@ -1940,25 +2085,29 @@
         host.replaceWith(document.createTextNode(host.dataset.originalWhitespace || ' '));
         if (root === document && parent) boundaryParents.add(parent);
       }
-    });
-    root.querySelectorAll('.elm-math-crossing-normalized').forEach((el) => {
+    }
+    // Phase 3c: crossing emphasis normalization (after 3b restores child spans/spaces)
+    for (let i = 0; i < phase3cCrossing.length; i++) {
+      const el = phase3cCrossing[i];
       restoreCrossingEntries(el, crossingEmphasisOriginals.get(el));
       crossingEmphasisOriginals.delete(el);
       el.classList.remove('elm-math-crossing-normalized');
-    });
+    }
+    // Phase 3d: boundary whitespace normalization
     if (root === document) {
       boundaryParents.forEach((parent) => {
         if (parent.isConnected) parent.normalize();
       });
     }
-    // Phase 4: rescued block + split original + container class
-    root.querySelectorAll('.elm-math-rescued-block, .elm-math-split-original').forEach((el) => {
-      if (el.classList.contains('elm-math-rescued-block')) el.remove();
-      else restoreSplitOriginal(el);
-    });
+    // Phase 4: rescued block + split original
+    for (let i = 0; i < phase4Blocks.length; i++) phase4Blocks[i].remove();
+    for (let i = 0; i < phase4Splits.length; i++) restoreSplitOriginal(phase4Splits[i]);
+    // Phase 5: container class
+    for (let i = 0; i < phase5Containers.length; i++) {
+      phase5Containers[i].classList.remove('elm-math-rescued-container');
+    }
     if (root !== document) {
       root.classList.remove('elm-math-rescued-container');
-      root.querySelectorAll('.elm-math-rescued-container').forEach((el) => el.classList.remove('elm-math-rescued-container'));
       let ancestor = root.parentElement;
       for (let depth = 0; depth < 4 && ancestor && ancestor !== document.body && ancestor !== document.documentElement; depth++) {
         if (ancestor.classList.contains('elm-math-rescued-container') && !ancestor.querySelector('.elm-math-rescued-block')) {
@@ -1966,8 +2115,6 @@
         }
         ancestor = ancestor.parentElement;
       }
-    } else {
-      root.querySelectorAll('.elm-math-rescued-container').forEach((el) => el.classList.remove('elm-math-rescued-container'));
     }
   }
 
@@ -2200,6 +2347,8 @@
     if (affectedElements && affectedElements.size === 0) return;
 
     const children = getScanChildren(allChildren, affectedElements);
+    const childIndexMap = new Map();
+    for (let k = 0; k < children.length; k++) childIndexMap.set(children[k], k);
 
     log(
       'matched text elements:',
@@ -2229,22 +2378,38 @@
         continue;
       }
 
+      const hasChildEls = el.firstElementChild !== null;
+      const rawText = el.textContent || '';
+      if (
+        !hasChildEls &&
+        !rawText.includes('$') &&
+        !rawText.includes('\\') &&
+        !rawText.includes('[') &&
+        !(rawText.includes('(') && (rawText.includes('^') || rawText.includes('_')))
+      ) {
+        i++;
+        continue;
+      }
+
       const runNativeMathPass = (target) => {
         rescueMispairedNativeInlineMath(target);
         rescueNativePairedSetBraces(target);
         protectNativeMathBoundaryWhitespace(target);
         rescueMixedTextMath(target);
+        getMathTextCache.delete(target);
       };
 
-      rescueCodeWrappedMath(el);
+      if (hasChildEls && rescueCodeWrappedMath(el)) {
+        getMathTextCache.delete(el);
+      }
 
-      if (el.querySelector('.elm-math-local-chain')) {
+      if (hasChildEls && el.querySelector('.elm-math-local-chain')) {
         runNativeMathPass(el);
         i++;
         continue;
       }
 
-      if (hasNativeRenderedMath(el)) {
+      if (hasChildEls && hasNativeRenderedMath(el)) {
         runNativeMathPass(el);
         if (!hasMath(el.textContent || '')) {
           i++;
@@ -2273,8 +2438,8 @@
           : readUnrenderedText(target, assumeMath);
       };
 
-      let hiddenOriginal = el.querySelector(':scope > .elm-math-hidden-original');
-      let wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
+      let hiddenOriginal = hasChildEls ? el.querySelector(':scope > .elm-math-hidden-original') : null;
+      let wrapper = hasChildEls ? el.querySelector(':scope > .elm-math-rescued-wrapper') : null;
       let text = hiddenOriginal
         ? getMathAwareText(hiddenOriginal)
         : readUnrenderedText(el);
@@ -2300,7 +2465,7 @@
       ) {
         const rescuedGroup = rescueEatenBracketSetext(el);
         if (rescuedGroup) {
-          const endIdx = children.indexOf(rescuedGroup[rescuedGroup.length - 1]);
+          const endIdx = childIndexMap.get(rescuedGroup[rescuedGroup.length - 1]) ?? -1;
           i = Math.max(i + 1, endIdx + 1);
           continue;
         }
@@ -2377,7 +2542,7 @@
 
           const effectiveEl = unwrapListTarget(nextEl);
 
-          const nextIndex = children.indexOf(effectiveEl);
+          const nextIndex = childIndexMap.get(effectiveEl) ?? -1;
           if (nextIndex < 0) break;
           if (effectiveEl.closest(`.elm-math-rescued-block, ${FULL_EXCLUDE_SELECTOR}`)) {
             nextNode = nextEl.nextSibling;
@@ -2456,7 +2621,10 @@
         const cleanedText = trimmedText.includes('\n') ? flattenSplitInlineMath(trimmedText) : trimmedText;
 
         if (!isSafeMixedTextMath(cleanedText, { allowUndefinedCommands: true })) {
-          if (hiddenOriginal) restoreSingleLineElement(el, hiddenOriginal, wrapper);
+          if (hiddenOriginal) {
+            restoreSingleLineElement(el, hiddenOriginal, wrapper);
+            getMathTextCache.delete(el);
+          }
           i++;
           continue;
         }
@@ -2474,6 +2642,7 @@
 
         if (hiddenOriginal) {
           restoreSingleLineElement(el, hiddenOriginal, wrapper);
+          getMathTextCache.delete(el);
         }
 
         if (el.querySelector('.elm-math-rescued-code, .elm-math-rescued-text, .elm-math-native-brace-repair')) {
@@ -2484,6 +2653,7 @@
         }
       } else if (hiddenOriginal) {
         restoreSingleLineElement(el, hiddenOriginal, wrapper);
+        getMathTextCache.delete(el);
       }
 
       i++;

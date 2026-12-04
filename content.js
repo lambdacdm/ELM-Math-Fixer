@@ -296,10 +296,22 @@
   // DOM cannot change mid-tick, so the memo is exact). Cleared afterwards so
   // any future out-of-tick caller recomputes against fresh layout.
   let uiTickCache = null;
-  // The accent color is purely cosmetic and rarely changes; recompute at most
-  // once every 2s to keep getComputedStyle sweeps off the hot path.
-  const ACCENT_COLOR_THROTTLE_MS = 2000;
-  let accentColorCache = { color: null, at: 0 };
+  // The accent color is purely cosmetic and rarely changes; cache per theme key
+  // so steady-state UI ticks and :hover transitions do not trigger getComputedStyle sweeps.
+  let accentColorCache = { color: null, initialized: false, themeKey: '', hadRoots: false };
+  const sidebarLabelCache = new Map();
+
+  function getAccentThemeKey() {
+    const root = document.documentElement;
+    const body = document.body;
+    return [
+      root?.className || '',
+      root?.getAttribute?.('data-theme') || '',
+      body?.className || '',
+      body?.getAttribute?.('style') || '',
+      body?.getAttribute?.('data-theme') || ''
+    ].join('|');
+  }
 
   function isVisible(el) {
     const rect = el.getBoundingClientRect();
@@ -324,20 +336,32 @@
   }
 
   function readElmAccentColor() {
-    const now = Date.now();
-    if (now - accentColorCache.at < ACCENT_COLOR_THROTTLE_MS) return accentColorCache.color;
-    const color = readElmAccentColorUncached();
-    accentColorCache = { color, at: now };
+    const themeKey = getAccentThemeKey();
+    if (accentColorCache.initialized && accentColorCache.themeKey === themeKey) {
+      if (accentColorCache.color !== null || accentColorCache.hadRoots) {
+        return accentColorCache.color;
+      }
+      if (getVisibleTopBarControls().length === 0) return null;
+    }
+    const roots = getVisibleTopBarControls();
+    const color = readElmAccentColorUncached(roots);
+    accentColorCache = {
+      color,
+      initialized: true,
+      themeKey,
+      hadRoots: roots.length > 0
+    };
     return color;
   }
 
-  function readElmAccentColorUncached() {
-    const roots = getVisibleTopBarControls();
+  function readElmAccentColorUncached(roots = getVisibleTopBarControls()) {
     let best = null;
 
     roots.forEach((root) => {
+      if (root.matches?.(':hover')) return;
       [root, ...root.querySelectorAll('*')].forEach((node) => {
         if (node.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}`)) return;
+        if (node !== root && node.matches?.(':hover')) return;
         const rect = node.getBoundingClientRect();
         [null, '::before', '::after'].forEach((pseudo) => {
           let backgroundColor;
@@ -590,9 +614,28 @@
     return false;
   }
 
+  function isValidSidebarLabelNode(node, text, maxLeft) {
+    if (!node || !node.isConnected || node.id === PROMPT_BUTTON_ID) return false;
+    if (node.childElementCount > 6) return false;
+    if ((node.textContent || '').trim() !== text) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 &&
+      rect.left >= 0 && rect.left < maxLeft &&
+      rect.top >= 70 && rect.top < 620 && rect.height <= 72;
+  }
+
   function findSidebarLabel(text) {
     if (uiTickCache?.sidebarLabels?.has(text)) return uiTickCache.sidebarLabels.get(text);
-    const label = findSidebarLabelUncached(text);
+    const maxLeft = Math.min(620, window.innerWidth * 0.4);
+    const cached = sidebarLabelCache.get(text);
+    let label = null;
+    if (cached && isValidSidebarLabelNode(cached, text, maxLeft)) {
+      label = cached;
+    } else {
+      sidebarLabelCache.delete(text);
+      label = findSidebarLabelUncached(text, maxLeft);
+      if (label) sidebarLabelCache.set(text, label);
+    }
     if (uiTickCache) {
       if (!uiTickCache.sidebarLabels) uiTickCache.sidebarLabels = new Map();
       uiTickCache.sidebarLabels.set(text, label);
@@ -600,16 +643,24 @@
     return label;
   }
 
-  function findSidebarLabelUncached(text) {
-    const maxLeft = Math.min(620, window.innerWidth * 0.4);
-    return Array.from(document.querySelectorAll('a, button, span, div, p'))
-      .filter((node) => {
-        if (node.id === PROMPT_BUTTON_ID || !isVisible(node)) return false;
-        if ((node.textContent || '').trim() !== text) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.left >= 0 && rect.left < maxLeft && rect.top >= 70 && rect.top < 620 && rect.height <= 72;
-      })
-      .sort((a, b) => a.children.length - b.children.length)[0] || null;
+  function findSidebarLabelUncached(text, maxLeft = Math.min(620, window.innerWidth * 0.4)) {
+    const nodes = document.querySelectorAll('a, button, span, div, p');
+    let best = null;
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.id === PROMPT_BUTTON_ID) continue;
+      if (node.childElementCount > 6) continue;
+      if ((node.textContent || '').trim() !== text) continue;
+      const rect = node.getBoundingClientRect();
+      if (
+        rect.width > 0 && rect.height > 0 &&
+        rect.left >= 0 && rect.left < maxLeft &&
+        rect.top >= 70 && rect.top < 620 && rect.height <= 72
+      ) {
+        if (!best || node.children.length < best.children.length) best = node;
+      }
+    }
+    return best;
   }
 
   function childUnderAncestor(node, ancestor) {
@@ -1249,16 +1300,30 @@
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
     if (isEditableElement(sel.anchorNode)) return;
 
+    let anyMaybeMath = false;
+    for (let i = 0; i < sel.rangeCount; i++) {
+      const range = sel.getRangeAt(i);
+      const common = range.commonAncestorContainer;
+      const commonEl = common?.nodeType === 1
+        ? common
+        : (common?.nodeType === 9 ? common.documentElement : common?.parentElement);
+      if (commonEl?.closest?.('.katex-display, .katex') || commonEl?.querySelector?.('.katex, .katex-display')) {
+        anyMaybeMath = true;
+        break;
+      }
+    }
+    if (!anyMaybeMath) return;
+
     const delimiters = settings.selectionCopyDelimiters || 'dollar';
     let katexCount = 0;
-    const plainParts = [];
-    const htmlParts = [];
+    const entries = [];
 
     for (let i = 0; i < sel.rangeCount; i++) {
       const range = sel.getRangeAt(i);
-      const commonEl = range.commonAncestorContainer?.nodeType === 1
-        ? range.commonAncestorContainer
-        : range.commonAncestorContainer?.parentElement;
+      const common = range.commonAncestorContainer;
+      const commonEl = common?.nodeType === 1
+        ? common
+        : (common?.nodeType === 9 ? common.documentElement : common?.parentElement);
       const singleKatex = commonEl?.closest?.('.katex-display, .katex');
       if (singleKatex) {
         const outer = singleKatex.closest('.katex-display') || singleKatex;
@@ -1266,10 +1331,7 @@
         const tex = formatCopiedTex(extractKatexTex(outer), isDisplay, delimiters);
         if (tex) {
           katexCount++;
-          plainParts.push(tex);
-          const span = document.createElement('span');
-          span.textContent = tex;
-          htmlParts.push(span.outerHTML);
+          entries.push({ type: 'tex', tex });
           continue;
         }
       }
@@ -1324,11 +1386,24 @@
       ).forEach((node) => node.remove());
       const replaced = replaceKatexWithTex(wrapper, delimiters);
       katexCount += replaced;
-      plainParts.push(serializeFragmentToPlainText(wrapper));
-      htmlParts.push(wrapper.innerHTML);
+      entries.push({ type: 'wrapper', wrapper });
     }
 
     if (katexCount === 0) return;
+    const plainParts = [];
+    const htmlParts = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.type === 'tex') {
+        plainParts.push(entry.tex);
+        const span = document.createElement('span');
+        span.textContent = entry.tex;
+        htmlParts.push(span.outerHTML);
+      } else {
+        plainParts.push(serializeFragmentToPlainText(entry.wrapper));
+        htmlParts.push(entry.wrapper.innerHTML);
+      }
+    }
     const plainText = plainParts.filter((s) => s.length > 0).join('\n');
     event.clipboardData.setData('text/plain', plainText);
     event.clipboardData.setData('text/html', htmlParts.join(''));
@@ -1430,11 +1505,34 @@
     }
   }
 
+  function readLeadingTrimmedPrefix(root, limit = 32) {
+    if (!root) return '';
+    if (typeof document.createTreeWalker !== 'function') {
+      return (root.textContent || '').trimStart().slice(0, limit);
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let out = '';
+    let node;
+    while ((node = walker.nextNode())) {
+      let val = node.nodeValue || '';
+      if (!out) val = val.replace(/^\s+/, '');
+      if (!val) continue;
+      const need = limit - out.length;
+      if (val.length >= need) {
+        out += val.slice(0, need);
+        break;
+      }
+      out += val;
+    }
+    return out;
+  }
+
   function isSystemNoticeResponse(responseEl, userBox) {
-    const text = (userBox?.textContent || '').trim();
-    if (/^Selected documents changed to /i.test(text)) return true;
+    const prefix = readLeadingTrimmedPrefix(userBox, 32);
+    if (/^Selected documents changed to /i.test(prefix)) return true;
+    if (!responseEl?.querySelector?.('.response-icon')) return false;
     const iconLabels = [];
-    responseEl?.querySelectorAll?.('.response-icon [aria-label], .response-icon [svgarialabel], .response-icon title').forEach((el) => {
+    responseEl.querySelectorAll('.response-icon [aria-label], .response-icon [svgarialabel], .response-icon title').forEach((el) => {
       const a = el.getAttribute?.('aria-label');
       const s = el.getAttribute?.('svgarialabel');
       const t = el.tagName?.toUpperCase() === 'TITLE' ? el.textContent : '';
@@ -1556,8 +1654,12 @@
   }
 
   function refreshOpenDevViews() {
-    INTERNAL.diagnostics.refreshPopupIfOpen?.();
-    INTERNAL.workspace.refreshDeveloperTabIfOpen?.();
+    const popupOpen = Boolean(INTERNAL.diagnostics.isPopupOpen?.());
+    const tabOpen = Boolean(INTERNAL.workspace.isDeveloperTabOpen?.());
+    if (!popupOpen && !tabOpen) return;
+    const sharedSnapshot = INTERNAL.diagnostics.createSharedSnapshot?.() || null;
+    if (popupOpen) INTERNAL.diagnostics.refreshPopupIfOpen?.(sharedSnapshot);
+    if (tabOpen) INTERNAL.workspace.refreshDeveloperTabIfOpen?.(sharedSnapshot);
   }
 
   function createCopyActionButton(label, getText) {
@@ -1592,10 +1694,10 @@
 
 
   function ensurePromptLauncher() {
-    if (!document.body) return;
+    if (!document.body) return false;
     uiTickCache = {};
     try {
-      ensurePromptLauncherUncached();
+      return ensurePromptLauncherUncached();
     } finally {
       uiTickCache = null;
     }
@@ -1607,7 +1709,7 @@
     const hasElmChatUi = document.querySelector(CONTAINER_SELECTOR) ||
       findSidebarLabel('Prompts') ||
       getChatInputRect();
-    if (!hasElmChatUi) return;
+    if (!hasElmChatUi) return false;
 
     let button = document.getElementById(PROMPT_BUTTON_ID);
     if (!button) {
@@ -1635,6 +1737,7 @@
     ensureUserCopyButtons();
     INTERNAL.workspace.syncLauncherAndPosition?.(button);
     INTERNAL.diagnostics.autoOpenIfDev?.();
+    return true;
   }
 
   let layoutTimer = null;
@@ -1642,9 +1745,8 @@
   window.addEventListener('resize', () => {
     clearTimeout(layoutTimer);
     layoutTimer = setTimeout(() => {
-      ensurePromptLauncher();
+      if (!ensurePromptLauncher()) INTERNAL.workspace.repositionIfOpen?.();
       INTERNAL.diagnostics.repositionIfOpen?.();
-      INTERNAL.workspace.repositionIfOpen?.();
     }, 120);
   });
 

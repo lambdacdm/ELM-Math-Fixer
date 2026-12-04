@@ -32,6 +32,9 @@
 
   const CONTROL_SELECTOR = `#${UI.fixerToggleId || 'elm-math-fixer-toggle'}, #${UI.promptButtonId || 'elm-math-fixer-prompt-button'}`;
   const IGNORED_UI_SELECTOR = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}, #${UI.workspaceId || 'elm-math-fixer-workspace'}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
+  const IGNORED_TARGET_SELECTOR = `${IGNORED_UI_SELECTOR}, ${CONTROL_SELECTOR}`;
+  const COMPOSER_SELECTOR = 'textarea, input, [contenteditable="true"]';
+  const UI_REFRESH_THROTTLE_MS = 250;
 
   const { processContainer, restoreAllRescuedMath } = MATH_REPAIR;
   const log = (...args) => {
@@ -73,12 +76,18 @@
     });
 
     const allContainers = Array.from(containers);
+    const parentContainers = new Set();
+    if (allContainers.length > 1) {
+      for (let i = 0; i < allContainers.length; i++) {
+        let ancestor = allContainers[i]?.parentElement;
+        while (ancestor) {
+          if (containers.has(ancestor)) parentContainers.add(ancestor);
+          ancestor = ancestor.parentElement;
+        }
+      }
+    }
     const containerList = allContainers.filter(
-      (container) =>
-        !allContainers.some(
-          (other) => other !== container && container.contains(other)
-        ) &&
-        !container.querySelector?.(CONTAINER_SELECTOR)
+      (container) => !parentContainers.has(container) && !container.querySelector?.(CONTAINER_SELECTOR)
     );
 
     return containerList.map((container) => ({
@@ -97,12 +106,21 @@
 
   function restoreEverything() {
     degradedContainers.clear();
+    dirtyContainers = new WeakSet();
+    lastFullDegraded = null;
     try {
       FULL?.restoreAllFull?.();
     } catch {
       // Full teardown is best-effort; the fast restore below still runs.
     }
     restoreAllRescuedMath();
+  }
+
+  function clearPendingSettleState() {
+    clearSettleTimer();
+    pendingSettleRoots.clear();
+    pendingSettleFullDoc = false;
+    queuedSettleRawForce = false;
   }
 
   function scan(roots = [document], refreshUi = true, options = {}) {
@@ -113,6 +131,7 @@
       const mode = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
       if (mode === 'off') {
         clearQuietUpgradeTimer();
+        clearPendingSettleState();
         // During active streaming, per-tick restores would thrash on every token;
         // skip here and let the toggle's quiet-gated restore do a single
         // scroll-correcting pass once the page settles.
@@ -250,6 +269,8 @@
   let quietUpgradeTimer = null;
   let sawMathMutationWhileOff = false;
   const degradedContainers = new Set();
+  let dirtyContainers = new WeakSet();
+  let lastFullDegraded = null;
 
   function markContainerDegraded(container, isDegraded) {
     if (!container) return;
@@ -259,7 +280,9 @@
 
   function syncPageDegradedState(scanDegraded = false) {
     degradedContainers.forEach((container) => {
-      if (!container?.isConnected) degradedContainers.delete(container);
+      if (!container?.isConnected || container.querySelector?.(CONTAINER_SELECTOR)) {
+        degradedContainers.delete(container);
+      }
     });
     const anyDegraded = Boolean(scanDegraded) || degradedContainers.size > 0;
     UI.setFullDegraded?.(anyDegraded);
@@ -278,6 +301,7 @@
     const wait = Math.max(60, msUntilMathQuiet() + 60);
     quietUpgradeTimer = setTimeout(() => {
       quietUpgradeTimer = null;
+      clearPendingSettleState();
       const enabled = typeof UI.isFixerEnabled === 'function' ? UI.isFixerEnabled() : true;
       if (!enabled) return;
       if (!isMathQuiet()) {
@@ -353,12 +377,35 @@
       return;
     }
     clearQuietUpgradeTimer();
-    let hasWarmCache = false;
+    let warmKey = null;
     try {
-      hasWarmCache = Boolean(RAW.getCacheKey());
+      warmKey = RAW.getCacheKey() || null;
     } catch {
-      hasWarmCache = false;
+      warmKey = null;
     }
+    const forceRaw = options.rawForce === true || (options.rawForce === 'auto' && sawMathMutationWhileOff);
+    const warmMacroRev = SETTINGS?.getMacroRevision?.() || 0;
+    const expectedRenderKey = warmMacroRev > 0
+      ? (warmKey ? `${warmKey}:m${warmMacroRev}` : `m${warmMacroRev}`)
+      : warmKey;
+    if (
+      !forceRaw &&
+      options.explicitRescan !== true &&
+      pendingFullWork === 0 &&
+      Boolean(warmKey) &&
+      perfStats.scans > 0 &&
+      lastScanReport?.kind === 'full' &&
+      jobs.every(({ container }) =>
+        container?.isConnected &&
+        container.dataset?.fullGen === expectedRenderKey &&
+        Boolean(container.dataset?.fullEngine) &&
+        !dirtyContainers.has(container)
+      )
+    ) {
+      syncPageDegradedState(false);
+      return;
+    }
+    const hasWarmCache = Boolean(warmKey);
     if (!hasWarmCache) {
       jobs.forEach(({ container, roots: affectedRoots }) => {
         if (!container.isConnected) return;
@@ -368,7 +415,6 @@
         processContainer(container, affectedRoots);
       });
     }
-    const forceRaw = options.rawForce === true || (options.rawForce === 'auto' && sawMathMutationWhileOff);
     if (forceRaw) sawMathMutationWhileOff = false;
     const scanUrl = location.href;
     const fetchStart = nowMs();
@@ -488,10 +534,14 @@
             // Doc rebuild first (one big vanilla-tag block reusing ELM's own
             // stylesheet); gap patching stays as the fallback for ambiguous
             // containers, then fast heuristics as the last resort.
-            // Containers carrying ELM-injected chrome skip full surgery
+            // Containers carrying blocking ELM-injected chrome skip full surgery
             // entirely: only fast (which never hides foreign nodes) runs.
-            if (FULLDOC?.hasForeignContent?.(container)) {
+            const foreignPolicy = typeof FULLDOC?.getDocForeignPolicy === 'function'
+              ? FULLDOC.getDocForeignPolicy(container, raw)
+              : (FULLDOC?.hasForeignContent?.(container) ? { mode: 'block', reason: 'foreign' } : { mode: 'none' });
+            if (foreignPolicy.mode === 'block') {
               entry.foreign = true;
+              if (foreignPolicy.reason) entry.foreignReason = foreignPolicy.reason;
               entry.engine = 'fast-foreign';
               anyWorkDone = true;
               fallbackContainer(container, null, false);
@@ -504,7 +554,10 @@
                 const status = FULLDOC.renderContainerDoc(container, raw, renderKey);
                 done = status === 'rendered' || status === 'stamped';
                 if (status === 'rendered') anyWorkDone = true;
-                if (done) entry.engine = 'doc';
+                if (done) {
+                  dirtyContainers.delete(container);
+                  entry.engine = 'doc';
+                }
               } catch (error) {
                 warn('full-doc rebuild failed, falling back to gaps:', error);
               }
@@ -514,17 +567,21 @@
                 const status = FULL.processContainerFull(container, raw, renderKey);
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
+                  dirtyContainers.delete(container);
                   if (status === 'rendered') anyWorkDone = true;
                   entry.engine = status === 'stamped' && container.dataset.fullEngine
                     ? container.dataset.fullEngine
                     : 'gaps';
                 } else if (status === 'rendered-partial') {
+                  dirtyContainers.delete(container);
                   anyWorkDone = true;
                   processContainer(container, null);
                   entry.engine = 'gaps-partial';
                 } else if (status === 'no-math') {
+                  dirtyContainers.delete(container);
                   entry.engine = 'gaps-no-op';
                 } else {
+                  dirtyContainers.delete(container);
                   anyWorkDone = true;
                   fallbackContainer(container);
                   entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
@@ -533,6 +590,7 @@
                 }
               } catch (error) {
                 warn('full-mode repair failed, falling back to fast:', error);
+                dirtyContainers.delete(container);
                 anyWorkDone = true;
                 fallbackContainer(container);
                 entry.engine = 'fast-fallback';
@@ -541,6 +599,7 @@
               }
             }
           } else {
+            dirtyContainers.delete(container);
             anyWorkDone = true;
             fallbackContainer(container);
             entryDegraded = true;
@@ -557,8 +616,10 @@
           perfStats.scans === 0 ||
           !lastScanReport ||
           lastScanReport.kind !== 'full' ||
+          lastFullDegraded !== pageDegraded ||
           lastScanReport.degraded !== pageDegraded;
         if (shouldRecordAndRefresh) {
+          lastFullDegraded = pageDegraded;
           recordPerfTiming('full', renderMs, fetchMs);
           recordScanReport({ kind: 'full', mode: 'full', jobs: jobs.length, degraded: pageDegraded, renderMs, fetchMs, decisions });
           UI.refreshOpenDevViews?.();
@@ -725,12 +786,54 @@
   }
 
   const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(IGNORED_UI_SELECTOR));
-  const isInsideExtensionControl = (node) => Boolean(getRootElement(node)?.closest?.(CONTROL_SELECTOR));
+  const isIgnoredTargetNode = (node) => Boolean(getRootElement(node)?.closest?.(IGNORED_TARGET_SELECTOR));
+
+  let uiRefreshTimer = null;
+
+  function scheduleThrottledUiRefresh() {
+    if (uiRefreshTimer !== null) return;
+    uiRefreshTimer = setTimeout(() => {
+      uiRefreshTimer = null;
+      if (debounceTimer !== null) {
+        pendingUiRefresh = true;
+        return;
+      }
+      runUnobserved(() => {
+        UI.ensurePromptLauncher();
+      });
+    }, UI_REFRESH_THROTTLE_MS);
+  }
+
+  function markDirtyContainer(node) {
+    const container = getRootElement(node)?.closest?.(CONTAINER_SELECTOR);
+    if (container) dirtyContainers.add(container);
+  }
+
+  function allNodeListIgnored(list) {
+    for (let i = 0; i < list.length; i++) {
+      if (!isIgnoredUiNode(list[i])) return false;
+    }
+    return true;
+  }
+
+  function someNodeListNonSelfMath(list) {
+    for (let i = 0; i < list.length; i++) {
+      const node = list[i];
+      if (!isSelfMutationNode(node) && !isIgnoredUiNode(node)) return true;
+    }
+    return false;
+  }
 
   function handleMutation(mutation) {
-    if (isIgnoredUiNode(mutation.target) || isInsideExtensionControl(mutation.target)) return false;
-    const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-    if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return false;
+    if (isIgnoredTargetNode(mutation.target)) return false;
+    if (
+      mutation.type === 'childList' &&
+      (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
+      allNodeListIgnored(mutation.addedNodes) &&
+      allNodeListIgnored(mutation.removedNodes)
+    ) {
+      return false;
+    }
 
     const fixerOff = typeof UI.isFixerEnabled === 'function' && !UI.isFixerEnabled();
     // Streaming growth signal: text/child growth inside math content, excluding
@@ -742,29 +845,38 @@
     if (mutation.type === 'childList') {
       if (isInsideMathContent(mutation.target)) {
         pendingScanRoots.add(mutation.target);
-        mutation.addedNodes.forEach((node) => {
+        for (let i = 0; i < mutation.addedNodes.length; i++) {
+          const node = mutation.addedNodes[i];
           if (!isIgnoredUiNode(node)) pendingScanRoots.add(node);
-        });
-        if (!isSelfMutationNode(mutation.target) &&
-          changedNodes.some((node) => !isSelfMutationNode(node) && !isIgnoredUiNode(node))) {
+        }
+        if (
+          !isSelfMutationNode(mutation.target) &&
+          (someNodeListNonSelfMath(mutation.addedNodes) || someNodeListNonSelfMath(mutation.removedNodes))
+        ) {
+          markDirtyContainer(mutation.target);
           noteMathContentMutation();
           pendingSettleRawForce = true;
           if (fixerOff) sawMathMutationWhileOff = true;
         }
       } else {
-        mutation.addedNodes.forEach((node) => {
+        for (let i = 0; i < mutation.addedNodes.length; i++) {
+          const node = mutation.addedNodes[i];
           if (!isIgnoredUiNode(node) && !isSelfMutationNode(node) &&
             (isInsideMathContent(node) || affectsMathContainerBoundary(node))) {
             pendingScanRoots.add(node);
             pendingSettleRawForce = true;
             if (fixerOff) sawMathMutationWhileOff = true;
           }
-        });
-        if (fixerOff && mutation.removedNodes.length > 0 &&
-          Array.from(mutation.removedNodes).some((node) =>
-            !isSelfMutationNode(node) && !isIgnoredUiNode(node) &&
-            (isInsideMathContent(node) || affectsMathContainerBoundary(node)))) {
-          sawMathMutationWhileOff = true;
+        }
+        if (fixerOff && mutation.removedNodes.length > 0) {
+          for (let i = 0; i < mutation.removedNodes.length; i++) {
+            const node = mutation.removedNodes[i];
+            if (!isSelfMutationNode(node) && !isIgnoredUiNode(node) &&
+              (isInsideMathContent(node) || affectsMathContainerBoundary(node))) {
+              sawMathMutationWhileOff = true;
+              break;
+            }
+          }
         }
         pendingUiRefresh = true;
       }
@@ -775,32 +887,43 @@
       if (isInsideMathContent(mutation.target)) {
         pendingScanRoots.add(mutation.target);
         if (!isSelfMutationNode(mutation.target)) {
+          markDirtyContainer(mutation.target);
           noteMathContentMutation();
           pendingSettleRawForce = true;
           if (fixerOff) sawMathMutationWhileOff = true;
         }
-      } else {
-        pendingUiRefresh = true;
+        return true;
       }
-      return true;
+      if (getRootElement(mutation.target)?.closest?.(COMPOSER_SELECTOR)) {
+        return false;
+      }
+      scheduleThrottledUiRefresh();
+      return false;
     }
 
     if (mutation.type === 'attributes') {
-      if (
-        (mutation.attributeName === 'hidden' || mutation.attributeName === 'aria-hidden') &&
-        (isInsideMathContent(mutation.target) || affectsMathContainerBoundary(mutation.target))
-      ) {
-        pendingScanRoots.add(mutation.target);
-        pendingFullScan = true;
-        pendingSettleScan = true;
-        pendingSettleRawForce = true;
+      if (mutation.attributeName === 'hidden' || mutation.attributeName === 'aria-hidden') {
+        const targetEl = getRootElement(mutation.target);
+        if (targetEl?.hidden === true || targetEl?.getAttribute?.('aria-hidden') === 'true') {
+          return false;
+        }
+        if (isInsideMathContent(mutation.target) || affectsMathContainerBoundary(mutation.target)) {
+          markDirtyContainer(mutation.target);
+          if (targetEl?.matches?.(CONTAINER_SELECTOR)) dirtyContainers.add(targetEl);
+          targetEl?.querySelectorAll?.(CONTAINER_SELECTOR)?.forEach((c) => dirtyContainers.add(c));
+          pendingScanRoots.add(mutation.target);
+          pendingFullScan = true;
+          pendingSettleScan = true;
+          pendingSettleRawForce = true;
+          return true;
+        }
       } else if (isInsideMathContent(mutation.target)) {
         pendingScanRoots.add(mutation.target);
         pendingSettleScan = true;
-      } else {
-        pendingUiRefresh = true;
+        return true;
       }
-      return true;
+      scheduleThrottledUiRefresh();
+      return false;
     }
 
     return true;
@@ -811,11 +934,17 @@
     lastObservedUrl = location.href;
     resetPerfStats(lastObservedUrl);
     clearQuietUpgradeTimer();
+    if (uiRefreshTimer !== null) {
+      clearTimeout(uiRefreshTimer);
+      uiRefreshTimer = null;
+    }
     sawMathMutationWhileOff = false;
     mathMutationTimes = [];
     streamingActive = false;
     lastMathMutationAt = 0;
     degradedContainers.clear();
+    dirtyContainers = new WeakSet();
+    lastFullDegraded = null;
     pendingSettleRoots.clear();
     pendingSettleFullDoc = false;
     pendingFullScan = true;
@@ -869,19 +998,26 @@
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       drainObserverRecords(false);
+      const modeBeforeScan = typeof UI.getFixerMode === 'function'
+        ? UI.getFixerMode()
+        : (UI.isFixerEnabled() ? 'fast' : 'off');
       const roots = pendingFullScan ? [document] : Array.from(pendingScanRoots);
-      const shouldSettle = pendingSettleScan || !pendingFullScan;
-      const settleRoots = roots.includes(document)
-        ? roots
-        : collectScanJobs(roots).map((job) => job.container);
-      if (shouldSettle) {
-        if (settleRoots.includes(document)) {
-          pendingSettleFullDoc = true;
-        } else {
-          settleRoots.forEach((container) => {
-            if (container?.isConnected) pendingSettleRoots.add(container);
-          });
+      if (modeBeforeScan !== 'off') {
+        const shouldSettle = pendingSettleScan || !pendingFullScan;
+        if (shouldSettle) {
+          const settleRoots = roots.includes(document)
+            ? roots
+            : collectScanJobs(roots).map((job) => job.container);
+          if (settleRoots.includes(document)) {
+            pendingSettleFullDoc = true;
+          } else {
+            settleRoots.forEach((container) => {
+              if (container?.isConnected) pendingSettleRoots.add(container);
+            });
+          }
         }
+      } else {
+        clearPendingSettleState();
       }
       pendingScanRoots.clear();
       const refreshUi =
@@ -898,7 +1034,10 @@
       }
       scan(roots, refreshUi);
 
-      if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
+      const modeAfterScan = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
+      if ((modeAfterScan === 'full' && !isMathQuiet() && quietUpgradeTimer !== null) || modeAfterScan === 'off') {
+        clearPendingSettleState();
+      } else if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
         clearSettleTimer();
         settleTimer = setTimeout(() => {
           settleTimer = null;
@@ -966,6 +1105,8 @@
       return;
     }
     startupPollCount++;
-    scan();
+    runUnobserved(() => {
+      UI.ensurePromptLauncher();
+    });
   }, 300);
 })();

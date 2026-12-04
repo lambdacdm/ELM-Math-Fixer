@@ -164,10 +164,28 @@
     ).replace(/\$(?!\$)[^$\r\n]+?\$/g, ' ');
   }
 
+  const CJK_RUN_RE = /[\u4e00-\u9fff]{4,}/g;
+  const MATH_TOKEN_RE = /\\[A-Za-z]+|[\^_{}A-Za-z0-9]/g;
+  const ZERO_PAIR_SCORE = Object.freeze({ fp: 0, math: 0, combined: 0 });
+
+  function getCjkPrefix24(compact) {
+    if (!compact) return '';
+    CJK_RUN_RE.lastIndex = 0;
+    let out = '';
+    let count = 0;
+    let m;
+    while (count < 3 && (m = CJK_RUN_RE.exec(compact)) !== null) {
+      out += m[0];
+      count++;
+      if (out.length >= 24) break;
+    }
+    return out.slice(0, 24);
+  }
+
   function fingerprintText(text) {
     const source = String(text || '');
     const compact = source.replace(/\s+/g, '');
-    const runs = compact.match(/[一-鿿]{4,}/g) || [];
+    const runs = compact.match(CJK_RUN_RE) || [];
     const fullCjk = runs.slice(0, 3).join('');
     const noMath = stripMarkdownForFingerprint(stripRawMathSegments(source));
     const mathSplitter = new RegExp(CORE.RAW_MATH_SEGMENT_SOURCE, 'g');
@@ -186,11 +204,39 @@
       const chunk = stripMarkdownForFingerprint(source.slice(last)).replace(/\s+/g, '');
       if (chunk.length >= 12) proseChunks.push(chunk);
     }
+    const cjk = fullCjk.slice(0, 60);
     return {
-      cjk: fullCjk.slice(0, 60),
+      cjk,
+      cjkPrefix24: cjk.slice(0, 24),
       fullCjk,
       head: noMath.replace(/\s+/g, '').slice(0, 80),
       proseChunks: proseChunks.slice(0, 6)
+    };
+  }
+
+  function prepareContainerForScoring(container) {
+    const rawText = safeContainerText(container);
+    const compact = String(rawText || '').replace(/\s+/g, '');
+    let cjkPrefixReady = false;
+    let cjkPrefix = '';
+    let proseReady = false;
+    let proseCompact = '';
+    return {
+      compact,
+      getCjkPrefix24() {
+        if (!cjkPrefixReady) {
+          cjkPrefix = getCjkPrefix24(compact);
+          cjkPrefixReady = true;
+        }
+        return cjkPrefix;
+      },
+      getProseCompact() {
+        if (!proseReady) {
+          proseCompact = stripRawMathSegments(safeContainerProseText(container)).replace(/\s+/g, '');
+          proseReady = true;
+        }
+        return proseCompact;
+      }
     };
   }
 
@@ -200,18 +246,24 @@
   // anchor): they count only when both sides carry enough prose to be
   // distinctive. Short-head mutual includes score below the match threshold
   // so they fall back to local heuristics instead of risking a false pairing.
-  function scoreContainerAgainstReply(containerText, fp, containerProseText) {
-    const compact = String(containerText || '').replace(/\s+/g, '');
+  function scoreContainerAgainstReply(containerInput, fp, containerProseText) {
+    const isPrepared = Boolean(containerInput && typeof containerInput === 'object');
+    const compact = isPrepared
+      ? containerInput.compact
+      : String(containerInput || '').replace(/\s+/g, '');
     if (!compact) return 0;
     if (fp.cjk) {
       if (compact.includes(fp.cjk)) return 100;
       if (fp.fullCjk && compact.length >= 16 && fp.fullCjk.includes(compact.slice(0, 60))) return 100;
-      const containerFp = fingerprintText(compact);
-      if (containerFp.cjk && fp.cjk.slice(0, 24) === containerFp.cjk.slice(0, 24)) return 90;
+      const containerPrefix = isPrepared ? containerInput.getCjkPrefix24() : getCjkPrefix24(compact);
+      const replyPrefix = fp.cjkPrefix24 !== undefined ? fp.cjkPrefix24 : fp.cjk.slice(0, 24);
+      if (containerPrefix && replyPrefix === containerPrefix) return 90;
     }
-    const proseCompact = stripRawMathSegments(
-      containerProseText !== undefined && containerProseText !== null ? containerProseText : containerText
-    ).replace(/\s+/g, '');
+    const proseCompact = isPrepared
+      ? containerInput.getProseCompact()
+      : stripRawMathSegments(
+        containerProseText !== undefined && containerProseText !== null ? containerProseText : containerInput
+      ).replace(/\s+/g, '');
     if (fp.head) {
       const compactForward = compact.includes(fp.head);
       const compactReverse = compact.length >= 12 && fp.head.includes(compact.slice(0, 80));
@@ -272,7 +324,7 @@
     const extracted = extractReplyList(json);
     if (!extracted || extracted.list.length === 0) return { status: response.status, error: 'shape-mismatch' };
     if (!extracted.trusted && !looksLikeChatUrl(hrefAtStart)) return { status: response.status, error: 'untrusted-shape' };
-    const replies = normalizeList(extracted.list).map(withFingerprints);
+    const replies = normalizeList(extracted.list);
     if (replies.length === 0) return { status: response.status, error: 'empty-replies' };
     return { replies, chatId: chatIdOf(json, hrefAtStart), shape: extracted.via, status: response.status };
   }
@@ -281,10 +333,47 @@
     const blobs = scanEmbeddedReplies();
     for (const found of blobs) {
       if (!found.trusted && !looksLikeChatUrl(hrefAtStart)) continue;
-      const replies = normalizeList(found.list).map(withFingerprints);
+      const replies = normalizeList(found.list);
       if (replies.length > 0) return { replies, chatId: hrefAtStart };
     }
     return null;
+  }
+
+  function finalizeCachedReplies(rawReplies, prevSameHref) {
+    let prevFpByRaw = null;
+    if (prevSameHref && Array.isArray(prevSameHref.replies) && prevSameHref.replies.length > 0) {
+      prevFpByRaw = new Map();
+      for (const prev of prevSameHref.replies) {
+        if (prev && typeof prev.raw === 'string' && !prevFpByRaw.has(prev.raw)) {
+          prevFpByRaw.set(prev.raw, prev);
+        }
+      }
+    }
+    const replyIndexById = new Map();
+    const replyIndexByStrId = new Map();
+    const replies = new Array(rawReplies.length);
+    for (let i = 0; i < rawReplies.length; i++) {
+      const entry = rawReplies[i];
+      const cachedFp = prevFpByRaw ? prevFpByRaw.get(entry.raw) : null;
+      const reply = cachedFp
+        ? {
+            ...entry,
+            cjk: cachedFp.cjk,
+            cjkPrefix24: cachedFp.cjkPrefix24,
+            fullCjk: cachedFp.fullCjk,
+            head: cachedFp.head,
+            proseChunks: cachedFp.proseChunks,
+            mathCounts: cachedFp.mathCounts
+          }
+        : withFingerprints(entry);
+      replies[i] = reply;
+      if (reply && hasId(reply.id)) {
+        if (!replyIndexById.has(reply.id)) replyIndexById.set(reply.id, i);
+        const strId = String(reply.id);
+        if (!replyIndexByStrId.has(strId)) replyIndexByStrId.set(strId, i);
+      }
+    }
+    return { replies, replyIndexById, replyIndexByStrId };
   }
 
   async function ensureRaw(options = {}) {
@@ -358,10 +447,19 @@
           );
           const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
           const nextStickyGen = unchanged && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
+          const finalized = unchanged
+            ? {
+                replies: prevSameHref.replies,
+                replyIndexById: prevSameHref.replyIndexById,
+                replyIndexByStrId: prevSameHref.replyIndexByStrId
+              }
+            : finalizeCachedReplies(fetched.replies, prevSameHref);
           cache = {
             href: hrefAtStart,
             chatId: fetched.chatId,
-            replies: fetched.replies,
+            replies: finalized.replies,
+            replyIndexById: finalized.replyIndexById,
+            replyIndexByStrId: finalized.replyIndexByStrId,
             fetchedAt: Date.now(),
             revision,
             stickyGen: nextStickyGen
@@ -417,13 +515,23 @@
 
   function mathTokenCounts(source) {
     const counts = new Map();
-    const bump = (token) => counts.set(token, (counts.get(token) || 0) + 1);
-    const rest = String(source || '').replace(/\\[A-Za-z]+/g, (cmd) => {
-      bump(cmd);
-      return ' ';
-    });
-    rest.replace(/[\^_{}A-Za-z0-9]/g, bump);
+    const src = String(source || '');
+    let total = 0;
+    MATH_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = MATH_TOKEN_RE.exec(src)) !== null) {
+      const token = m[0];
+      counts.set(token, (counts.get(token) || 0) + 1);
+      total++;
+    }
+    counts._total = total;
     return counts;
+  }
+
+  function sumMapValues(map) {
+    let total = 0;
+    for (const v of map.values()) total += v;
+    return total;
   }
 
   function extractRawMathBodies(raw) {
@@ -446,45 +554,55 @@
       const nodes = container && container.querySelectorAll
         ? container.querySelectorAll('annotation[encoding="application/x-tex"]')
         : [];
+      const hasHiddenBackup = typeof container?.querySelector === 'function'
+        ? Boolean(container.querySelector(HIDDEN_BACKUP_SELECTOR))
+        : true;
       const sources = [];
-      Array.from(nodes).forEach((node) => {
-        if (node.closest?.(HIDDEN_BACKUP_SELECTOR)) return;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (hasHiddenBackup && node.closest?.(HIDDEN_BACKUP_SELECTOR)) continue;
         if (node.textContent) sources.push(node.textContent);
-      });
+      }
       if (sources.length === 0 && container && container.querySelectorAll) {
-        Array.from(container.querySelectorAll('.katex')).forEach((node) => {
-          if (node.closest?.(HIDDEN_BACKUP_SELECTOR)) return;
+        const katexNodes = container.querySelectorAll('.katex');
+        for (let i = 0; i < katexNodes.length; i++) {
+          const node = katexNodes[i];
+          if (hasHiddenBackup && node.closest?.(HIDDEN_BACKUP_SELECTOR)) continue;
           const latex = node.dataset && node.dataset.copytexLatex;
           if (latex) sources.push(latex);
-        });
+        }
       }
       return mathTokenCounts(sources.join('\n'));
     } catch {
-      return new Map();
+      const empty = new Map();
+      empty._total = 0;
+      return empty;
     }
   }
 
   function multisetJaccard(a, b) {
     try {
-      if ((!a || a.size === 0) && (!b || b.size === 0)) return 0;
-      const keys = new Set([...(a ? a.keys() : []), ...(b ? b.keys() : [])]);
+      if (!a || !b || a.size === 0 || b.size === 0) return 0;
+      const sumA = typeof a._total === 'number' ? a._total : sumMapValues(a);
+      const sumB = typeof b._total === 'number' ? b._total : sumMapValues(b);
+      if (sumA < 3 || sumB < 3) return 0;
+      const [small, large] = a.size <= b.size ? [a, b] : [b, a];
       let inter = 0;
-      let union = 0;
-      keys.forEach((key) => {
-        const x = (a && a.get(key)) || 0;
-        const y = (b && b.get(key)) || 0;
-        inter += Math.min(x, y);
-        union += Math.max(x, y);
-      });
-      if (inter < 3 || union < 3) return 0;
+      for (const [key, x] of small) {
+        const y = large.get(key);
+        if (y) inter += x < y ? x : y;
+      }
+      if (inter < 3) return 0;
+      const union = sumA + sumB - inter;
+      if (union < 3) return 0;
       return (inter / union) * 100;
     } catch {
       return 0;
     }
   }
 
-  function scorePair(containerText, domMath, reply, containerProseText) {
-    const fp = scoreContainerAgainstReply(containerText, reply, containerProseText);
+  function scorePair(containerInput, domMath, reply, containerProseText) {
+    const fp = scoreContainerAgainstReply(containerInput, reply, containerProseText);
     const math = multisetJaccard(domMath, reply.mathCounts) * 0.9;
     return { fp, math, combined: Math.max(fp, math) };
   }
@@ -507,7 +625,10 @@
       const hit = stickyPairing.get(container);
       if (!hit || hit.key !== key || hit.gen !== cache.stickyGen) return null;
       if (!hasId(hit.replyId)) return null;
-      const reply = cache.replies.find((entry) => entry.id === hit.replyId);
+      const idx = cache.replyIndexById?.get(hit.replyId);
+      const reply = idx !== undefined
+        ? cache.replies[idx]
+        : cache.replies.find((entry) => entry.id === hit.replyId);
       return reply && reply.raw ? { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true } : null;
     } catch {
       return null;
@@ -675,21 +796,27 @@
 
   function findReplyIndexForSticky(replies, sticky) {
     if (!Array.isArray(replies) || !sticky || !hasId(sticky.replyId)) return -1;
+    if (cache && cache.replies === replies && cache.replyIndexById) {
+      const hit = cache.replyIndexById.get(sticky.replyId);
+      return hit !== undefined ? hit : -1;
+    }
     return replies.findIndex((entry) => entry && entry.id === sticky.replyId);
   }
 
   function alignContainersToReplies(containers, replies, fixedByIndex = null, blockedReplies = null) {
     const FIXED_ANCHOR_SCORE = 1000;
+    const prepared = containers.map((container, idx) =>
+      (fixedByIndex && fixedByIndex.has(idx)) ? null : prepareContainerForScoring(container)
+    );
     const scored = containers.map((container, idx) => {
       if (fixedByIndex && fixedByIndex.has(idx)) {
-        return replies.map(() => ({ fp: 0, math: 0, combined: 0 }));
+        return null;
       }
-      const text = safeContainerText(container);
-      const proseText = safeContainerProseText(container);
+      const struct = prepared[idx];
       const domMath = domMathCounts(container);
       return replies.map((reply) => {
-        if (!reply.raw) return { fp: 0, math: 0, combined: 0 };
-        return scorePair(text, domMath, reply, proseText);
+        if (!reply.raw) return ZERO_PAIR_SCORE;
+        return scorePair(struct, domMath, reply);
       });
     });
     const n = containers.length;
@@ -775,7 +902,7 @@
         (next && strong.has(next.containerIndex) && next.replyIndex > replyIndex);
       if (directionOk) kept.push(pair);
     });
-    return kept.map(({ containerIndex, replyIndex }) => ({
+    const aligned = kept.map(({ containerIndex, replyIndex }) => ({
       container: containers[containerIndex],
       reply: replies[replyIndex],
       replyIndex,
@@ -784,6 +911,7 @@
       combined: scored[containerIndex][replyIndex].combined,
       orderOk: true
     }));
+    return { aligned, scored, prepared };
   }
 
   // Batch pairing for one scan tick: sticky hits, then order-backed
@@ -796,6 +924,7 @@
       const key = getCacheKey();
       const ordered = [];
       const live = [];
+      const livePositions = [];
       const stickyRows = [];
       const fixedByIndex = new Map();
       const claimedReplies = new Set();
@@ -814,6 +943,7 @@
           stickyRows.push(buildDecisionRow(container, { ...sticky, sticky: true, reason: 'sticky' }, true));
         } else {
           live.push(container);
+          livePositions.push(pos);
         }
       });
       if (live.length === 0) {
@@ -821,7 +951,7 @@
         lastDecisionKey = key;
         return out;
       }
-      const aligned = alignContainersToReplies(ordered, cache.replies, fixedByIndex, claimedReplies);
+      const { aligned, scored, prepared } = alignContainersToReplies(ordered, cache.replies, fixedByIndex, claimedReplies);
       const rows = [];
       const note = (container, outcome) => {
         rows.push(buildDecisionRow(container, outcome, out.has(container)));
@@ -835,31 +965,57 @@
           reason: combined >= MATCH_THRESHOLD ? 'aligned' : 'aligned-weak'
         });
       });
-      live.forEach((container) => {
+      live.forEach((container, liveIdx) => {
         if (out.has(container)) return;
-        const best = bestSingleMatch(container, claimedReplies);
-        if (best.reply && best.score >= MATCH_THRESHOLD) {
-          const replyIndex = cache.replies.indexOf(best.reply);
-          if (replyIndex >= 0) claimedReplies.add(replyIndex);
+        const pos = livePositions[liveIdx];
+        const struct = prepared[pos];
+        const row = struct && struct.compact ? scored[pos] : null;
+        let bestReply = null;
+        let bestIndex = -1;
+        let bestScore = 0;
+        let bestFp = 0;
+        let bestMath = 0;
+        if (row) {
+          for (let idx = 0; idx < cache.replies.length; idx++) {
+            if (claimedReplies.has(idx)) continue;
+            const cell = row[idx];
+            if (!cell || cell.combined <= bestScore) continue;
+            const reply = cache.replies[idx];
+            if (!reply.raw) continue;
+            bestScore = cell.combined;
+            bestFp = cell.fp;
+            bestMath = cell.math;
+            bestReply = reply;
+            bestIndex = idx;
+          }
+        }
+        if (bestReply && bestScore >= MATCH_THRESHOLD) {
+          if (bestIndex >= 0) claimedReplies.add(bestIndex);
           out.set(container, {
-            raw: best.reply.raw,
-            replyId: best.reply.id,
-            score: best.score,
+            raw: bestReply.raw,
+            replyId: bestReply.id,
+            score: bestScore,
             orderOk: false,
-            fpScore: best.fpScore,
-            mathScore: best.mathScore
+            fpScore: bestFp,
+            mathScore: bestMath
           });
-          writeSticky(container, key, best.reply, { ...best, orderOk: false });
+          writeSticky(container, key, bestReply, {
+            reply: bestReply,
+            score: bestScore,
+            fpScore: bestFp,
+            mathScore: bestMath,
+            orderOk: false
+          });
           note(container, {
-            replyId: best.reply.id, score: best.score, orderOk: false,
-            fpScore: best.fpScore, mathScore: best.mathScore, reason: 'legacy-single'
+            replyId: bestReply.id, score: bestScore, orderOk: false,
+            fpScore: bestFp, mathScore: bestMath, reason: 'legacy-single'
           });
           return;
         }
         note(container, {
-          replyId: null, score: best.score, orderOk: false,
-          fpScore: best.fpScore, mathScore: best.mathScore,
-          reason: unmatchedReason(best.score)
+          replyId: null, score: bestScore, orderOk: false,
+          fpScore: bestFp, mathScore: bestMath,
+          reason: unmatchedReason(bestScore)
         });
       });
       lastDecisions = stickyRows.concat(rows);
@@ -883,9 +1039,10 @@
     try {
       if (!hasCacheForCurrentHref() || !hasId(id)) return null;
       const target = String(id);
-      const entry = cache.replies.find(
-        (item) => item && hasId(item.id) && String(item.id) === target
-      );
+      const idx = cache.replyIndexByStrId?.get(target);
+      const entry = idx !== undefined
+        ? cache.replies[idx]
+        : cache.replies.find((item) => item && hasId(item.id) && String(item.id) === target);
       return entry && typeof entry.raw === 'string' ? entry.raw : null;
     } catch {
       return null;
