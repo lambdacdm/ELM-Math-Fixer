@@ -18,6 +18,13 @@ if (-not $readme.Contains("Extension version: $version.")) {
   throw "README.md version does not match manifest.json ($version)."
 }
 
+if (Get-Command node -ErrorAction SilentlyContinue) {
+  & node (Join-Path $root 'tests\metadata.test.js')
+  if ($LASTEXITCODE -ne 0) {
+    throw 'tests/metadata.test.js failed.'
+  }
+}
+
 if (-not $OutputPath) {
   $OutputPath = Join-Path (Split-Path $root -Parent) "ELM-Math-Fixer-v$version.zip"
 } elseif (-not [IO.Path]::IsPathRooted($OutputPath)) {
@@ -109,6 +116,10 @@ try {
     if ($required -notin $entryNames) {
       throw "Package is missing $required."
     }
+  }
+  $unexpected = $entryNames | Where-Object { $_ -notin $relativeSet }
+  if ($unexpected) {
+    throw "Package contains unexpected entries not in allowlist: $($unexpected -join ', ')"
   }
   $forbidden = $entryNames | Where-Object {
     $_ -like '.git/*' -or

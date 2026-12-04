@@ -32,6 +32,13 @@
   // Last batch pairing decisions (for diagnostics).
   let lastDecisions = []; // [{ preview, replyId, score, orderOk, reason, at }]
   let lastDecisionKey = null;
+  let decisionRowByContainer = new WeakMap();
+
+  function resetDecisions(key = null, rows = []) {
+    lastDecisions = rows;
+    lastDecisionKey = key;
+    decisionRowByContainer = new WeakMap();
+  }
 
   function isElmPage() {
     try {
@@ -406,6 +413,7 @@
           // JSON only as a fallback when the network fails or changes shape.
           let fetched = null;
           let meta = null;
+          const fetchStartedAt = Date.now();
           try {
             fetched = await fetchNetworkRaw(hrefAtStart);
           } catch {
@@ -467,7 +475,7 @@
             revision,
             stickyGen: nextStickyGen
           };
-          lastFetchSuccessAt = cache.fetchedAt;
+          lastFetchSuccessAt = fetchStartedAt;
           return cache;
         } catch {
           return null;
@@ -699,7 +707,6 @@
 
   function buildDecisionRow(container, outcome, paired) {
     return {
-      el: container,
       preview: previewOf(container),
       replyId: outcome.replyId ?? null,
       paired,
@@ -717,17 +724,18 @@
     // outcome: { raw|null, replyId, score, orderOk, fpScore, mathScore, reason }
     try {
       if (lastDecisionKey !== key) {
-        lastDecisions = [];
-        lastDecisionKey = key;
+        resetDecisions(key, []);
       }
       const row = buildDecisionRow(
         container,
         outcome,
         typeof outcome.raw === 'string' && outcome.raw.length > 0
       );
-      const index = lastDecisions.findIndex((entry) => entry.el === container);
+      const existing = decisionRowByContainer.get(container);
+      const index = existing ? lastDecisions.indexOf(existing) : -1;
       if (index >= 0) lastDecisions[index] = row;
       else lastDecisions.push(row);
+      decisionRowByContainer.set(container, row);
       if (lastDecisions.length > 200) lastDecisions.splice(0, lastDecisions.length - 200);
     } catch {
       // Diagnostics never break pairing.
@@ -756,7 +764,7 @@
             ageMs: Date.now() - cache.fetchedAt
           }
           : null,
-        decisions: lastDecisions.map(({ el, ...rest }) => ({ ...rest }))
+        decisions: lastDecisions.map((row) => ({ ...row }))
       };
     } catch {
       return null;
@@ -939,6 +947,7 @@
       const live = [];
       const livePositions = [];
       const stickyRows = [];
+      const stickyContainers = [];
       const fixedByIndex = new Map();
       const claimedReplies = new Set();
       containers.forEach((container) => {
@@ -954,20 +963,23 @@
             claimedReplies.add(replyIndex);
           }
           stickyRows.push(buildDecisionRow(container, { ...sticky, sticky: true, reason: 'sticky' }, true));
+          stickyContainers.push(container);
         } else {
           live.push(container);
           livePositions.push(pos);
         }
       });
       if (live.length === 0) {
-        lastDecisions = stickyRows;
-        lastDecisionKey = key;
+        resetDecisions(key, stickyRows);
+        for (let i = 0; i < stickyRows.length; i++) decisionRowByContainer.set(stickyContainers[i], stickyRows[i]);
         return out;
       }
       const { aligned, scored, prepared } = alignContainersToReplies(ordered, cache.replies, fixedByIndex, claimedReplies);
       const rows = [];
+      const rowContainers = [];
       const note = (container, outcome) => {
         rows.push(buildDecisionRow(container, outcome, out.has(container)));
+        rowContainers.push(container);
       };
       aligned.forEach(({ container, reply, replyIndex, fpScore, mathScore, combined, orderOk }) => {
         out.set(container, { raw: reply.raw, replyId: reply.id, score: combined, orderOk, fpScore, mathScore });
@@ -1013,7 +1025,6 @@
             mathScore: bestMath
           });
           writeSticky(container, key, bestReply, {
-            reply: bestReply,
             score: bestScore,
             fpScore: bestFp,
             mathScore: bestMath,
@@ -1031,8 +1042,9 @@
           reason: unmatchedReason(bestScore)
         });
       });
-      lastDecisions = stickyRows.concat(rows);
-      lastDecisionKey = key;
+      resetDecisions(key, stickyRows.concat(rows));
+      for (let i = 0; i < stickyRows.length; i++) decisionRowByContainer.set(stickyContainers[i], stickyRows[i]);
+      for (let i = 0; i < rows.length; i++) decisionRowByContainer.set(rowContainers[i], rows[i]);
     } catch {
       // Batch is best-effort; callers fall back per container only on failure.
       return null;
@@ -1067,8 +1079,7 @@
     inflight = null;
     inflightGen++;
     activeHref = null;
-    lastDecisions = [];
-    lastDecisionKey = null;
+    resetDecisions(null, []);
     lastFetchMeta = null;
     lastFetchSuccessAt = 0;
   }

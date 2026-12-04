@@ -72,6 +72,8 @@
     'raw-no-anchors': 'Skipped (no anchors)',
     'raw-gaps-noop': 'Skipped (gaps)',
     'raw-fallback-skipped': 'Skipped (gap threw)',
+    'raw-no-cache': 'Skipped (no cache)',
+    'raw-fetch-failed': 'Skipped (fetch failed)',
     'raw-unpaired': 'Skipped (unpaired)'
   };
 
@@ -641,8 +643,11 @@
   }
 
   function buildMessageBreakdownRows(report, byPreview) {
+    if (!report.enabled || report.mode === 'off') return [];
     const scanRows = (report.scan && report.scan.decisions) || [];
-    const pairingPool = ((report.pairing && report.pairing.decisions) || []).map((d) => ({ ...d }));
+    const pairingPool = report.mode === 'lite'
+      ? []
+      : ((report.pairing && report.pairing.decisions) || []).map((d) => ({ ...d }));
     const repairPool = (byPreview || []).map((r) => ({ ...r }));
     const merged = [];
 
@@ -788,32 +793,41 @@
     kpiGrid.appendChild(createDevKpiCard('Render Speed', speedVal, speedSub, speedPill[0], speedPill[1]));
 
     const pairedCount = pairingDecisions.filter((d) => d.paired).length;
-    const isLiteMode = report.mode === 'lite';
-    const pairingPill = isLiteMode
-      ? ['Lite mode', 'muted']
-      : scan?.degraded === true
-        ? [report.mode === 'raw' ? 'Partial skip' : 'Fallback', 'warn']
-        : pairingDecisions.length > 0 && pairedCount === pairingDecisions.length
-          ? ['Aligned', 'ok']
-          : pairingDecisions.length > 0
-            ? ['Partial', 'warn']
-            : ['No data', 'muted'];
-    const pairingVal = isLiteMode
-      ? 'Not used'
-      : pairingDecisions.length > 0
-        ? `${pairedCount} / ${pairingDecisions.length}`
-        : dom.fullDocContainers > 0
-          ? `${dom.fullDocContainers} raw-doc`
-          : 'n/a';
-    const pairingSub = isLiteMode
-      ? 'Lite mode runs on-page without raw chat pairing'
-      : scan?.degraded === true
-        ? (report.mode === 'raw' ? 'Raw skipped >=1 reply (strict mode)' : 'Lite fallback used on >=1 reply')
-        : scan?.degraded === null
-          ? 'Streaming Lite preview (waiting for settle)'
-          : pairingDecisions.length > 0
-            ? `${pairedCount} replies matched to raw Markdown`
-            : 'Open a chat and run a scan to inspect pairing';
+    const isOffMode = !report.enabled || report.mode === 'off';
+    const isLiteMode = report.enabled && report.mode === 'lite';
+    const pairingPill = isOffMode
+      ? ['Fixer Off', 'muted']
+      : isLiteMode
+        ? ['Lite mode', 'muted']
+        : scan?.degraded === true
+          ? [report.mode === 'raw' ? 'Partial skip' : 'Fallback', 'warn']
+          : pairingDecisions.length > 0 && pairedCount === pairingDecisions.length
+            ? ['Aligned', 'ok']
+            : pairingDecisions.length > 0
+              ? ['Partial', 'warn']
+              : ['No data', 'muted'];
+    const pairingVal = isOffMode
+      ? 'Off'
+      : isLiteMode
+        ? 'Not used'
+        : pairingDecisions.length > 0
+          ? `${pairedCount} / ${pairingDecisions.length}`
+          : dom.fullDocContainers > 0
+            ? `${dom.fullDocContainers} raw-doc`
+            : 'n/a';
+    const pairingSub = isOffMode
+      ? 'Raw pairing is paused while Fixer is Off'
+      : isLiteMode
+        ? 'Lite mode runs on-page without raw chat pairing'
+        : scan?.degraded === true
+          ? (report.mode === 'raw' ? 'Raw skipped >=1 reply (strict mode)' : 'Lite fallback used on >=1 reply')
+          : scan?.degraded === null && report.mode !== 'raw'
+            ? 'Streaming Lite preview (waiting for settle)'
+            : scan?.degraded === null
+              ? 'Waiting for streaming to finish before Raw render'
+              : pairingDecisions.length > 0
+                ? `${pairedCount} replies matched to raw Markdown`
+                : 'Open a chat and run a scan to inspect pairing';
     kpiGrid.appendChild(createDevKpiCard('Pairing Health', pairingVal, pairingSub, pairingPill[0], pairingPill[1]));
 
     const cachePill = mem && mem.rawCacheReplies > 0
@@ -1015,7 +1029,15 @@
       if (scan.renderMs !== null && scan.renderMs !== undefined) timingParts.push(`render ${formatMs(scan.renderMs)}`);
       if (scan.fetchMs !== null && scan.fetchMs !== undefined) timingParts.push(`fetch ${formatMs(scan.fetchMs)}`);
       appendDevKvRow(scanKv, 'Timing', timingParts.length > 0 ? timingParts.join(', ') : 'n/a');
-      appendDevKvRow(scanKv, 'Fallback used', scan.degraded === null || scan.degraded === undefined ? 'n/a (streaming)' : String(scan.degraded));
+      const degradedLabel = report.mode === 'raw' ? 'Replies skipped' : 'Fallback used';
+      const degradedValue = isOffMode
+        ? 'n/a (off)'
+        : isLiteMode
+          ? 'n/a (lite)'
+          : scan.degraded === null || scan.degraded === undefined
+            ? 'n/a (streaming)'
+            : String(scan.degraded);
+      appendDevKvRow(scanKv, degradedLabel, degradedValue);
       appendDevKvRow(scanKv, 'Recorded', devAge(scan.at));
     }
     internalsGrid.appendChild(scanKv);

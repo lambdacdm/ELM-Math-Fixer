@@ -55,7 +55,6 @@ markdown.elm-math-rescued-container,
 
 #elm-math-fixer-prompt-button.elm-mf-sidebar:hover {
   background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 9%, transparent);
-  border-color: transparent;
 }
 
 #elm-math-fixer-prompt-button.elm-mf-sidebar .elm-mf-launcher-icon {
@@ -152,13 +151,13 @@ blockquote .katex-display,
 }
 
 #elm-math-fixer-toggle[data-enabled="false"] .elm-mf-switch-track {
-  background: var(--elm-mf-off-track, #dce3df);
-  box-shadow: inset 0 0 0 1px var(--elm-mf-off-border, #829188);
+  background: #dce3df;
+  box-shadow: inset 0 0 0 1px #829188;
 }
 
 #elm-math-fixer-toggle[data-enabled="false"] .elm-mf-switch-thumb {
-  background: var(--elm-mf-off-thumb, #748178);
-  color: var(--elm-mf-off-icon, #dfe5e1);
+  background: #748178;
+  color: #dfe5e1;
   transform: translateX(0);
 }
 
@@ -167,7 +166,7 @@ blockquote .katex-display,
 }
 
 #elm-math-fixer-toggle[data-enabled="false"]:hover .elm-mf-switch-track {
-  background: color-mix(in srgb, var(--elm-mf-off-track, #dce3df) 90%, black);
+  background: color-mix(in srgb, #dce3df 90%, black);
 }
 
 #elm-math-fixer-toggle .elm-mf-power-icon {
@@ -193,12 +192,12 @@ blockquote .katex-display,
 }
 
 #elm-math-fixer-toggle.elm-mf-compact[data-enabled="false"] {
-  border-color: var(--elm-mf-off-border, #829188);
-  color: var(--elm-mf-off-thumb, #748178);
+  border-color: #829188;
+  color: #748178;
 }
 
 #elm-math-fixer-toggle.elm-mf-compact[data-enabled="false"]:hover {
-  background: color-mix(in srgb, var(--elm-mf-off-track, #dce3df) 45%, transparent);
+  background: color-mix(in srgb, #dce3df 45%, transparent);
 }
 
 #elm-math-fixer-toggle.elm-mf-compact .elm-mf-switch-label,
@@ -215,6 +214,7 @@ blockquote .katex-display,
   background: transparent;
   border: 1px solid var(--elm-mf-accent, #2f6f59);
   border-radius: 999px;
+  box-sizing: border-box;
   cursor: default;
   gap: 0;
   height: auto;
@@ -251,7 +251,7 @@ blockquote .katex-display,
 }
 
 #elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode[data-mode="off"][data-selected="true"] {
-  background: var(--elm-mf-off-thumb, #6b766f);
+  background: #6b766f;
   color: #fff;
 }
 
@@ -282,6 +282,11 @@ blockquote .katex-display,
   line-height: 1;
   padding: 0;
   width: 100%;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-power-icon:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 30%, transparent);
+  outline-offset: 2px;
 }
 
 #elm-math-fixer-toggle[data-control-style="bar"].elm-mf-compact {
@@ -399,7 +404,7 @@ blockquote .katex-display,
   background: #eef6f2;
   border: 1px solid #b8d5c7;
   border-radius: 7px;
-  color: #2f6f59;
+  color: var(--elm-mf-accent, #2f6f59);
   cursor: pointer;
   font: 650 13px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   min-height: 30px;
@@ -426,12 +431,12 @@ blockquote .katex-display,
   }
 
   #elm-math-fixer-toggle[data-enabled="false"] {
-    border-color: var(--elm-mf-off-border, #829188);
-    color: var(--elm-mf-off-thumb, #748178);
+    border-color: #829188;
+    color: #748178;
   }
 
   #elm-math-fixer-toggle[data-enabled="false"]:hover {
-    background: color-mix(in srgb, var(--elm-mf-off-track, #dce3df) 45%, transparent);
+    background: color-mix(in srgb, #dce3df 45%, transparent);
   }
 
   #elm-math-fixer-toggle .elm-mf-switch-label,
@@ -442,6 +447,26 @@ blockquote .katex-display,
   #elm-math-fixer-toggle .elm-mf-power-icon {
     display: inline;
     font: 600 23px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
+  }
+
+  #elm-math-fixer-toggle[data-control-style="bar"] {
+    border-radius: 8px;
+    height: 42px;
+    margin: 0 12px 0 0;
+    min-height: 42px;
+    padding: 0;
+    width: 42px;
+  }
+
+  #elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode {
+    display: none;
+  }
+
+  #elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-power-icon {
+    align-items: center;
+    display: inline-flex;
+    font: 600 23px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
+    justify-content: center;
   }
 }
 
@@ -792,7 +817,6 @@ blockquote .katex-display,
 .elm-mf-link-btn {
   background: #ffffff;
   border: 1px solid #cad8d1;
-  color: #324149;
 }
 
 .elm-mf-btn-secondary:hover {
@@ -1107,7 +1131,7 @@ blockquote .katex-display,
 .elm-mf-link-btn {
   align-items: center;
   box-sizing: border-box;
-  color: #2f6f59;
+  color: var(--elm-mf-accent, #2f6f59);
   display: inline-flex;
   text-decoration: none;
 }

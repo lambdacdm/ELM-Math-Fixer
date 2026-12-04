@@ -443,15 +443,55 @@
     return { color: best?.color || null, skippedHovered };
   }
 
-  function syncElmAccentColor(promptButton, toggle) {
-    const accent = readElmAccentColor();
-    if (accent) {
-      [document.documentElement, promptButton, toggle].forEach((control) => {
-        if (control?.style && control.style.getPropertyValue('--elm-mf-accent') !== accent) {
-          control.style.setProperty('--elm-mf-accent', accent);
-        }
-      });
+  const BUNDLED_KATEX_FONTS = [
+    ['KaTeX_AMS', 'KaTeX_AMS-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Caligraphic', 'KaTeX_Caligraphic-Bold.woff2', '700', 'normal'],
+    ['KaTeX_Caligraphic', 'KaTeX_Caligraphic-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Fraktur', 'KaTeX_Fraktur-Bold.woff2', '700', 'normal'],
+    ['KaTeX_Fraktur', 'KaTeX_Fraktur-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Main', 'KaTeX_Main-Bold.woff2', '700', 'normal'],
+    ['KaTeX_Main', 'KaTeX_Main-BoldItalic.woff2', '700', 'italic'],
+    ['KaTeX_Main', 'KaTeX_Main-Italic.woff2', '400', 'italic'],
+    ['KaTeX_Main', 'KaTeX_Main-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Math', 'KaTeX_Math-BoldItalic.woff2', '700', 'italic'],
+    ['KaTeX_Math', 'KaTeX_Math-Italic.woff2', '400', 'italic'],
+    ['KaTeX_SansSerif', 'KaTeX_SansSerif-Bold.woff2', '700', 'normal'],
+    ['KaTeX_SansSerif', 'KaTeX_SansSerif-Italic.woff2', '400', 'italic'],
+    ['KaTeX_SansSerif', 'KaTeX_SansSerif-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Script', 'KaTeX_Script-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Size1', 'KaTeX_Size1-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Size2', 'KaTeX_Size2-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Size3', 'KaTeX_Size3-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Size4', 'KaTeX_Size4-Regular.woff2', '400', 'normal'],
+    ['KaTeX_Typewriter', 'KaTeX_Typewriter-Regular.woff2', '400', 'normal']
+  ];
+  let bundledFontsRegistered = false;
+
+  function registerBundledKatexFonts() {
+    if (bundledFontsRegistered) return;
+    bundledFontsRegistered = true;
+    try {
+      const getURL = globalThis.chrome?.runtime?.getURL;
+      if (typeof getURL !== 'function' || typeof FontFace !== 'function' || !document?.fonts?.add) return;
+      for (let i = 0; i < BUNDLED_KATEX_FONTS.length; i++) {
+        const [family, file, weight, style] = BUNDLED_KATEX_FONTS[i];
+        const url = getURL(`katex/fonts/${file}`);
+        if (!url) continue;
+        const face = new FontFace(family, `url("${url}") format("woff2")`, { weight, style });
+        document.fonts.add(face);
+      }
+    } catch {
+      // Fall back silently to host/system fonts when extension font loading is unavailable.
     }
+  }
+
+  function applyElmAccentColor(accent, promptButton, toggle) {
+    if (!accent) return;
+    [document.documentElement, promptButton, toggle].forEach((control) => {
+      if (control?.style && control.style.getPropertyValue('--elm-mf-accent') !== accent) {
+        control.style.setProperty('--elm-mf-accent', accent);
+      }
+    });
   }
 
   function setStyleIfChanged(styleObj, prop, value) {
@@ -474,15 +514,14 @@
     });
   }
 
-  function syncFixerToggleFont(toggle) {
-    // Labels are only visible when docked (which implies a native anchor exists);
-    // in compact/fallback the labels shrink, so early-return is exact.
-    const anchor = getLeftmostTopBarControl();
-    if (!anchor) return;
-    const font = getComputedStyle(anchor);
-    const labels = toggle.querySelectorAll('.elm-mf-switch-label, .elm-mf-mode-label');
-    if (labels.length === 0) return;
-    labels.forEach((label) => applyFontStyles(label.style, font, { useDiff: true }));
+  function applyToggleLabelFont(toggle, font) {
+    if (!font) return;
+    const switchLabels = toggle.querySelectorAll('.elm-mf-switch-label');
+    switchLabels.forEach((label) => applyFontStyles(label.style, font, { useDiff: true }));
+    if (font.fontFamily) {
+      const modeLabels = toggle.querySelectorAll('.elm-mf-mode-label');
+      modeLabels.forEach((label) => setStyleIfChanged(label.style, 'fontFamily', font.fontFamily));
+    }
   }
 
   // The top bar (even when a banner pushes it down) always stays within the
@@ -780,15 +819,20 @@
     return covered;
   }
 
-  function isValidSidebarLabelNode(node, text, maxLeft) {
+  const SIDEBAR_LABEL_EXCLUDE_SELECTOR = `header, [role="banner"], #${WORKSPACE_ID}, #${DEV_PANEL_ID}`;
+
+  function matchesSidebarLabelCandidate(node, text, maxLeft) {
     if (!node || !node.isConnected || node.id === PROMPT_BUTTON_ID) return false;
-    if (node.closest?.('header, [role="banner"], #elm-math-fixer-workspace, #elm-math-fixer-devpanel')) return false;
+    if (node.closest?.(SIDEBAR_LABEL_EXCLUDE_SELECTOR)) return false;
     if (node.childElementCount > 6) return false;
     if ((node.textContent || '').trim() !== text) return false;
-    const rect = node.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 &&
+    const rect = getControlRect(node);
+    return Boolean(
+      rect &&
+      rect.width > 0 && rect.height > 0 &&
       rect.left >= 0 && rect.left < maxLeft &&
-      rect.top >= 32 && rect.top < 620 && rect.height <= 72;
+      rect.top >= 32 && rect.top < 620 && rect.height <= 72
+    );
   }
 
   function findSidebarLabel(text) {
@@ -796,7 +840,7 @@
     const maxLeft = Math.min(620, window.innerWidth * 0.4);
     const cached = sidebarLabelCache.get(text);
     let label = null;
-    if (cached && isValidSidebarLabelNode(cached, text, maxLeft)) {
+    if (cached && matchesSidebarLabelCandidate(cached, text, maxLeft)) {
       label = cached;
     } else {
       sidebarLabelCache.delete(text);
@@ -818,17 +862,7 @@
     let best = null;
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
-      if (node.id === PROMPT_BUTTON_ID) continue;
-      if (node.closest?.('header, [role="banner"], #elm-math-fixer-workspace, #elm-math-fixer-devpanel')) continue;
-      if (node.childElementCount > 6) continue;
-      if ((node.textContent || '').trim() !== text) continue;
-      const rect = getControlRect(node);
-      if (
-        rect &&
-        rect.width > 0 && rect.height > 0 &&
-        rect.left >= 0 && rect.left < maxLeft &&
-        rect.top >= 32 && rect.top < 620 && rect.height <= 72
-      ) {
+      if (matchesSidebarLabelCandidate(node, text, maxLeft)) {
         if (!best || node.children.length < best.children.length) best = node;
       }
     }
@@ -930,30 +964,30 @@
   }
 
   function findSidebarItemIcon(item, label) {
-    const labelRect = label.getBoundingClientRect();
+    const labelRect = getControlRect(label);
     return Array.from(item.querySelectorAll('*'))
       .filter((node) => {
         if (node === label || !isVisible(node)) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.right <= labelRect.left && rect.width >= 8 && rect.width <= 40 && rect.height >= 8 && rect.height <= 40;
+        const rect = getControlRect(node);
+        return rect && rect.right <= labelRect.left && rect.width >= 8 && rect.width <= 40 && rect.height >= 8 && rect.height <= 40;
       })
-      .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0] || null;
+      .sort((a, b) => getControlRect(b).right - getControlRect(a).right)[0] || null;
   }
 
   function findSidebarHoverPill(mount, nativeIcon) {
-    const itemRect = mount.promptsItem.getBoundingClientRect();
+    const itemRect = getControlRect(mount.promptsItem);
     let candidate = mount.promptsLabel.closest?.('button, a, [role="button"]');
     if (candidate && candidate !== mount.promptsItem && mount.promptsItem.contains(candidate)) {
-      const r = candidate.getBoundingClientRect();
-      if (r.width > 0 && r.width < itemRect.width - 16) return candidate;
+      const r = getControlRect(candidate);
+      if (r && r.width > 0 && r.width < itemRect.width - 16) return candidate;
     }
 
     let node = mount.promptsLabel.parentElement;
     while (node && node !== mount.promptsItem && mount.promptsItem.contains(node)) {
       const hasIcon = !nativeIcon || node.contains(nativeIcon);
       if (hasIcon) {
-        const r = node.getBoundingClientRect();
-        if (r.width > 0 && r.width < itemRect.width - 16) return node;
+        const r = getControlRect(node);
+        if (r && r.width > 0 && r.width < itemRect.width - 16) return node;
       }
       node = node.parentElement;
     }
@@ -961,14 +995,16 @@
   }
 
   function applySidebarPromptStyle(button, mount) {
-    const itemRect = mount.promptsItem.getBoundingClientRect();
-    const parentRect = mount.commonParent.getBoundingClientRect();
+    const itemRect = getControlRect(mount.promptsItem);
+    const parentRect = getControlRect(mount.commonParent);
     const labelStyle = getComputedStyle(mount.promptsLabel);
     const nativeIcon = findSidebarItemIcon(mount.promptsItem, mount.promptsLabel);
     const pillEl = findSidebarHoverPill(mount, nativeIcon);
-    const pillRect = pillEl.getBoundingClientRect();
+    const pillRect = getControlRect(pillEl);
     const pillStyle = getComputedStyle(pillEl);
     const launcherIcon = button.querySelector('.elm-mf-launcher-icon');
+    const iconRect = nativeIcon && launcherIcon ? getControlRect(nativeIcon) : null;
+    const labelRect = nativeIcon && launcherIcon ? getControlRect(mount.promptsLabel) : null;
     const isCompactPill = pillRect.width > 0 && pillRect.width < parentRect.width - 16;
 
     setStyleIfChanged(button.style, 'height', `${pillRect.height}px`);
@@ -996,9 +1032,7 @@
     applyFontStyles(button.style, labelStyle, { includeColor: true, useDiff: true });
 
     let targetPaddingLeft = pillStyle.paddingLeft;
-    if (nativeIcon && launcherIcon) {
-      const iconRect = nativeIcon.getBoundingClientRect();
-      const labelRect = mount.promptsLabel.getBoundingClientRect();
+    if (iconRect && labelRect && launcherIcon) {
       targetPaddingLeft = `${Math.max(0, iconRect.left - pillRect.left)}px`;
       setStyleIfChanged(button.style, 'gap', `${Math.max(6, labelRect.left - iconRect.right)}px`);
       setStyleIfChanged(launcherIcon.style, 'width', `${iconRect.width}px`);
@@ -1068,6 +1102,12 @@
         if (btn.getAttribute('aria-checked') !== selectedStr) btn.setAttribute('aria-checked', selectedStr);
         if (btn.dataset.degraded !== btnDegraded) btn.dataset.degraded = btnDegraded;
       });
+      const compactBtn = toggle.querySelector('.elm-mf-power-icon');
+      if (compactBtn) {
+        const label = enabled ? 'ELM Math Fixer on' : 'ELM Math Fixer off';
+        if (compactBtn.getAttribute('aria-checked') !== checked) compactBtn.setAttribute('aria-checked', checked);
+        if (compactBtn.getAttribute('aria-label') !== label) compactBtn.setAttribute('aria-label', label);
+      }
       return;
     }
 
@@ -1083,26 +1123,26 @@
   }
 
   function positionCompactFixerToggle(toggle) {
-    if (toggle.parentElement !== document.body) document.body.appendChild(toggle);
-    toggle.classList.add('elm-mf-fallback', 'elm-mf-compact');
-
     const leftmost = getLeftmostTopBarControl();
+    const anchorRect = leftmost ? updateCompactAnchor(leftmost) : null;
+    if (toggle.parentElement !== document.body) document.body.appendChild(toggle);
+    if (!toggle.classList.contains('elm-mf-fallback')) toggle.classList.add('elm-mf-fallback');
+    if (!toggle.classList.contains('elm-mf-compact')) toggle.classList.add('elm-mf-compact');
+
     const size = 42;
     const gap = 14;
 
     if (leftmost) {
-      const anchorRect = updateCompactAnchor(leftmost);
       if (!anchorRect) return;
-      const rect = anchorRect;
-      toggle.style.left = `${Math.max(8, rect.left - size - gap)}px`;
-      toggle.style.top = `${Math.max(8, rect.top + (rect.height - size) / 2)}px`;
-      toggle.style.right = '';
+      setStyleIfChanged(toggle.style, 'left', `${Math.max(8, anchorRect.left - size - gap)}px`);
+      setStyleIfChanged(toggle.style, 'top', `${Math.max(8, anchorRect.top + (anchorRect.height - size) / 2)}px`);
+      setStyleIfChanged(toggle.style, 'right', '');
     } else {
-      toggle.style.left = '';
-      toggle.style.top = '22px';
-      toggle.style.right = '30px';
+      setStyleIfChanged(toggle.style, 'left', '');
+      setStyleIfChanged(toggle.style, 'top', '22px');
+      setStyleIfChanged(toggle.style, 'right', '30px');
     }
-    toggle.style.bottom = '';
+    setStyleIfChanged(toggle.style, 'bottom', '');
   }
 
   function isToggleMisdocked(toggle) {
@@ -1146,6 +1186,8 @@
         setStyleIfChanged(toggle.style, 'right', '');
         setStyleIfChanged(toggle.style, 'bottom', '');
         const parent = usableLeftmost.parentElement;
+        lastCompactAnchorControl = null;
+        lastCompactAnchorRect = null;
         if (toggle.parentElement !== parent || toggle.nextSibling !== usableLeftmost) {
           parent.insertBefore(toggle, usableLeftmost);
         }
@@ -1191,14 +1233,17 @@
         });
         toggle.appendChild(btn);
       });
-      const powerIcon = document.createElement('span');
+      const powerIcon = document.createElement('button');
+      powerIcon.type = 'button';
       powerIcon.className = 'elm-mf-power-icon';
-      powerIcon.setAttribute('aria-hidden', 'true');
+      powerIcon.setAttribute('role', 'switch');
       powerIcon.textContent = '\u23fb';
       toggle.appendChild(powerIcon);
 
       toggle.addEventListener('click', (event) => {
         if (event.target?.closest?.('.elm-mf-mode')) return;
+        const clickedPower = Boolean(event.target?.closest?.('.elm-mf-power-icon'));
+        if (!clickedPower && !toggle.classList.contains('elm-mf-compact')) return;
         event.preventDefault();
         event.stopPropagation();
         if (event.altKey) {
@@ -1251,9 +1296,13 @@
       toggle = replacement;
     }
 
+    const accent = readElmAccentColor();
+    const anchor = getLeftmostTopBarControl();
+    const anchorFont = anchor ? getComputedStyle(anchor) : null;
+
     updateFixerToggle(toggle);
-    syncElmAccentColor(promptButton, toggle);
-    syncFixerToggleFont(toggle);
+    applyToggleLabelFont(toggle, anchorFont);
+    applyElmAccentColor(accent, promptButton, toggle);
     placeFixerToggle(toggle);
   }
 
@@ -1264,6 +1313,7 @@
   function switchFixerMode(targetMode) {
     const prevMode = getFixerMode();
     const nextMode = targetMode === 'off' ? 'off' : normalizeSelectedRepairMode(targetMode);
+    if (prevMode === nextMode) return;
     const enabled = nextMode !== 'off';
     const toggle = document.getElementById(FIXER_TOGGLE_ID);
     // Invalidate any in-flight scroll restores from a previous click so
@@ -1292,7 +1342,6 @@
     if (toggle) updateFixerToggle(toggle);
     refreshOpenDevViews();
     INTERNAL.workspace.refreshGeneralTabIfOpen?.();
-    if (prevMode === nextMode) return;
     // Click-time scroller snapshot for the deferred-fire guard below.
     const clickSnap = snapshotClickScrollers();
     const scrollWatch = startUserScrollWatcher(clickToken);
@@ -1341,20 +1390,24 @@
       const runScan = () => {
         const runtime = globalThis.ELMMathFixerRuntime;
         if (wasEnabled && nextMode !== prevMode) {
-          const tearDown = () => {
-            try {
-              FULL_REPAIR?.restoreAllFull?.();
-            } catch {
-              // Best-effort full teardown on active mode switch.
-            }
-            try {
-              restoreAllRescuedMath({ preserveScroll: false });
-            } catch {
-              // Best-effort rescued restore on active mode switch.
-            }
-          };
-          if (typeof runtime?.runUnobserved === 'function') runtime.runUnobserved(tearDown);
-          else tearDown();
+          if (typeof runtime?.teardownForModeSwitch === 'function') {
+            runtime.teardownForModeSwitch({ preserveScroll: false });
+          } else {
+            const tearDown = () => {
+              try {
+                FULL_REPAIR?.restoreAllFull?.();
+              } catch {
+                // Best-effort full teardown on active mode switch.
+              }
+              try {
+                restoreAllRescuedMath({ preserveScroll: false });
+              } catch {
+                // Best-effort rescued restore on active mode switch.
+              }
+            };
+            if (typeof runtime?.runUnobserved === 'function') runtime.runUnobserved(tearDown);
+            else tearDown();
+          }
         }
         return runtime?.scan([document], true, { explicitRescan: true, rawForce: 'auto' });
       };
@@ -1416,6 +1469,9 @@
           } catch {
             // Best-effort copy-button update.
           }
+          if (typeof runtime?.teardownForModeSwitch === 'function') {
+            return runtime.teardownForModeSwitch(options);
+          }
           try {
             FULL_REPAIR?.restoreAllFull?.();
           } catch {
@@ -1447,13 +1503,11 @@
       if (!targetMemorySnapshot && saved) recordToggleMemory(fromKey, saved);
       const verifyOpts = makeVerifyOpts(saved);
       if (targetMemorySnapshot) {
+        restore({ preserveScroll: false });
         confirmScrollRestore(
           saved,
           verifyOpts,
-          () => {
-            restore({ preserveScroll: false });
-            applyScrollerSnapshot(targetMemorySnapshot);
-          },
+          () => applyScrollerSnapshot(targetMemorySnapshot),
           true
         );
         return;
@@ -1475,7 +1529,7 @@
     const apply = enabled ? doApplyRepairs : doRestoreOriginal;
     if (typeof runWhenQuiet === 'function') {
       // Already quiet => runs synchronously, preserving existing timing.
-      runWhenQuiet.call(globalThis.ELMMathFixerRuntime, apply);
+      runWhenQuiet.call(globalThis.ELMMathFixerRuntime, apply, isStale);
     } else {
       apply();
     }
@@ -1543,7 +1597,7 @@
     } catch {
       // Ignore unavailable runtime manifest in tests.
     }
-    return '1.4.13';
+    return '1.4.14';
   }
 
   function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
@@ -1893,8 +1947,12 @@
     return isSystemNoticeResponse(userBox.closest('.response'), userBox);
   }
 
+  let hasMountedUserCopyButtons = false;
+
   function removeUserCopyButtons() {
     verifiedUserCopyBoxes = new WeakSet();
+    if (!hasMountedUserCopyButtons) return;
+    hasMountedUserCopyButtons = false;
     document.querySelectorAll(`.${USER_COPY_SLOT_CLASS}, .${USER_COPY_BUTTON_CLASS}`).forEach((el) => el.remove());
   }
 
@@ -1936,6 +1994,7 @@
       }
 
       if (slot.querySelector(`.${USER_COPY_BUTTON_CLASS}`)) {
+        hasMountedUserCopyButtons = true;
         verifiedUserCopyBoxes.add(userBox);
         continue;
       }
@@ -1964,6 +2023,7 @@
       });
 
       slot.appendChild(btn);
+      hasMountedUserCopyButtons = true;
       verifiedUserCopyBoxes.add(userBox);
     }
   }
@@ -2113,11 +2173,15 @@
 
   function ensurePromptLauncherUncached() {
     INTERNAL.workspace.closeIfUrlChanged?.();
+    if (toggleScrollMemory && toggleScrollMemory.url !== location.href) {
+      toggleScrollMemory = null;
+    }
 
     const hasElmChatUi = document.querySelector(CONTAINER_SELECTOR) ||
       findSidebarLabel('Prompts') ||
       getChatInputRect();
     if (!hasElmChatUi) return false;
+    registerBundledKatexFonts();
 
     let button = document.getElementById(PROMPT_BUTTON_ID);
     if (!button) {
@@ -2153,10 +2217,56 @@
   window.addEventListener('resize', () => {
     clearTimeout(layoutTimer);
     layoutTimer = setTimeout(() => {
-      if (!ensurePromptLauncher()) INTERNAL.workspace.repositionIfOpen?.();
-      INTERNAL.diagnostics.repositionIfOpen?.();
+      const runtime = globalThis.ELMMathFixerRuntime;
+      const run = () => {
+        if (!ensurePromptLauncher()) INTERNAL.workspace.repositionIfOpen?.();
+        INTERNAL.diagnostics.repositionIfOpen?.();
+      };
+      if (typeof runtime?.runUnobserved === 'function') runtime.runUnobserved(run);
+      else run();
     }, 120);
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (event) => {
+      if (
+        event &&
+        event.key !== null &&
+        event.key !== FIXER_ENABLED_STORAGE_KEY &&
+        event.key !== FIXER_MODE_STORAGE_KEY
+      ) {
+        return;
+      }
+      try {
+        if (event?.storageArea && typeof localStorage !== 'undefined' && event.storageArea !== localStorage) {
+          return;
+        }
+      } catch {
+        // Ignore cross-realm storageArea comparison failures.
+      }
+      const prevEnabled = fixerEnabledFallback;
+      let nextEnabled = true;
+      try {
+        const storedEnabled = localStorage.getItem(FIXER_ENABLED_STORAGE_KEY);
+        const legacyMode = localStorage.getItem(FIXER_MODE_STORAGE_KEY);
+        if (storedEnabled === 'true') nextEnabled = true;
+        else if (storedEnabled === 'false') nextEnabled = false;
+        else if (legacyMode === 'off') nextEnabled = false;
+        else nextEnabled = true;
+      } catch {
+        nextEnabled = prevEnabled;
+      }
+      fixerEnabledFallback = nextEnabled;
+      const toggle = document.getElementById(FIXER_TOGGLE_ID);
+      if (toggle) updateFixerToggle(toggle);
+      ensureUserCopyButtons();
+      refreshOpenDevViews();
+      INTERNAL.workspace.refreshGeneralTabIfOpen?.();
+      if (prevEnabled !== nextEnabled) {
+        globalThis.ELMMathFixerRuntime?.scan?.([document], true, { explicitRescan: true, rawForce: 'auto' });
+      }
+    });
+  }
 
   const INTERNAL = {
     constants: {
@@ -2184,8 +2294,7 @@
       getSettings,
       getExtensionVersion,
       refreshOpenDevViews,
-      ensurePromptLauncher,
-      switchFixerMode
+      ensurePromptLauncher
     },
     diagnostics: {},
     workspace: {}

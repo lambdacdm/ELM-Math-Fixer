@@ -12,7 +12,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
 
       - name: Read version from manifest
         id: version
@@ -25,8 +29,8 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Building ELM-Math-Fixer v$VERSION"
 
-      - name: Verify metadata
-        run: node tests/metadata.test.js
+      - name: Verify metadata and checks
+        run: npm run check
 
       - name: Read release notes
         id: notes
@@ -57,8 +61,11 @@ jobs:
             for (const req of required) {
               if (!seen.has(req)) throw new Error('ZIP missing ' + req);
             }
-            const woff2 = entries.filter((e) => /^katex\/fonts\/.*\.woff2$/.test(e));
+            const woff2 = entries.filter((e) => /^katex\/fonts\/[^/]+\.woff2$/.test(e));
             if (woff2.length < 20) throw new Error('ZIP missing woff2 fonts: ' + woff2.length);
+            const allowed = new Set([...required, ...woff2]);
+            const extra = entries.filter((e) => !allowed.has(e));
+            if (extra.length > 0) throw new Error('ZIP contains unexpected entries: ' + extra.join(', '));
             for (const e of entries) {
               if (/\.(woff|ttf|mjs)$/.test(e) || /^katex\/(katex\.js|katex\.css|katex-swap|README\.md|contrib\/(mhchem|copy-tex|render-a11y|mathtex|auto-render\.js))/.test(e) || /^(tests|\.git)\//.test(e) || e === 'package.json' || e === 'package-lock.json') {
                 throw new Error('ZIP contains excluded file: ' + e);
@@ -70,9 +77,7 @@ jobs:
         id: package
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2.2.1
-        env:
-          ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: "true"
+        uses: softprops/action-gh-release@v3
         with:
           name: v${{ steps.version.outputs.version }}
           tag_name: ${{ github.ref_name }}

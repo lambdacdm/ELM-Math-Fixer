@@ -130,13 +130,7 @@
     }
 
     let left = 0;
-    let sidebarEl = typeof findVisibleLeftSidebar === 'function' ? findVisibleLeftSidebar() : null;
-    if (!sidebarEl) {
-      const button = document.getElementById(PROMPT_BUTTON_ID);
-      if (button && button.classList.contains('elm-mf-sidebar') && isVisible(button)) {
-        sidebarEl = findSidebarRoot(button);
-      }
-    }
+    const sidebarEl = typeof findVisibleLeftSidebar === 'function' ? findVisibleLeftSidebar() : null;
     if (sidebarEl && isVisible(sidebarEl)) {
       const sRect = sidebarEl.getBoundingClientRect();
       if (sRect.width > 0 && sRect.right > 0 && sRect.right < window.innerWidth * 0.55) {
@@ -231,9 +225,9 @@
     }
   }
 
-  function renderKatexPreview(expr, displayMode = false, extraMacros = null, preMergedMacros = false) {
+  function renderKatexPreview(targetEl, expr, displayMode = false, extraMacros = null, preMergedMacros = false) {
     const katex = globalThis.katex;
-    if (!katex || typeof katex.renderToString !== 'function') return null;
+    if (!targetEl || !katex || typeof katex.render !== 'function') return false;
     let macros;
     if (preMergedMacros && extraMacros) {
       macros = { ...extraMacros };
@@ -244,13 +238,14 @@
         {};
       macros = extraMacros ? { ...baseMacros, ...extraMacros } : { ...baseMacros };
     }
-    return katex.renderToString(expr, {
+    katex.render(expr, targetEl, {
       throwOnError: true,
       strict: 'ignore',
       displayMode,
       maxExpand: 100,
       macros
     });
+    return true;
   }
 
   function updateWorkspaceLauncherState(button) {
@@ -265,26 +260,30 @@
     }
   }
 
+  function setWsStyleIfChanged(styleObj, prop, value) {
+    if (styleObj[prop] !== value) styleObj[prop] = value;
+  }
+
   function positionWorkspace(workspace, options = {}) {
     const el = workspace || document.getElementById(WORKSPACE_ID);
     const allowHidden = options?.allowHidden === true;
     if (!el || (el.hidden && !allowHidden)) return;
+    const { top, left } = options?.baseBounds || computeWorkspaceBaseBounds();
     syncWorkspaceFont(el);
 
-    const { top, left } = options?.baseBounds || computeWorkspaceBaseBounds();
     const s = cachedNativeSurface;
-    el.style.top = `${top + (s?.topInset || 0)}px`;
-    el.style.left = `${left + (s?.leftInset || 0)}px`;
-    el.style.right = `${s?.rightInset || 0}px`;
-    if (s?.backgroundColor) el.style.backgroundColor = s.backgroundColor;
+    setWsStyleIfChanged(el.style, 'top', `${top + (s?.topInset || 0)}px`);
+    setWsStyleIfChanged(el.style, 'left', `${left + (s?.leftInset || 0)}px`);
+    setWsStyleIfChanged(el.style, 'right', `${s?.rightInset || 0}px`);
+    if (s?.backgroundColor) setWsStyleIfChanged(el.style, 'backgroundColor', s.backgroundColor);
     if (s?.borderTopLeftRadius && s.borderTopLeftRadius !== '0px') {
-      el.style.borderTopLeftRadius = s.borderTopLeftRadius;
-      el.style.borderTopRightRadius = s.borderTopRightRadius || s.borderTopLeftRadius;
-      el.style.borderLeftWidth = '0px';
+      setWsStyleIfChanged(el.style, 'borderTopLeftRadius', s.borderTopLeftRadius);
+      setWsStyleIfChanged(el.style, 'borderTopRightRadius', s.borderTopRightRadius || s.borderTopLeftRadius);
+      setWsStyleIfChanged(el.style, 'borderLeftWidth', '0px');
     } else {
-      el.style.removeProperty('border-top-left-radius');
-      el.style.removeProperty('border-top-right-radius');
-      el.style.removeProperty('border-left-width');
+      if (el.style.borderTopLeftRadius) el.style.removeProperty('border-top-left-radius');
+      if (el.style.borderTopRightRadius) el.style.removeProperty('border-top-right-radius');
+      if (el.style.borderLeftWidth) el.style.removeProperty('border-left-width');
     }
   }
 
@@ -317,6 +316,7 @@
     if (toolsBtn && /\b(?:close|open|toggle)\s+tools\b/i.test(toolsText)) {
       setTimeout(() => positionWorkspace(), 80);
       setTimeout(() => positionWorkspace(), 260);
+      setTimeout(() => positionWorkspace(), 450);
       return;
     }
 
@@ -448,7 +448,41 @@
     }
   ];
 
+  function captureGeneralFocusDescriptor(panel) {
+    const active = document.activeElement;
+    if (!active || !panel.contains(active)) return null;
+    if (active.dataset?.setting) {
+      return { kind: 'setting', setting: active.dataset.setting, value: active.dataset.value || null };
+    }
+    if (active.dataset?.action) {
+      return { kind: 'action', action: active.dataset.action };
+    }
+    return null;
+  }
+
+  function restoreGeneralFocusDescriptor(panel, desc) {
+    if (!desc || !panel.isConnected) return;
+    const candidates = panel.querySelectorAll('[data-setting], [data-action]');
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (el.disabled) continue;
+      if (
+        desc.kind === 'setting' &&
+        el.dataset?.setting === desc.setting &&
+        (desc.value === null || el.dataset?.value === desc.value)
+      ) {
+        el.focus?.({ preventScroll: true });
+        return;
+      }
+      if (desc.kind === 'action' && el.dataset?.action === desc.action) {
+        el.focus?.({ preventScroll: true });
+        return;
+      }
+    }
+  }
+
   function renderWorkspaceGeneralTab(panel) {
+    const focusDesc = captureGeneralFocusDescriptor(panel);
     panel.replaceChildren();
     const SETTINGS = globalThis.ELMMathFixerSettings;
     const s = getSettings();
@@ -581,6 +615,7 @@
     const footer = devEl('div', 'elm-mf-ws-footer');
     const resetBtn = devEl('button', 'elm-mf-btn-secondary', 'Reset to defaults');
     resetBtn.type = 'button';
+    resetBtn.dataset.action = 'reset-general';
     resetBtn.addEventListener('click', () => {
       SETTINGS?.resetGeneralSettings?.();
       notifySettingsChanged(true);
@@ -590,6 +625,7 @@
     cards.appendChild(footer);
 
     panel.appendChild(cards);
+    restoreGeneralFocusDescriptor(panel, focusDesc);
   }
 
   // ---- Workspace Tab 2: LaTeX Macros ----
@@ -703,11 +739,11 @@
     const rendered = devEl('span', 'elm-mf-macro-katex');
     try {
       const args = itemDiag.argCount > 0 ? '{x}'.repeat(itemDiag.argCount) : '';
-      const html = renderKatexPreview(`${itemDiag.name}${args}`, false, rowMacros, preMergedMacros);
-      if (html) rendered.innerHTML = html;
-      else rendered.textContent = itemDiag.expansion;
+      if (!renderKatexPreview(rendered, `${itemDiag.name}${args}`, false, rowMacros, preMergedMacros)) {
+        rendered.textContent = itemDiag.expansion;
+      }
     } catch (error) {
-      rendered.appendChild(devEl('span', 'elm-mf-macro-error', String(error?.message || error)));
+      rendered.replaceChildren(devEl('span', 'elm-mf-macro-error', String(error?.message || error)));
     }
     previewWrap.appendChild(rendered);
     if (itemDiag.overridesBuiltin) {
@@ -786,10 +822,9 @@
       chip.appendChild(devEl('code', null, exists ? `\u2713 ${demo.name}` : `+ ${demo.name}`));
       const prev = devEl('span', 'elm-mf-chip-preview');
       try {
-        const html = renderKatexPreview(demo.expansion, false);
-        if (html) prev.innerHTML = html;
+        renderKatexPreview(prev, demo.expansion, false);
       } catch {
-        prev.textContent = '';
+        prev.replaceChildren();
       }
       if (prev.firstChild) chip.appendChild(prev);
 
@@ -915,22 +950,20 @@
       });
       return { liveMap, valid, invalid };
     };
-    const buildMergedMap = (liveMap) => ({ ...liveMap });
     const initialSummary = summarizeDiagList(initialDiag);
-    const initialMergedMap = buildMergedMap(initialSummary.liveMap);
+    const initialMergedMap = initialSummary.liveMap;
     const initialOverrideSig = computeBuiltinOverrideSig(initialDiag);
     updateMacroSummaryPill(summaryEl, { valid: initialSummary.valid, invalid: initialSummary.invalid });
 
     const refreshLivePreviews = () => {
       const diagList = SETTINGS.validateMacros(macroDrafts);
       const { liveMap, valid, invalid } = summarizeDiagList(diagList);
-      const mergedMap = buildMergedMap(liveMap);
       const overrideSig = computeBuiltinOverrideSig(diagList);
       updateMacroSummaryPill(summaryEl, { valid, invalid });
       syncDemoChipStates(panel, macroDrafts, SETTINGS);
       for (let idx = 0; idx < rowEntries.length; idx++) {
         const entry = rowEntries[idx];
-        updateMacroPreviewCell(entry.tdPrev, diagList[idx], mergedMap, true, overrideSig);
+        updateMacroPreviewCell(entry.tdPrev, diagList[idx], liveMap, true, overrideSig);
       }
     };
 
@@ -1398,7 +1431,7 @@
   Object.assign(INTERNAL.workspace, {
     openTab(tabId) {
       flushTableMacroDrafts();
-      workspaceActiveTab = tabId === 'copy' ? 'general' : tabId;
+      workspaceActiveTab = tabId;
       toggleWorkspace(true);
     },
     closeIfUrlChanged() {

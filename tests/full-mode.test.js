@@ -3005,6 +3005,285 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
       await modePage.close();
     }
 
+    // Case 28: Pre-CWS polish regressions — narrow Mode bar collapse + focusable power button,
+    // double-click same mode during toggle, Lite -> Auto new message cache refresh,
+    // Off/Lite Developer diagnostics & 0-job Lite guard, detached splitNode rollback,
+    // and multi-candidate restoreLocalMathChain arity fix.
+    {
+      let regFetchCount = 0;
+      const rawA = '首条消息甲乙丙丁戊己庚辛公式 $x_1 + y_2$ 结尾。';
+      const rawB = '新增流式甲乙丙丁戊己庚辛公式 $u_3 + v_4$ 结尾。';
+      let serveNewReply = false;
+      const regHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+        body { margin: 0; font-family: system-ui, sans-serif; }
+        header { display: flex; justify-content: flex-end; align-items: center; height: 56px; padding: 0 20px; font-size: 16px; border-bottom: 1px solid #ddd; }
+        header button { font-size: 16px; }
+        main { padding: 24px; }
+      </style></head><body>
+        <header><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></header>
+        <main id="reg-main">
+          <section class="markdown" id="reg-a"><p>首条消息甲乙丙丁戊己庚辛公式 $x_1 + y_2$ 结尾。</p></section>
+        </main>
+      </body></html>`;
+      const regPage = await setupPage(
+        browser,
+        (route) => {
+          regFetchCount++;
+          const replies = [{ id: 'reg1', prompt: rawA, replyType: 'ai' }];
+          if (serveNewReply) replies.push({ id: 'reg2', prompt: rawB, replyType: 'ai' });
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ chatId: 'chat-reg-28', reply: replies })
+          });
+        },
+        {
+          viewport: { width: 1280, height: 800 },
+          url: 'https://elm.edina.ac.uk/c/test-reg-28',
+          html: regHtml,
+          initScripts: [() => {
+            localStorage.setItem('elmMathFixerEnabled', 'true');
+            localStorage.setItem('elmMathFixerSettings', JSON.stringify({ repairMode: 'auto', topBarControl: 'bar' }));
+          }]
+        }
+      );
+
+      await regPage.waitForFunction(
+        () => document.querySelectorAll('#reg-a .elm-math-full-doc').length === 1,
+        null,
+        { timeout: 6000 }
+      );
+
+      // 28a: Mode bar label stays compact 13px (not clobbered by 16px anchor font) & collapses cleanly <=1120px
+      const wideFontCheck = await regPage.evaluate(() => {
+        const lbl = document.querySelector('#elm-math-fixer-toggle .elm-mf-mode-label');
+        return lbl ? getComputedStyle(lbl).fontSize : null;
+      });
+      assert(wideFontCheck === '13px', `Mode bar label fontSize was clobbered: ${wideFontCheck}`);
+
+      await regPage.setViewportSize({ width: 980, height: 700 });
+      await regPage.waitForTimeout(150);
+      const narrowBarCheck = await regPage.evaluate(() => {
+        const toggle = document.querySelector('#elm-math-fixer-toggle');
+        const modeBtn = toggle?.querySelector('.elm-mf-mode');
+        const powerBtn = toggle?.querySelector('.elm-mf-power-icon');
+        const toggleRect = toggle?.getBoundingClientRect();
+        return {
+          width: toggleRect ? Math.round(toggleRect.width) : 0,
+          height: toggleRect ? Math.round(toggleRect.height) : 0,
+          modeDisplay: modeBtn ? getComputedStyle(modeBtn).display : null,
+          powerTag: powerBtn?.tagName,
+          powerDisplay: powerBtn ? getComputedStyle(powerBtn).display : null,
+          powerAriaChecked: powerBtn?.getAttribute('aria-checked')
+        };
+      });
+      assert(
+        narrowBarCheck.width === 42 &&
+        narrowBarCheck.height === 42 &&
+        narrowBarCheck.modeDisplay === 'none' &&
+        narrowBarCheck.powerTag === 'BUTTON' &&
+        (narrowBarCheck.powerDisplay === 'flex' || narrowBarCheck.powerDisplay === 'inline-flex') &&
+        narrowBarCheck.powerAriaChecked === 'true',
+        `Narrow viewport Mode bar collapse failed: ${JSON.stringify(narrowBarCheck)}`
+      );
+
+      // Clicking narrow Mode bar power button toggles Off cleanly without double-toggling
+      await regPage.click('#elm-math-fixer-toggle .elm-mf-power-icon');
+      await regPage.waitForFunction(() => globalThis.ELMMathFixerUI.getFixerMode() === 'off', null, { timeout: 5000 });
+      await regPage.setViewportSize({ width: 1280, height: 800 });
+      await regPage.waitForTimeout(150);
+
+      // 28b: Developer diagnostics when Off must show Off & empty breakdown (never stale aligned pairing)
+      await regPage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]').click({ modifiers: ['Alt'] });
+      await regPage.waitForSelector('#elm-math-fixer-dev-panel:not([hidden])');
+      const offDiagText = await regPage.locator('#elm-math-fixer-dev-panel .elm-mf-devbody').innerText();
+      assert(
+        offDiagText.includes('Raw pairing is paused while Fixer is Off') &&
+        offDiagText.includes('0 messages') &&
+        !offDiagText.includes('Aligned'),
+        `Off diagnostics leaked stale pairing data: ${offDiagText}`
+      );
+      await regPage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]').click({ modifiers: ['Alt'] });
+      await regPage.waitForSelector('#elm-math-fixer-dev-panel', { state: 'hidden' });
+
+      // 28c: Clicking Off -> Auto then immediately double-clicking Auto must NOT abort repair
+      await regPage.evaluate(() => {
+        document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]').click();
+        document.querySelector('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]').click();
+      });
+      await regPage.waitForFunction(
+        () => document.querySelectorAll('#reg-a .elm-math-full-doc').length === 1,
+        null,
+        { timeout: 5000 }
+      );
+
+      // 28d: Lite mode 0-job mutation preserves breakdown + Lite diagnostics skip pairing
+      await regPage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]');
+      await regPage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerUI.getFixerMode() === 'lite' &&
+          document.querySelectorAll('#reg-a .elm-math-full-doc').length === 0 &&
+          document.querySelectorAll('#reg-a .katex').length >= 1,
+        null,
+        { timeout: 5000 }
+      );
+      await regPage.evaluate(() => {
+        globalThis.ELMMathFixerRuntime.scan([], false);
+      });
+      await regPage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]').click({ modifiers: ['Alt'] });
+      await regPage.waitForSelector('#elm-math-fixer-dev-panel:not([hidden])');
+      const liteDiag = await regPage.evaluate(() => {
+        const panel = document.querySelector('#elm-math-fixer-dev-panel .elm-mf-devbody');
+        const pill = panel?.querySelector('.elm-mf-dev-col-engine .elm-mf-dev-pill')?.textContent || '';
+        const text = panel?.innerText || '';
+        return { pill, text };
+      });
+      assert(
+        liteDiag.text.includes('Lite mode') &&
+        liteDiag.text.includes('Not used') &&
+        liteDiag.text.includes('1 messages') &&
+        liteDiag.pill === 'Lite',
+        `Lite diagnostics failed after 0-job scan: ${JSON.stringify(liteDiag)}`
+      );
+      await regPage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]').click({ modifiers: ['Alt'] });
+      await regPage.waitForSelector('#elm-math-fixer-dev-panel', { state: 'hidden' });
+
+      // 28e: New reply arrives while in Lite -> switching Lite -> Auto forces fresh raw fetch and upgrades it
+      serveNewReply = true;
+      const fetchesBeforeNewLiteReply = regFetchCount;
+      await regPage.evaluate(() => {
+        const main = document.querySelector('#reg-main');
+        const b = document.createElement('section');
+        b.className = 'markdown';
+        b.id = 'reg-b';
+        b.innerHTML = '<p>新增流式甲乙丙丁戊己庚辛公式 $u_3 + v_4$ 结尾。</p>';
+        main.appendChild(b);
+      });
+      await regPage.waitForFunction(() => document.querySelectorAll('#reg-b .katex').length >= 1, null, { timeout: 5000 });
+      assert(regFetchCount === fetchesBeforeNewLiteReply, 'Lite mode fetched raw unexpectedly on new message');
+      await regPage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]');
+      await regPage.waitForFunction(
+        () => document.querySelectorAll('#reg-b .elm-math-full-doc').length === 1,
+        null,
+        { timeout: 6000 }
+      );
+      assert(regFetchCount > fetchesBeforeNewLiteReply, 'Lite -> Auto must re-fetch stale raw cache when messages arrived in Lite');
+
+      // 28f: renderContainerDoc with precomputed detached Text splitNode falls back safely without emptying DOM
+      const splitSafetyCheck = await regPage.evaluate(() => {
+        const box = document.createElement('section');
+        box.className = 'markdown';
+        const lead = document.createElement('p');
+        lead.textContent = '保留原文甲乙丙丁戊己庚辛 $a_1 + b_2$ 结束。';
+        const splitText = document.createTextNode('尾部分割文本');
+        box.append(lead, splitText);
+        document.body.appendChild(box);
+        splitText.remove();
+        const status = globalThis.ELMMathFixerFullDoc.renderContainerDoc(
+          box,
+          lead.textContent,
+          'k28f',
+          { mode: 'trailing', splitNode: splitText, hasForeign: true }
+        );
+        const res = { status, childCount: box.childNodes.length, text: box.textContent };
+        box.remove();
+        return res;
+      });
+      assert(
+        splitSafetyCheck.status === 'fallback' &&
+        splitSafetyCheck.childCount > 0 &&
+        splitSafetyCheck.text.includes('保留原文'),
+        `Detached splitNode wiped container DOM: ${JSON.stringify(splitSafetyCheck)}`
+      );
+
+      // 28g: restoreContainerRescuedMath clears .elm-math-rescued-container on restored container
+      // while preserving a shared ancestor still hosting another container's rescued block,
+      // and clears the shared ancestor once both containers are restored.
+      const ancestorCleanupCheck = await regPage.evaluate(() => {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'elm-math-rescued-container';
+        const c1 = document.createElement('section');
+        c1.className = 'markdown elm-math-rescued-container';
+        const b1 = document.createElement('div');
+        b1.className = 'elm-math-rescued-block';
+        c1.appendChild(b1);
+        const c2 = document.createElement('section');
+        c2.className = 'markdown elm-math-rescued-container';
+        const b2 = document.createElement('div');
+        b2.className = 'elm-math-rescued-block';
+        c2.appendChild(b2);
+        wrapper.append(c1, c2);
+        document.body.appendChild(wrapper);
+
+        globalThis.ELMMathFixerRepair.restoreContainerRescuedMath(c1);
+        const afterC1 = {
+          c1Has: c1.classList.contains('elm-math-rescued-container'),
+          wrapperStillHas: wrapper.classList.contains('elm-math-rescued-container'),
+          c2Has: c2.classList.contains('elm-math-rescued-container')
+        };
+        globalThis.ELMMathFixerRepair.restoreContainerRescuedMath(c2);
+        const afterC2 = {
+          c2Has: c2.classList.contains('elm-math-rescued-container'),
+          wrapperHas: wrapper.classList.contains('elm-math-rescued-container')
+        };
+        wrapper.remove();
+        return { afterC1, afterC2 };
+      });
+      assert(
+        !ancestorCleanupCheck.afterC1.c1Has &&
+        ancestorCleanupCheck.afterC1.wrapperStillHas &&
+        ancestorCleanupCheck.afterC1.c2Has &&
+        !ancestorCleanupCheck.afterC2.c2Has &&
+        !ancestorCleanupCheck.afterC2.wrapperHas,
+        `Ancestor .elm-math-rescued-container cleanup check failed: ${JSON.stringify(ancestorCleanupCheck)}`
+      );
+
+      // 28h: Untitled PDF search citations `[](https://arxiv.org/pdf/2305.09462)` in raw Markdown
+      // rebuild as <a> and hydrate ELM's trailing external-link SVG icon rather than rendering literal `[](url)`.
+      const emptyLinkCheck = await regPage.evaluate(() => {
+        const box = document.createElement('section');
+        box.className = 'markdown';
+        const pLead = document.createElement('p');
+        pLead.textContent = '这是一段足够长用于通过完整重建锚点校验的正文内容甲乙丙丁 $E = mc^2$ 结束。';
+        const pHead = document.createElement('p');
+        pHead.textContent = 'Search results used for answer:';
+        const ul = document.createElement('ul');
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.setAttribute('href', 'https://arxiv.org/pdf/2305.09462');
+        a.className = 'ext-link';
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'ext-icon');
+        a.appendChild(svg);
+        li.appendChild(a);
+        ul.appendChild(li);
+        box.append(pLead, pHead, ul);
+        document.body.appendChild(box);
+        const rawPdf = `${pLead.textContent}\n\nSearch results used for answer:\n\n- [](https://arxiv.org/pdf/2305.09462)`;
+        const status = globalThis.ELMMathFixerFullDoc.renderContainerDoc(box, rawPdf, 'k28h');
+        const rebuiltLink = box.querySelector('.elm-math-full-doc a[href="https://arxiv.org/pdf/2305.09462"]');
+        const res = {
+          status,
+          hasLink: Boolean(rebuiltLink),
+          hasIcon: Boolean(rebuiltLink?.querySelector('svg.ext-icon')),
+          hasExtClass: Boolean(rebuiltLink?.classList?.contains('ext-link')),
+          text: box.querySelector('.elm-math-full-doc')?.textContent || ''
+        };
+        box.remove();
+        return res;
+      });
+      assert(
+        emptyLinkCheck.status === 'rendered' &&
+        emptyLinkCheck.hasLink &&
+        emptyLinkCheck.hasIcon &&
+        emptyLinkCheck.hasExtClass &&
+        !emptyLinkCheck.text.includes(']('),
+        `Empty-label PDF citation failed full-doc rebuild/hydration: ${JSON.stringify(emptyLinkCheck)}`
+      );
+
+      await regPage.close();
+    }
+
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');
   } finally {
     await browser.close();

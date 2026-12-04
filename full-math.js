@@ -436,32 +436,28 @@
     const codeSpans = [];
     const chunks = [];
     let virtualLength = 0;
-    const virtualToken = [];
     if (container.closest?.(IGNORED_CLOSEST) || container.closest?.('.katex, .katex-display')) {
-      return { tokens, codeSpans, virtual: '', virtualToken, doc };
+      return { tokens, codeSpans, virtual: '', doc };
     }
     const startInPre = Boolean(container.closest?.('pre'));
-    function pushText(value, tokenIndex) {
+    function pushText(value) {
       chunks.push(value);
-      for (let i = 0; i < value.length; i++) virtualToken.push(tokenIndex);
       virtualLength += value.length;
     }
     function visit(node, inPre) {
       if (node.nodeType === 3) {
         const value = node.nodeValue || '';
         if (!value) return;
-        const tokenIndex = tokens.length;
         tokens.push({ type: 'text', node, startVirtual: virtualLength, length: value.length });
-        pushText(value, tokenIndex);
+        pushText(value);
         return;
       }
       if (node.nodeType !== 1) return;
       const el = node;
       if (el.matches?.(IGNORED_CLOSEST)) return;
       if (el.matches?.('.katex, .katex-display')) {
-        const tokenIndex = tokens.length;
         tokens.push({ type: 'native', el, startVirtual: virtualLength, length: 1 });
-        pushText('\u0001', tokenIndex);
+        pushText('\u0001');
         return;
       }
       // Outermost <pre> roots double as code landmarks so math gaps never
@@ -473,7 +469,7 @@
       if (isCodeRoot) codeSpans.push({ el, startVirtual: spanStart, endVirtual: virtualLength });
     }
     for (let child = container.firstChild; child; child = child.nextSibling) visit(child, startInPre);
-    return { tokens, codeSpans, virtual: chunks.join(''), virtualToken, doc };
+    return { tokens, codeSpans, virtual: chunks.join(''), doc };
   }
 
   function compactWithMap(virtual) {
@@ -589,22 +585,36 @@
     return Boolean((boundary.before || boundary.after)?.isConnected);
   }
 
+  function findTokenAt(tokens, probe) {
+    if (probe < 0 || tokens.length === 0) return null;
+    let lo = 0;
+    let hi = tokens.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const token = tokens[mid];
+      if (probe < token.startVirtual) hi = mid - 1;
+      else if (probe >= token.startVirtual + token.length) lo = mid + 1;
+      else return token;
+    }
+    return null;
+  }
+
   function boundaryFor(model, virtualPos, isEnd) {
-    const { tokens, virtualToken, virtual } = model;
+    const { tokens, virtual } = model;
     if (virtualPos <= 0 && !isEnd) {
-      const first = tokens[virtualToken[0]];
+      const first = tokens[0];
       if (!first) return null;
       if (first.type === 'text') return { node: first.node, offset: 0 };
       return { before: first.el };
     }
     if (virtualPos >= virtual.length && isEnd) {
-      const last = tokens[virtualToken[virtual.length - 1]];
+      const last = tokens[tokens.length - 1];
       if (!last) return null;
       if (last.type === 'text') return { node: last.node, offset: (last.node.nodeValue || '').length };
       return { after: last.el };
     }
     const probe = isEnd ? virtualPos - 1 : virtualPos;
-    const token = tokens[virtualToken[probe]];
+    const token = findTokenAt(tokens, probe);
     if (!token) return null;
     if (token.type === 'native') return isEnd ? { after: token.el } : { before: token.el };
     const offset = Math.max(0, Math.min((token.node.nodeValue || '').length, virtualPos - token.startVirtual));
@@ -689,7 +699,7 @@
     }
     if (holder.dataset?.crossBlock === '1') {
       const startBlock = holder.parentElement?.closest?.(CROSS_BLOCK_SELECTOR);
-      if (startBlock) {
+      if (startBlock && !startBlock.matches?.(CORE.CONTAINER_SELECTOR)) {
         const tailBlock = startBlock.nextElementSibling;
         const firstEl = holder.firstElementChild;
         if (firstEl && firstEl === holder.firstChild && firstEl.tagName === startBlock.tagName) {
@@ -998,8 +1008,8 @@
 
   function restoreFullSubtree(scope, rootIsContainer) {
     if (!scope) return;
-    scope.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
     scope.querySelectorAll(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc`).forEach((el) => el.remove());
+    scope.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
     scope.querySelectorAll(`.${FULL_HIDDEN_CLASS}`).forEach((el) => {
       el.style.display = el.dataset.elmMathOriginalDisplay || '';
       delete el.dataset.elmMathOriginalDisplay;

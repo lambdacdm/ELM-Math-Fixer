@@ -819,7 +819,7 @@
         });
       return inserted.length > 0;
     } catch (error) {
-      inserted.forEach(restoreLocalMathChain);
+      inserted.forEach((host) => restoreLocalMathChain(host));
       warn('failed to install local native math repair:', error);
       return false;
     }
@@ -937,8 +937,9 @@
     return extractMaskedSelectorText(root, 'code, pre');
   }
 
-  function getMathAwareClone(el, assumeMath = false) {
-    const clone = el.cloneNode(true);
+  function getMathAwareClone(el, assumeMath = false, options = {}) {
+    const clone = options.inPlace ? el : el.cloneNode(true);
+    if (!clone.querySelector?.('em, i, strong, b')) return clone;
     const fullText = extractMaskedCodeCloneText(clone);
     if (!assumeMath && !hasMath(fullText)) return clone;
 
@@ -1084,6 +1085,11 @@
 
   function getMathAwareText(el, assumeMath = false) {
     if (el.nodeType === Node.TEXT_NODE) return el.nodeValue || '';
+    if (!el.querySelector?.('em, i, strong, b')) {
+      const plainText = el.textContent || '';
+      if (assumeMath) getMathTextCache.set(el, plainText);
+      return plainText;
+    }
     // Without math markers the math-aware clone is an untouched deep clone,
     // so the live textContent is identical and skips the cloneNode entirely.
     // (Eaten-delimiter repairs operate on elements WITHOUT math markers too,
@@ -1114,9 +1120,12 @@
   ].join(', ');
 
   function getMathAwareTextExcludingRendered(el, assumeMath = false) {
+    if (!el.querySelector?.(RENDERED_EXCLUDE_SELECTOR)) {
+      return getMathAwareText(el, assumeMath);
+    }
     const clone = el.cloneNode(true);
     clone.querySelectorAll(RENDERED_EXCLUDE_SELECTOR).forEach((node) => node.remove());
-    return getMathAwareClone(clone, assumeMath).textContent || '';
+    return getMathAwareClone(clone, assumeMath, { inPlace: true }).textContent || '';
   }
 
   function isLikelyMathFragment(text) {
@@ -1737,8 +1746,8 @@
     return Array.from(root.querySelectorAll(TARGET_ELEMENTS)).filter(
       (el) =>
         el.isConnected &&
-        el.getBoundingClientRect().height > 0 &&
-        !el.closest('.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original')
+        !el.closest('.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original') &&
+        el.getBoundingClientRect().height > 0
     );
   }
 
@@ -1789,10 +1798,10 @@
       const cx = centerX, cy = centerY;
       let best = null, bestDist = Infinity;
       document.querySelectorAll(TARGET_ELEMENTS).forEach((el) => {
-        if (!el.isConnected || el.getBoundingClientRect().height === 0) return;
+        if (!el.isConnected) return;
         if (el.closest(SCROLL_ANCHOR_SKIP_SELECTOR) || el.closest('.elm-math-split-original')) return;
         const r = el.getBoundingClientRect();
-        if (r.bottom < 0 || r.top > window.innerHeight) return;
+        if (r.height === 0 || r.bottom < 0 || r.top > window.innerHeight) return;
         const dist = Math.abs((r.top + r.bottom) / 2 - cy) + Math.abs((r.left + r.right) / 2 - cx) * 0.3;
         if (dist < bestDist) { bestDist = dist; best = el; }
       });
@@ -1807,8 +1816,8 @@
     if (anchorParent) {
       const visibleSiblings = Array.from(anchorParent.children).filter(
         (sib) => sib.matches?.(TARGET_ELEMENTS) &&
-          sib.getBoundingClientRect().height > 0 &&
-          !sib.closest('.elm-math-split-original')
+          !sib.closest('.elm-math-split-original') &&
+          sib.getBoundingClientRect().height > 0
       );
       if (visibleSiblings.length > 1 && visibleSiblings[visibleSiblings.length - 1] === anchor) {
         anchor = visibleSiblings[visibleSiblings.length - 2];
@@ -2050,19 +2059,22 @@
     '.elm-math-rescued-container'
   ].join(', ');
 
+  function cleanupRescuedContainerClass(root) {
+    if (!root || root === document) return;
+    root.classList.remove('elm-math-rescued-container');
+    let ancestor = root.parentElement;
+    for (let depth = 0; depth < 4 && ancestor && ancestor !== document.body && ancestor !== document.documentElement; depth++) {
+      if (ancestor.classList.contains('elm-math-rescued-container') && !ancestor.querySelector('.elm-math-rescued-block')) {
+        ancestor.classList.remove('elm-math-rescued-container');
+      }
+      ancestor = ancestor.parentElement;
+    }
+  }
+
   function restoreRescuedMathInRoot(root, checkElementInRoot) {
     const matched = root.querySelectorAll(ALL_REPAIR_SELECTOR);
     if (matched.length === 0) {
-      if (root !== document) {
-        root.classList.remove('elm-math-rescued-container');
-        let ancestor = root.parentElement;
-        for (let depth = 0; depth < 4 && ancestor && ancestor !== document.body && ancestor !== document.documentElement; depth++) {
-          if (ancestor.classList.contains('elm-math-rescued-container') && !ancestor.querySelector('.elm-math-rescued-block')) {
-            ancestor.classList.remove('elm-math-rescued-container');
-          }
-          ancestor = ancestor.parentElement;
-        }
-      }
+      cleanupRescuedContainerClass(root);
       return false;
     }
 
@@ -2166,6 +2178,7 @@
     for (let i = 0; i < phase5Containers.length; i++) {
       phase5Containers[i].classList.remove('elm-math-rescued-container');
     }
+    cleanupRescuedContainerClass(root);
     return true;
   }
 

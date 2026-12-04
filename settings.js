@@ -438,7 +438,7 @@
     try {
       if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        return raw ? JSON.parse(raw) : null;
       }
     } catch {
       // Ignore storage access or parse errors; fall back below.

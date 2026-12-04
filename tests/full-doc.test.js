@@ -629,4 +629,52 @@ check(
   passed++;
 }
 
+// 48. Security regression: image/link T-tokens inside link/autolink URLs must never inject HTML attributes.
+{
+  const evilImgInLink = doc.renderDocHtml('[click](https://a.com/![x](https://b.com/autofocus/onfocus=alert(1)//))');
+  assert(
+    evilImgInLink === '<p>click</p>' && !evilImgInLink.includes('onfocus=') && !evilImgInLink.includes('<a '),
+    `image T-token escaped inside href attribute: ${evilImgInLink}`
+  );
+  const evilLinkInAuto = doc.renderDocHtml('<https://a.com/[x](https://b.com/onmouseover=alert(1)/x)>');
+  assert(
+    !evilLinkInAuto.includes('<a href="https://a.com/') &&
+    evilLinkInAuto === '<p>&lt;https://a.com/<a href="https://b.com/onmouseover=alert(1)/x">x</a>&gt;</p>',
+    `link T-token escaped inside autolink href attribute: ${evilLinkInAuto}`
+  );
+  const validEscaped = doc.renderDocHtml('[safe](https://example.com/foo\\_bar)');
+  assert(
+    validEscaped.includes('<a href="https://example.com/foo_bar">safe</a>'),
+    `escaped backslash in URL should still work: ${validEscaped}`
+  );
+  const linkedImg = doc.renderDocHtml('[![alt](https://a.com/i.png)](https://b.com/target)');
+  assert(
+    linkedImg.includes('<a href="https://b.com/target"><img src="https://a.com/i.png" alt="alt"></a>'),
+    `valid linked image should still render: ${linkedImg}`
+  );
+  passed++;
+}
+
+// 49. Empty-label links (e.g. ELM untitled PDF search citations `[](https://...)`) render as `<a>`
+// while non-URL empty brackets remain prose and unsafe protocols stay blocked.
+{
+  check('empty-label link', 'Search results:\n\n- [](https://arxiv.org/pdf/2305.09462)', (html) =>
+    html.includes('<li><a href="https://arxiv.org/pdf/2305.09462"></a></li>') && !html.includes('](')
+  );
+  check('empty-label prose bracket', 'Keep `code` and f[](x) literal.', (html) =>
+    html.includes('f[](x)')
+  );
+  const badEmptyProto = doc.renderDocHtml('[](javascript:alert(1))');
+  assert(
+    !badEmptyProto.includes('javascript:') && !badEmptyProto.includes('<a '),
+    `empty-label javascript URL must be stripped: ${badEmptyProto}`
+  );
+  const evilEmptyBreakout = doc.renderDocHtml('[](https://a.com/![x](https://b.com/autofocus/onfocus=alert(1)//))');
+  assert(
+    !evilEmptyBreakout.includes('<a ') && !evilEmptyBreakout.includes('onfocus='),
+    `empty-label T-token escaped inside href attribute: ${evilEmptyBreakout}`
+  );
+  passed++;
+}
+
 console.log(`Full-doc tests passed: ${passed} cases.`);

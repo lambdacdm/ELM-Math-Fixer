@@ -174,6 +174,7 @@
 
   function compileMarkers(markers = DEFAULT_MARKERS) {
     const active = markers || DEFAULT_MARKERS;
+    if (active.eRe) return active;
     const cached = compiledMarkerCache.get(active);
     if (cached) return cached;
     const m0Re = escapeRegex(active.m0);
@@ -186,11 +187,6 @@
     const compiled = {
       m0: active.m0,
       m1: active.m1,
-      eSrc,
-      cSrc,
-      mSrc,
-      fSrc,
-      tSrc,
       eRe: new RegExp(eSrc, 'g'),
       cRe: new RegExp(cSrc, 'g'),
       mRe: new RegExp(mSrc, 'g'),
@@ -307,12 +303,15 @@
   }
 
   function resolveRawUrl(escapedUrl, mathByIndex, fenceByIndex, codeStash, escapeStash, markers) {
+    const cm = compileMarkers(markers);
     const unescaped = String(escapedUrl || '')
       .replace(/&quot;/g, '"')
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&amp;/g, '&');
-    return resolveRawPlaceholders(unescaped, mathByIndex, fenceByIndex, codeStash, escapeStash, markers);
+    const resolved = resolveRawPlaceholders(unescaped, mathByIndex, fenceByIndex, codeStash, escapeStash, cm);
+    if (resolved.includes(cm.m0)) return '';
+    return resolved.trim();
   }
 
   function isSafeUrl(url) {
@@ -482,10 +481,13 @@
         const safeAlt = resolveAttrTokens(alt, mathByIndex, fenceByIndex, codeStash, escapeStash, cm);
         return stashTag(`<img src="${escapeHtml(rawSrc)}" alt="${safeAlt}">`);
       });
-      // Links (labels preserve math, code, and nested image tags).
-      html = html.replace(/\[([^\]]+)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;(?:(?!&quot;)[\s\S])*?&quot;)?\s*\)/g, (whole, label, href) => {
+      // Links (labels preserve math, code, and nested image tags; empty labels like PDF citations stay clickable for hydration).
+      html = html.replace(/\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)(?:\s+&quot;(?:(?!&quot;)[\s\S])*?&quot;)?\s*\)/g, (whole, label, href) => {
         const rawHref = resolveRawUrl(href, mathByIndex, fenceByIndex, codeStash, escapeStash, cm);
-        if (!isSafeUrl(rawHref)) return label;
+        if (!isSafeUrl(rawHref)) {
+          if (label) return label;
+          return rawHref && !/^(?:javascript|vbscript|data):/i.test(rawHref) ? whole : '';
+        }
         return stashTag(`<a href="${escapeHtml(rawHref)}">${applyInlineEmphasis(label)}</a>`);
       });
     }
@@ -908,9 +910,7 @@
     const str = String(innerHtml);
     if (!str.includes('<div>')) {
       if (!str.trim()) return '';
-      if (!/<\/?(?:strong|em|del|a)\b/i.test(str)) {
-        return tag ? `<${tag}>${str}</${tag}>` : str;
-      }
+      return tag ? `<${tag}>${str}</${tag}>` : str;
     }
     const parts = str.split(/(<div>[\s\S]*?<\/div>)/g);
     let out = '';
@@ -918,7 +918,9 @@
     const tagRe = /<(\/?)(strong|em|del|a)\b([^>]*)>/gi;
     const openingHtml = (stack) => stack.map((item) => item.open).join('');
     const closingHtml = (stack) => stack.slice().reverse().map((item) => `</${item.name}>`).join('');
-    const hasVisibleContent = (fragment) => fragment.replace(/<\/?(?:strong|em|del|a)\b[^>]*>/gi, '').trim().length > 0;
+    const hasVisibleContent = (fragment) =>
+      /<a\b[^>]*href=/i.test(fragment) ||
+      fragment.replace(/<\/?(?:strong|em|del|a)\b[^>]*>/gi, '').trim().length > 0;
 
     parts.forEach((part) => {
       if (!part) return;
@@ -1616,8 +1618,14 @@
       } catch {
         // best-effort
       }
-      if (policy.mode === 'block') return 'fallback';
-      const splitNode = policy.mode === 'trailing' ? policy.splitNode : null;
+      let splitNode = policy.mode === 'trailing' ? policy.splitNode : null;
+      if (splitNode && splitNode.parentNode !== container) {
+        const freshPolicy = getDocForeignPolicy(container, rawStr);
+        if (freshPolicy.mode !== 'trailing' || !freshPolicy.splitNode || freshPolicy.splitNode.parentNode !== container) {
+          return 'fallback';
+        }
+        splitNode = freshPolicy.splitNode;
+      }
       const rendered = doc.createElement('div');
       rendered.className = FULL_DOC_CLASS;
       rendered.dataset.fullGen = key;
@@ -1655,8 +1663,9 @@
         return 'rendered';
       } catch {
         renderedDocMeta.delete(container);
+        const rollbackRef = splitNode && splitNode.parentNode === container ? splitNode : null;
         while (holder.firstChild) {
-          if (splitNode) container.insertBefore(holder.firstChild, splitNode);
+          if (rollbackRef) container.insertBefore(holder.firstChild, rollbackRef);
           else container.appendChild(holder.firstChild);
         }
         holder.remove();
