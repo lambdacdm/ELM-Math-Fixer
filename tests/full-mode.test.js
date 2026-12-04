@@ -2494,6 +2494,181 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
     );
     await wsPage.close();
 
+    // Case 25: Correctness & SPA regressions (wiped doc rebuild, trailing fallback safety,
+    // same-URL SPA chat switch + empty chat, Cleared selected documents, multi-container
+    // mount vs single-container streaming, >4 container time-sliced Full-Doc order/settle).
+    {
+      // 25a. Early-stamp integrity: surviving data-full-gen + data-full-engine="doc" after DOM wipe still rebuilds.
+      const wipePage = await setupPage(browser, {
+        url: 'https://elm.edina.ac.uk/c/wipe-check',
+        html: '<!doctype html><html><head><meta charset="utf-8"></head><body><main><section class="markdown" id="wipe-box"><p>正文足够长的对齐文本甲乙丙丁戊己庚辛 $x_1$ 结束。</p></section></main></body></html>',
+        json: {
+          chatId: 'wipe-chat',
+          reply: [{ id: 'w1', reply: '正文足够长的对齐文本甲乙丙丁戊己庚辛 $x_1$ 结束。' }]
+        }
+      });
+      await wipePage.waitForFunction(() => Boolean(document.querySelector('#wipe-box > .elm-math-full-doc')), null, { timeout: 5000 });
+      const rebuiltStatus = await wipePage.evaluate(() => {
+        const box = document.querySelector('#wipe-box');
+        const gen = box.dataset.fullGen;
+        box.innerHTML = '<p>正文足够长的对齐文本甲乙丙丁戊己庚辛 $x_1$ 结束。</p>';
+        // dataset.fullGen & dataset.fullEngine === 'doc' survived Angular content replacement!
+        const status = globalThis.ELMMathFixerFullDoc.renderContainerDoc(
+          box,
+          '正文足够长的对齐文本甲乙丙丁戊己庚辛 $x_1$ 结束。',
+          gen
+        );
+        return { status, hasDoc: Boolean(box.querySelector(':scope > .elm-math-full-doc')) };
+      });
+      assert(rebuiltStatus.status === 'rendered' && rebuiltStatus.hasDoc,
+        `25a wiped .elm-math-full-doc must rebuild even with matching fullGen: ${JSON.stringify(rebuiltStatus)}`);
+      await wipePage.close();
+
+      // 25b. Trailing-search fallback safety: unaligned trailing container falls back to fast-foreign without hiding footer.
+      const trailFallbackPage = await setupPage(browser, {
+        url: 'https://elm.edina.ac.uk/c/trail-fb',
+        html: `<!doctype html><html><head><meta charset="utf-8"></head><body><main><section class="markdown" id="tf-box">
+          <p>Alpha <em>$x_1 +</em> y_2$ tail $z_3$.</p>
+          <div id="tf-footer">Search results used for answer <a href="https://example.com/tf">source</a></div>
+        </section></main></body></html>`,
+        json: {
+          chatId: 'tf-chat',
+          reply: [{ id: 'tf1', reply: 'Completely mismatched prose $x_1 + y_2$ mid $z_3$ completely changed.' }]
+        }
+      });
+      await trailFallbackPage.waitForFunction(() => globalThis.ELMMathFixerRuntime.isScanSettled(), null, { timeout: 5000 });
+      const tfState = await trailFallbackPage.evaluate(() => {
+        const footer = document.querySelector('#tf-footer');
+        const report = globalThis.ELMMathFixerRuntime.getScanReport();
+        return {
+          engine: report?.decisions?.[0]?.engine,
+          foreignReason: report?.decisions?.[0]?.foreignReason,
+          footerHidden: Boolean(footer?.closest('.elm-math-full-original, .elm-math-full-hidden')) || footer?.style.display === 'none',
+          fullDocs: document.querySelectorAll('#tf-box .elm-math-full-doc').length,
+          gapsRendered: document.querySelectorAll('#tf-box .elm-math-full-rendered, #tf-box .elm-math-full-block').length
+        };
+      });
+      assert(
+        tfState.engine === 'fast-foreign' &&
+        tfState.foreignReason === 'search-results-trailing-fallback' &&
+        !tfState.footerHidden &&
+        tfState.fullDocs === 0 &&
+        tfState.gapsRendered === 0,
+        `25b trailing fallback must use fast-foreign and preserve footer: ${JSON.stringify(tfState)}`
+      );
+      await trailFallbackPage.close();
+
+      // 25c & 25d & 25e & 25f: Constant /elm URL SPA switch, empty chat, Cleared selected documents,
+      // chunked multi-container mount, and >4 container time-sliced Full-Doc.
+      let activeChatPayload = {
+        chatId: 'spa-a',
+        reply: Array.from({ length: 6 }, (_, i) => ({
+          id: `a-${i}`,
+          reply: `Chat A 第 ${i + 1} 条消息中文指纹内容甲乙丙丁戊己庚辛 $x_${i} + y_${i}$ 结束。`,
+          replyType: 'assistant'
+        }))
+      };
+      let spaFetchCount = 0;
+      const spaPage = await setupPage(browser, (route) => {
+        spaFetchCount++;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(activeChatPayload)
+        });
+      }, {
+        url: 'https://elm.edina.ac.uk/elm',
+        html: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+          <header><div class="right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+          <main id="spa-main">
+            <div class="response"><div class="markdown-user"><markdown><p>Cleared selected documents</p></markdown></div></div>
+            ${Array.from({ length: 6 }, (_, i) =>
+              `<div class="response"><section class="markdown" id="spa-a-${i}"><p>Chat A 第 ${i + 1} 条消息中文指纹内容甲乙丙丁戊己庚辛 $x_${i} + y_${i}$ 结束。</p></section></div>`
+            ).join('')}
+          </main>
+        </body></html>`
+      });
+      await spaPage.waitForFunction(
+        () => document.querySelectorAll('.elm-math-full-doc').length === 6 && globalThis.ELMMathFixerRuntime.isScanSettled(),
+        null,
+        { timeout: 10000 }
+      );
+      const chatAState = await spaPage.evaluate(() => ({
+        clearedCopyButtons: document.querySelectorAll('.elm-mf-user-copy').length,
+        report: globalThis.ELMMathFixerRuntime.getScanReport(),
+        cacheKey: globalThis.ELMMathFixerRaw.getCacheKey()
+      }));
+      assert(chatAState.clearedCopyButtons === 0, `25d Cleared selected documents must not mount copy button, got ${chatAState.clearedCopyButtons}`);
+      assert(chatAState.report?.degraded === false, `25d Cleared selected documents must not degrade Full Mode: ${JSON.stringify(chatAState.report)}`);
+      assert(
+        chatAState.report?.decisions?.length === 7 &&
+        chatAState.report.decisions[0].engine === 'system-notice' &&
+        chatAState.report.decisions.slice(1).every((d) => d.engine === 'doc'),
+        `25f >4 container sliced decisions order or engines wrong: ${JSON.stringify(chatAState.report?.decisions)}`
+      );
+
+      // 25e: Multi-container chunked mount of 6 containers does NOT latch streamingActive.
+      // Same-URL SPA switch Chat A -> Chat B: update payload BEFORE swapping DOM.
+      const fetchesBeforeSwitch = spaFetchCount;
+      activeChatPayload = {
+        chatId: 'spa-b',
+        reply: Array.from({ length: 6 }, (_, i) => ({
+          id: `b-${i}`,
+          reply: `Chat B 第 ${i + 1} 条新会话中文指纹内容甲乙丙丁戊己庚辛 $\\alpha_${i} + \\beta_${i}$ 结束。`,
+          replyType: 'assistant'
+        }))
+      };
+      await spaPage.evaluate(() => {
+        document.getElementById('spa-main').innerHTML = '';
+      });
+      for (let chunk = 0; chunk < 3; chunk++) {
+        await spaPage.evaluate((c) => {
+          const main = document.getElementById('spa-main');
+          for (let j = 0; j < 2; j++) {
+            const idx = c * 2 + j;
+            const el = document.createElement('section');
+            el.className = 'markdown';
+            el.id = `spa-b-${idx}`;
+            el.innerHTML = `<p>Chat B 第 ${idx + 1} 条新会话中文指纹内容甲乙丙丁戊己庚辛 $\\alpha_${idx} + \\beta_${idx}$ 结束。</p>`;
+            main.appendChild(el);
+          }
+        }, chunk);
+      }
+      const quietDuringMultiMount = await spaPage.evaluate(() => globalThis.ELMMathFixerRuntime.isMathQuiet());
+      assert(quietDuringMultiMount, '25e multi-container mount must NOT latch streamingActive');
+      await spaPage.waitForFunction(
+        () => document.querySelectorAll('#spa-main .elm-math-full-doc').length === 6 && globalThis.ELMMathFixerRuntime.isScanSettled(),
+        null,
+        { timeout: 10000 }
+      );
+      const chatBState = await spaPage.evaluate(() => ({
+        cacheKey: globalThis.ELMMathFixerRaw.getCacheKey(),
+        report: globalThis.ELMMathFixerRuntime.getScanReport(),
+        firstTex: document.querySelector('#spa-b-0 .elm-math-full-doc annotation[encoding="application/x-tex"]')?.textContent || ''
+      }));
+      assert(
+        spaFetchCount > fetchesBeforeSwitch &&
+        String(chatBState.cacheKey || '').includes('spa-b') &&
+        chatBState.report?.degraded === false &&
+        chatBState.firstTex.includes('\\alpha_0'),
+        `25c same-URL SPA switch Chat A -> Chat B failed: fetch ${fetchesBeforeSwitch}->${spaFetchCount}, state=${JSON.stringify(chatBState)}`
+      );
+
+      // Switch to empty page (New Chat) clears RAW cache and lastScanReport.
+      await spaPage.evaluate(() => {
+        document.getElementById('spa-main').innerHTML = '<div class="empty-welcome">Welcome</div>';
+      });
+      await spaPage.waitForFunction(() => globalThis.ELMMathFixerRaw.getCacheKey() === null, null, { timeout: 5000 });
+      const emptyState = await spaPage.evaluate(() => ({
+        cacheKey: globalThis.ELMMathFixerRaw.getCacheKey(),
+        report: globalThis.ELMMathFixerRuntime.getScanReport()
+      }));
+      assert(emptyState.cacheKey === null && emptyState.report === null,
+        `25c empty chat switch must clear RAW cache and scan report: ${JSON.stringify(emptyState)}`);
+
+      await spaPage.close();
+    }
+
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');
   } finally {
     await browser.close();

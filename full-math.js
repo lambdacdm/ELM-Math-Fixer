@@ -1022,8 +1022,22 @@
     scope.normalize?.();
   }
 
+  const touchedFullContainers = new WeakSet();
+
   function restoreContainerFull(container) {
+    if (!container) return;
+    if (
+      !touchedFullContainers.has(container) &&
+      !container.dataset?.fullGen &&
+      !container.dataset?.fullEngine &&
+      !container.querySelector?.(
+        `.${FULL_ORIGINAL_CLASS}, .${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc, .${FULL_HIDDEN_CLASS}, [data-full-code-original]`
+      )
+    ) {
+      return;
+    }
     restoreFullSubtree(container, true);
+    touchedFullContainers.delete(container);
   }
 
   function restoreAllFull(root) {
@@ -1034,7 +1048,16 @@
   function processContainerFull(container, raw, cacheKey) {
     if (!container?.isConnected) return 'skipped';
     const key = cacheKey || 'full';
-    if (container.dataset.fullGen === key && container.dataset.fullEngine !== 'doc') return 'stamped';
+    if (
+      container.dataset.fullGen === key &&
+      container.dataset.fullEngine !== 'doc' &&
+      (
+        container.dataset.fullEngine === 'gaps-no-op' ||
+        Boolean(container.querySelector('.elm-math-full-rendered, .elm-math-full-block, [data-full-code-fixed]'))
+      )
+    ) {
+      return 'stamped';
+    }
     restoreContainerFull(container);
     try {
       globalThis.ELMMathFixerRepair?.restoreContainerRescuedMath?.(container);
@@ -1044,15 +1067,21 @@
     const { items, fences } = splitRaw(raw);
     const mathItems = items.filter((item) => item.kind === 'math');
     if (mathItems.length === 0 && fences.length === 0) {
+      touchedFullContainers.add(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = 'gaps-no-op';
       return 'no-math';
     }
     const codeMatches = matchCodeBlocks(container, fences, items);
     const codeFixed = fixCodeBlocks(codeMatches);
+    if (codeFixed > 0) touchedFullContainers.add(container);
     const model = buildDomModel(container);
-    if (!model.virtual.trim()) return 'no-anchors';
+    if (!model.virtual.trim()) {
+      if (codeFixed > 0) restoreContainerFull(container);
+      return 'no-anchors';
+    }
     if (mathItems.length === 0) {
+      touchedFullContainers.add(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
       return codeFixed > 0 ? 'rendered' : 'no-math';
@@ -1141,6 +1170,7 @@
     if (needsNormalize) container.normalize?.();
     if (renderedAny) {
       hideEmptiedBlocks(container);
+      touchedFullContainers.add(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = skippedMathGap ? 'gaps-partial' : 'gaps';
       return skippedMathGap ? 'rendered-partial' : 'rendered';

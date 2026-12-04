@@ -545,4 +545,88 @@ check(
   passed++;
 }
 
+// 47. Trailing search-results regressions: last match wins, preceding <hr> preservation,
+//     button in trailing footer ignored, and rawContainsSearchResults checks tail slice only.
+{
+  const makeLink = (href) => ({ getAttribute: (name) => (name === 'href' ? href : null), matches: (s) => s === 'a[href]' });
+  const makeTextNode = (val) => ({ nodeType: 3, nodeValue: val });
+  const makeEl = (tagName, text, opts = {}) => ({
+    nodeType: 1,
+    tagName: String(tagName || 'DIV').toUpperCase(),
+    textContent: text || '',
+    children: opts.children || [],
+    classList: { contains: (cls) => Boolean(opts.classes && opts.classes.includes(cls)) },
+    matches: (sel) => Boolean(opts.matchesFn ? opts.matchesFn(sel) : false),
+    closest: (sel) => (opts.closestFn ? opts.closestFn(sel) : null),
+    querySelector: (sel) => (opts.qsFn ? opts.qsFn(sel) : null),
+    querySelectorAll: (sel) => (opts.qsaFn ? opts.qsaFn(sel) : (String(sel).includes('a[href]') ? (opts.links || []) : []))
+  });
+  const makeContainer = (children, fullText) => {
+    for (let i = 0; i < children.length; i++) {
+      children[i].nextSibling = children[i + 1] || null;
+    }
+    return {
+      isConnected: true,
+      textContent: fullText,
+      children: children.filter((c) => c.nodeType === 1),
+      childNodes: children,
+      firstChild: children[0] || null,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+  };
+
+  // 47a. Mid-prose mention of "Search results used for answer" does NOT hijack splitNode before the real footer.
+  const lead = makeEl('P', '正文足够长的对齐文本甲乙丙丁 $x_1$ 推导完成。');
+  const midProse = makeEl('P', 'We discuss the label Search results used for answer in prose.');
+  const hrEl = makeEl('HR', '');
+  const footerHeading = makeEl('P', 'Search results used for answer', { links: [] });
+  const footerList = makeEl('UL', 'Example source', { links: [makeLink('https://example.com/final-ref')] });
+  const cLast = makeContainer(
+    [lead, midProse, hrEl, makeTextNode('  '), footerHeading, footerList],
+    `${lead.textContent}\n${midProse.textContent}\nSearch results used for answer\nExample source`
+  );
+  const rawWithEarlyHref = `${lead.textContent}\n[see](https://example.com/final-ref)\nWe discuss the label Search results used for answer in prose.`;
+  const lastPolicy = doc.getDocForeignPolicy(cLast, rawWithEarlyHref);
+  assert(
+    lastPolicy.mode === 'trailing' && lastPolicy.splitNode === hrEl,
+    `expected splitNode to pick trailing <HR> before final footer & ignore earlier href, got ${JSON.stringify({ mode: lastPolicy.mode, tag: lastPolicy.splitNode?.tagName, text: lastPolicy.splitNode?.textContent })}`
+  );
+
+  // 47b. When raw ends with a Markdown thematic break (`---`), <HR> stays inside rebuilt doc (split stays at footerHeading).
+  const rawEndsWithHr = `${lead.textContent}\nWe discuss the label Search results used for answer in prose.\n---`;
+  const hrRawPolicy = doc.getDocForeignPolicy(cLast, rawEndsWithHr);
+  assert(
+    hrRawPolicy.mode === 'trailing' && hrRawPolicy.splitNode === footerHeading,
+    `when raw ends with ---, splitNode should be footerHeading, got tag=${hrRawPolicy.splitNode?.tagName}`
+  );
+
+  // 47c. Button inside trailing footer does NOT block leading full-doc.
+  const fakeButton = { closest: () => null, classList: { contains: () => false } };
+  const footerBtnContainer = makeEl('DIV', 'Search results used for answer', {
+    links: [makeLink('https://example.com/only-footer')],
+    qsaFn: (sel) => {
+      if (String(sel) === 'button') return [fakeButton];
+      if (String(sel).includes('a[href]')) return [makeLink('https://example.com/only-footer')];
+      return [];
+    }
+  });
+  const cBtnFooter = makeContainer([lead, footerBtnContainer], `${lead.textContent}\nSearch results used for answer`);
+  const btnFooterPolicy = doc.getDocForeignPolicy(cBtnFooter, lead.textContent);
+  assert(
+    btnFooterPolicy.mode === 'trailing' && btnFooterPolicy.splitNode === footerBtnContainer,
+    `button inside trailing footer must not block full-doc: got ${JSON.stringify(btnFooterPolicy)}`
+  );
+
+  // 47d. Prose mention with 0 links in footer is NOT treated as rawContainsSearchResults unless it's a header line.
+  const noLinkFooter = makeEl('P', 'Search results used for answer');
+  const cNoLink = makeContainer([lead, noLinkFooter], `${lead.textContent}\nSearch results used for answer`);
+  const rawMidProseOnly = `${lead.textContent}\nThe widget prints Search results used for answer below.`;
+  assert(
+    doc.getDocForeignPolicy(cNoLink, rawMidProseOnly).mode === 'trailing',
+    'mid-sentence phrase without header syntax and no links must keep mode=trailing'
+  );
+  passed++;
+}
+
 console.log(`Full-doc tests passed: ${passed} cases.`);

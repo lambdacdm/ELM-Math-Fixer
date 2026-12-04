@@ -135,7 +135,8 @@
         Object.prototype.hasOwnProperty.call(options, key) &&
         key !== 'displayMode' &&
         key !== 'strict' &&
-        key !== 'maxExpand'
+        key !== 'maxExpand' &&
+        key !== 'initialCommand'
       ) {
         return false;
       }
@@ -193,6 +194,13 @@
     }
 
     const macros = { ...readonlyMap, ...(options.macros || {}), ...initialMacros };
+    if (
+      typeof options?.initialCommand === 'string' &&
+      /^\\[A-Za-z]+$/.test(options.initialCommand) &&
+      !macros[options.initialCommand]
+    ) {
+      macros[options.initialCommand] = literalUnknownCommandMacro(options.initialCommand);
+    }
     if (!renderFn) {
       return { ok: false, macros, error: null };
     }

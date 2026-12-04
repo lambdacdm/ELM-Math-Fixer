@@ -544,7 +544,20 @@
 
   const MACRO_REF_TOKEN_RE = /\\[A-Za-z@]+|\\[^A-Za-z@\s]/g;
 
-  function computeMacroPreviewSignature(itemDiag, rowMacros) {
+  function computeBuiltinOverrideSig(diagList) {
+    if (!Array.isArray(diagList) || diagList.length === 0) return '';
+    const overrides = [];
+    for (let i = 0; i < diagList.length; i++) {
+      const d = diagList[i];
+      if (d && d.valid && d.enabled && d.overridesBuiltin) {
+        overrides.push(`${d.name}=${d.expansion || ''}`);
+      }
+    }
+    overrides.sort();
+    return overrides.join('\x00');
+  }
+
+  function computeMacroPreviewSignature(itemDiag, rowMacros, builtinOverrideSig = '') {
     if (!itemDiag) return '!diag';
     if (!itemDiag.valid) return `invalid:${itemDiag.error || ''}`;
     const name = itemDiag.name;
@@ -576,15 +589,16 @@
       itemDiag.expansion,
       itemDiag.overridesBuiltin ? 1 : 0,
       itemDiag.enabled ? 1 : 0,
+      builtinOverrideSig,
       deps.join('\x00')
     ].join('\x01');
   }
 
-  function updateMacroPreviewCell(cell, itemDiag, mergedActiveMap, preMergedMacros = false) {
+  function updateMacroPreviewCell(cell, itemDiag, mergedActiveMap, preMergedMacros = false, builtinOverrideSig = '') {
     const rowMacros = itemDiag && itemDiag.valid
       ? { ...mergedActiveMap, [itemDiag.name]: itemDiag.expansion }
       : mergedActiveMap;
-    const sig = computeMacroPreviewSignature(itemDiag, rowMacros);
+    const sig = computeMacroPreviewSignature(itemDiag, rowMacros, builtinOverrideSig);
     if (macroPreviewSigCache.get(cell) === sig) return;
 
     cell.replaceChildren();
@@ -814,26 +828,22 @@
       });
       return { liveMap, valid, invalid };
     };
-    const buildMergedMap = (liveMap) => {
-      const baseMacros =
-        SETTINGS.getActiveMacroMapReadonly?.() ||
-        SETTINGS.getActiveMacroMap?.() ||
-        {};
-      return { ...baseMacros, ...liveMap };
-    };
+    const buildMergedMap = (liveMap) => ({ ...liveMap });
     const initialSummary = summarizeDiagList(initialDiag);
     const initialMergedMap = buildMergedMap(initialSummary.liveMap);
+    const initialOverrideSig = computeBuiltinOverrideSig(initialDiag);
     updateMacroSummaryPill(summaryEl, { valid: initialSummary.valid, invalid: initialSummary.invalid });
 
     const refreshLivePreviews = () => {
       const diagList = SETTINGS.validateMacros(macroDrafts);
       const { liveMap, valid, invalid } = summarizeDiagList(diagList);
       const mergedMap = buildMergedMap(liveMap);
+      const overrideSig = computeBuiltinOverrideSig(diagList);
       updateMacroSummaryPill(summaryEl, { valid, invalid });
       syncDemoChipStates(panel, macroDrafts, SETTINGS);
       for (let idx = 0; idx < rowEntries.length; idx++) {
         const entry = rowEntries[idx];
-        updateMacroPreviewCell(entry.tdPrev, diagList[idx], mergedMap, true);
+        updateMacroPreviewCell(entry.tdPrev, diagList[idx], mergedMap, true, overrideSig);
       }
     };
 
@@ -874,7 +884,7 @@
       return td;
     };
 
-    const appendMacroRow = (row, itemDiag, mergedMap) => {
+    const appendMacroRow = (row, itemDiag, mergedMap, overrideSig = '') => {
       const tr = document.createElement('tr');
       tr.className = 'elm-mf-macro-row';
 
@@ -907,7 +917,7 @@
       });
 
       const tdPrev = devEl('td', 'elm-mf-col-prev');
-      if (itemDiag) updateMacroPreviewCell(tdPrev, itemDiag, mergedMap, true);
+      if (itemDiag) updateMacroPreviewCell(tdPrev, itemDiag, mergedMap, true, overrideSig);
       const entry = { row, tr, tdPrev };
       rowEntries.push(entry);
 
@@ -962,7 +972,7 @@
     } else {
       ensureMacroTable();
       macroDrafts.forEach((row, index) => {
-        appendMacroRow(row, initialDiag[index], initialMergedMap);
+        appendMacroRow(row, initialDiag[index], initialMergedMap, initialOverrideSig);
       });
     }
 

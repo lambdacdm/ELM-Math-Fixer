@@ -197,17 +197,23 @@
         const container = fullDoc.parentElement;
         const fullGen = container?.dataset?.fullGen || '';
         const childCount = container?.children?.length ?? -1;
+        const origHolder = container?.querySelector?.(':scope > .elm-math-full-original') || null;
         const cached = !bypassCache && container && fullGen ? diagFullDocCache.get(container) : null;
 
         let rescued;
         let errorsCleared;
         let rewritten;
-        if (cached && cached.gen === fullGen && cached.childCount === childCount) {
+        if (
+          cached &&
+          cached.gen === fullGen &&
+          cached.childCount === childCount &&
+          cached.fullDoc === fullDoc &&
+          cached.origHolder === origHolder
+        ) {
           rescued = cached.rescued;
           errorsCleared = cached.errorsCleared;
           rewritten = cached.rewritten;
         } else {
-          const origHolder = container?.querySelector?.(':scope > .elm-math-full-original') || null;
           const after = countFormulaStats(fullDoc, false);
           const before = origHolder
             ? countFormulaStats(origHolder, false)
@@ -224,6 +230,8 @@
             diagFullDocCache.set(container, {
               gen: fullGen,
               childCount,
+              fullDoc,
+              origHolder,
               rescued,
               errorsCleared,
               rewritten

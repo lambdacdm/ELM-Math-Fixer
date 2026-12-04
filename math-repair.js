@@ -197,6 +197,14 @@
     }
   }
 
+  function areSeparatedOnlyByComments(a, b) {
+    let cur = a?.nextSibling || null;
+    while (cur && cur.nodeType === Node.COMMENT_NODE) {
+      cur = cur.nextSibling;
+    }
+    return cur === b;
+  }
+
   function getTextRuns(host, ignoredSelector) {
     const runs = [];
     let current = null;
@@ -208,7 +216,7 @@
         current = null;
         continue;
       }
-      if (!current || node.previousSibling !== current.nodes[current.nodes.length - 1]) {
+      if (!current || !areSeparatedOnlyByComments(current.nodes[current.nodes.length - 1], node)) {
         current = { nodes: [], text: '' };
         runs.push(current);
       }
@@ -377,16 +385,33 @@
   // group as one formula when the reconstructed text validates while no
   // individual member run did.
   function rescueEmphasisSplitMathRuns(runs) {
-    const hasOnlyTextChildren = (el) => {
+    const hasOnlyTextOrCommentOrEmphasisChildren = (el) => {
       if (!el?.firstChild) return false;
+      let hasText = false;
       for (let c = el.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType !== Node.TEXT_NODE) return false;
+        if (c.nodeType === Node.TEXT_NODE) {
+          hasText = true;
+        } else if (c.nodeType === Node.COMMENT_NODE) {
+          continue;
+        } else if (
+          c.nodeType === Node.ELEMENT_NODE &&
+          c.matches('em, i, strong, b') &&
+          hasOnlyTextOrCommentOrEmphasisChildren(c)
+        ) {
+          hasText = true;
+        } else {
+          return false;
+        }
       }
-      return true;
+      return hasText;
     };
     const nextNonEmptySibling = (node) => {
       let cur = node?.nextSibling || null;
-      while (cur && cur.nodeType === Node.TEXT_NODE && (cur.nodeValue || '') === '') {
+      while (
+        cur &&
+        (cur.nodeType === Node.COMMENT_NODE ||
+          (cur.nodeType === Node.TEXT_NODE && (cur.nodeValue || '') === ''))
+      ) {
         cur = cur.nextSibling;
       }
       return cur;
@@ -395,7 +420,7 @@
       if (!node || node.nodeType !== Node.TEXT_NODE) return null;
       let anchor = node;
       let em = node.parentElement;
-      while (em && em.matches('em, i') && hasOnlyTextChildren(em)) {
+      while (em && em.matches('em, i, strong, b') && hasOnlyTextOrCommentOrEmphasisChildren(em)) {
         anchor = em;
         em = em.parentElement;
       }
@@ -445,6 +470,8 @@
       });
       const rawText = group.runs.map((run) => run.text).join('');
       const awareFragment = getMathAwareClone(fragment);
+      stripCommentNodes(awareFragment);
+      awareFragment.normalize();
       collectTextNodes(awareFragment).forEach((textNode) => {
         if (!textNode.parentElement?.closest('code, pre') && textNode.nodeValue && textNode.nodeValue.includes('\n')) {
           textNode.nodeValue = flattenSplitInlineMath(textNode.nodeValue);
@@ -477,8 +504,13 @@
           if (nextTarget && target.parentNode === nextTarget.parentNode) {
             let cursor = target.nextSibling;
             const skippedEmpty = [];
-            while (cursor && cursor !== nextTarget && cursor.nodeType === Node.TEXT_NODE && (cursor.nodeValue || '') === '') {
-              skippedEmpty.push(cursor);
+            while (
+              cursor &&
+              cursor !== nextTarget &&
+              (cursor.nodeType === Node.COMMENT_NODE ||
+                (cursor.nodeType === Node.TEXT_NODE && (cursor.nodeValue || '') === ''))
+            ) {
+              if (cursor.nodeType === Node.TEXT_NODE) skippedEmpty.push(cursor);
               cursor = cursor.nextSibling;
             }
             if (cursor === nextTarget) {
@@ -725,7 +757,7 @@
     return candidates;
   }
 
-  function restoreLocalMathChain(host) {
+  function restoreLocalMathChain(host, boundaryParents = null) {
     const original = host.querySelector(':scope > .elm-math-local-original');
     const parent = host.parentNode;
     if (!original || !parent) {
@@ -735,7 +767,8 @@
 
     while (original.firstChild) parent.insertBefore(original.firstChild, host);
     host.remove();
-    parent.normalize();
+    if (boundaryParents) boundaryParents.add(parent);
+    else parent.normalize();
   }
 
   function rescueMispairedNativeInlineMath(el) {
@@ -803,7 +836,14 @@
         return;
       }
 
-      const before = math.previousSibling;
+      let before = math.previousSibling;
+      while (
+        before &&
+        (before.nodeType === Node.COMMENT_NODE ||
+          (before.nodeType === Node.TEXT_NODE && (before.nodeValue || '') === ''))
+      ) {
+        before = before.previousSibling;
+      }
       if (before?.nodeType === Node.TEXT_NODE && /[ \t]$/.test(before.textContent || '')) {
         const beforeText = before.textContent || '';
         const wsChar = beforeText.slice(-1);
@@ -815,7 +855,14 @@
         math.before(spacer);
       }
 
-      const after = math.nextSibling;
+      let after = math.nextSibling;
+      while (
+        after &&
+        (after.nodeType === Node.COMMENT_NODE ||
+          (after.nodeType === Node.TEXT_NODE && (after.nodeValue || '') === ''))
+      ) {
+        after = after.nextSibling;
+      }
       if (after?.nodeType === Node.TEXT_NODE && /^[ \t]/.test(after.textContent || '')) {
         const afterText = after.textContent || '';
         const wsChar = afterText.slice(0, 1);
@@ -1177,7 +1224,10 @@
       }
     }
 
-    const fragments = group.map((node) => getMathAwareText(node, true));
+    const fragments = group.map((node) => {
+      const hiddenOrig = node?.querySelector?.(':scope > .elm-math-hidden-original');
+      return getMathAwareText(hiddenOrig || node, true);
+    });
     const openingText = fragments[0].trim();
     const closingText = fragments[fragments.length - 1].trim();
     const completeText = fragments.join('\n');
@@ -1220,7 +1270,7 @@
     const separatorMarkers = [];
     let node = el.nextSibling;
     while (node && group.length < MAX_SPLIT_MATH_NODES) {
-      if (node.nodeType === Node.TEXT_NODE && !(node.nodeValue || '').trim()) {
+      if (node.nodeType === Node.COMMENT_NODE || (node.nodeType === Node.TEXT_NODE && !(node.nodeValue || '').trim())) {
         node = node.nextSibling;
         continue;
       }
@@ -1470,10 +1520,22 @@
     }
   }
 
+  function stripCommentNodes(root) {
+    if (!root || typeof document === 'undefined') return;
+    const showComment = (typeof NodeFilter !== 'undefined' && NodeFilter.SHOW_COMMENT) || 128;
+    const walker = document.createTreeWalker(root, showComment);
+    const comments = [];
+    let c;
+    while ((c = walker.nextNode())) comments.push(c);
+    for (let i = 0; i < comments.length; i++) comments[i].remove();
+  }
+
   function cleanMathClone(clone) {
     if (clone.querySelector('br')) {
       clone.querySelectorAll('br').forEach((br) => br.replaceWith(document.createTextNode('\n')));
     }
+    stripCommentNodes(clone);
+    clone.normalize();
 
     collectTextNodes(clone).forEach((textNode) => {
       textNode.textContent = normalizeMathDelimiterWhitespace(textNode.textContent || '');
@@ -2001,7 +2063,7 @@
           ancestor = ancestor.parentElement;
         }
       }
-      return;
+      return false;
     }
 
     const phase1Chain = [];
@@ -2035,8 +2097,8 @@
     }
 
     const boundaryParents = new Set();
-    // Phase 1: local chain + native brace repair
-    for (let i = 0; i < phase1Chain.length; i++) restoreLocalMathChain(phase1Chain[i]);
+    // Phase 1: local chain + native brace repair (defer normalize until after Phase 3c)
+    for (let i = 0; i < phase1Chain.length; i++) restoreLocalMathChain(phase1Chain[i], boundaryParents);
     for (let i = 0; i < phase1Brace.length; i++) restoreNativeBraceRepair(phase1Brace[i]);
     // Phase 2: hidden original unwrap
     for (let i = 0; i < phase2Hidden.length; i++) {
@@ -2093,12 +2155,10 @@
       crossingEmphasisOriginals.delete(el);
       el.classList.remove('elm-math-crossing-normalized');
     }
-    // Phase 3d: boundary whitespace normalization
-    if (root === document) {
-      boundaryParents.forEach((parent) => {
-        if (parent.isConnected) parent.normalize();
-      });
-    }
+    // Phase 3d: boundary whitespace + deferred local-chain normalization
+    boundaryParents.forEach((parent) => {
+      if (parent.isConnected) parent.normalize();
+    });
     // Phase 4: rescued block + split original
     for (let i = 0; i < phase4Blocks.length; i++) phase4Blocks[i].remove();
     for (let i = 0; i < phase4Splits.length; i++) restoreSplitOriginal(phase4Splits[i]);
@@ -2106,16 +2166,7 @@
     for (let i = 0; i < phase5Containers.length; i++) {
       phase5Containers[i].classList.remove('elm-math-rescued-container');
     }
-    if (root !== document) {
-      root.classList.remove('elm-math-rescued-container');
-      let ancestor = root.parentElement;
-      for (let depth = 0; depth < 4 && ancestor && ancestor !== document.body && ancestor !== document.documentElement; depth++) {
-        if (ancestor.classList.contains('elm-math-rescued-container') && !ancestor.querySelector('.elm-math-rescued-block')) {
-          ancestor.classList.remove('elm-math-rescued-container');
-        }
-        ancestor = ancestor.parentElement;
-      }
-    }
+    return true;
   }
 
   // Scoped variant of restoreAllRescuedMath for one container (no scroll
@@ -2124,8 +2175,8 @@
   function restoreContainerRescuedMath(container) {
     if (!container?.isConnected && container !== document) return;
     const root = container === document ? document : container;
-    restoreRescuedMathInRoot(root, true);
-    if (root !== document) root.normalize?.();
+    const didWork = restoreRescuedMathInRoot(root, true);
+    if (didWork && root !== document) root.normalize?.();
   }
 
   function restoreAllRescuedMath(options = {}) {

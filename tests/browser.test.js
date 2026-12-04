@@ -2155,6 +2155,166 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
   return { distTex: initial.distRescued, idempotent: true };
 }
 
+async function runAuditRegressions(browser) {
+  // 1. math-repair regressions: Angular comment nodes, <strong> split, streaming Setext, Phase 1 normalize.
+  {
+    const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    await page.setContent(`<!doctype html><html><head><style>
+      header { display: flex; justify-content: flex-end; align-items: center; height: 60px; padding: 0 20px; }
+      #green-anchor { background: rgb(16, 130, 80); color: #fff; height: 32px; padding: 0 12px; }
+      #green-anchor:hover { background: rgb(12, 95, 58); }
+    </style></head><body>
+      <header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="green-anchor">Request an ELM API Key</button></div></header>
+      <main>
+        <section class="markdown" id="audit-sec">
+          <p id="comment-runs"></p>
+          <p id="comment-em"></p>
+          <p id="strong-split">$L<strong>_n</strong>(z)$</p>
+          <p id="native-comment"></p>
+          <h1 id="stream-setext-h">$$ x_1 +</h1>
+          <p id="stream-setext-p"><span class="elm-math-hidden-original" style="display:none;">y_2 $$</span><span class="elm-math-rescued-wrapper"><span>y_2 $$</span></span></p>
+          <p id="phase1-chain-em">Lead <!--c--> <span class="elm-math-local-chain" data-raw-text="$ a $ ok"><span class="elm-math-local-original" style="display:none;">$ a $ ok</span><span class="elm-math-local-rendered">ok</span></span> <em>$x_1$ and</em> $y_2$.</p>
+        </section>
+      </main>
+    </body></html>`);
+
+    // Hover #green-anchor BEFORE loading scripts so initial readElmAccentColor hits :hover.
+    await page.hover('#green-anchor');
+    await page.evaluate(() => {
+      const makeKatexHtml = (tex) => `<span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">${tex}</annotation></semantics></math></span><span class="katex-html">${tex}</span></span>`;
+      const cr = document.getElementById('comment-runs');
+      cr.append(document.createTextNode('$a_'), document.createComment('ng'), document.createTextNode('1$'));
+      const ce = document.getElementById('comment-em');
+      const em = document.createElement('em');
+      em.append(document.createComment('ng-in'), document.createTextNode('n(z'));
+      ce.append(document.createTextNode('$L'), document.createComment('ng-pre'), em, document.createComment('ng-post'), document.createTextNode('1)$'));
+      const nc = document.getElementById('native-comment');
+      nc.innerHTML = `lead <!--ng-b--> ${makeKatexHtml('x')} <!--ng-a--> tail`;
+    });
+
+    await loadContentScripts(page);
+    await page.waitForTimeout(400);
+
+    // Move mouse off #green-anchor and refresh UI -> accent color should recover!
+    await page.mouse.move(10, 10);
+    await page.evaluate(() => globalThis.ELMMathFixerUI.ensurePromptLauncher());
+
+    const auditState = await page.evaluate(() => {
+      const sec = document.getElementById('audit-sec');
+      const accent = getComputedStyle(document.documentElement).getPropertyValue('--elm-mf-accent').trim();
+      const strongKatex = document.querySelectorAll('#strong-split .katex').length;
+      const commentRunsKatex = document.querySelectorAll('#comment-runs .katex').length;
+      const commentEmKatex = document.querySelectorAll('#comment-em .katex').length;
+      const boundarySpacers = document.querySelectorAll('#native-comment .elm-math-boundary-space').length;
+      const setextRaw = sec.querySelector('.elm-math-rescued-block')?.dataset.rawText || '';
+      // Verify comment nodes remained in #comment-em (were not deleted/moved away on rescue).
+      globalThis.ELMMathFixerUI.setFixerEnabled(false);
+      globalThis.ELMMathFixerRuntime.scan();
+      const restoredEmCount = document.querySelectorAll('#phase1-chain-em em').length;
+      const restoredStrongCount = document.querySelectorAll('#strong-split strong').length;
+      return {
+        accent,
+        strongKatex,
+        commentRunsKatex,
+        commentEmKatex,
+        boundarySpacers,
+        setextRaw,
+        restoredEmCount,
+        restoredStrongCount
+      };
+    });
+    assert(Boolean(auditState.accent), `readElmAccentColor did not recover after unhover: ${JSON.stringify(auditState)}`);
+    assert(auditState.strongKatex === 1 && auditState.restoredStrongCount === 1,
+      `<strong> split math failed repair/restore: ${JSON.stringify(auditState)}`);
+    assert(auditState.commentRunsKatex === 1 && auditState.commentEmKatex === 1,
+      `Angular comment nodes broke math rescue: ${JSON.stringify(auditState)}`);
+    assert(auditState.boundarySpacers >= 2,
+      `protectNativeMathBoundaryWhitespace missed across comment nodes: ${JSON.stringify(auditState)}`);
+    assert(!auditState.setextRaw.includes('y_2 $$\ny_2'),
+      `streaming Setext duplicated hidden-original fragment: ${JSON.stringify(auditState)}`);
+    assert(auditState.restoredEmCount === 1,
+      `Phase 1 restoreLocalMathChain lost <em>: ${JSON.stringify(auditState)}`);
+    await page.close();
+  }
+
+  // 2. diagnostics.js diagFullDocCache element identity + workspace.js built-in override preview refresh.
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.setContent(`<!doctype html><html><head><style>
+      body { margin: 0; }
+      header { display: flex; justify-content: flex-end; align-items: center; height: 80px; }
+      aside { position: fixed; top: 80px; left: 0; width: 240px; }
+      nav { display: flex; flex-direction: column; }
+      nav button { height: 48px; }
+      main { margin-left: 240px; }
+    </style></head><body>
+      <header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+      <aside><nav><button><span>Prompts</span></button><button><span>Model Guide</span></button></nav></aside>
+      <main>
+        <section class="markdown" id="ui-anchor-msg"><p>ok</p></section>
+        <section class="diag-host" id="diag-swap" data-full-gen="same-gen" data-full-engine="doc">
+          <span class="elm-math-full-original" style="display:none;">orig</span>
+          <div class="elm-math-full-doc"><span class="katex"><annotation encoding="application/x-tex">x_1</annotation></span></div>
+        </section>
+      </main>
+    </body></html>`);
+    await loadContentScripts(page);
+    await page.waitForTimeout(250);
+
+    // Open dev panel, check katexNodes=1, swap .elm-math-full-doc keeping same fullGen & childCount=2, verify katexNodes updates to 3!
+    await page.click('#elm-math-fixer-toggle', { modifiers: ['Alt'] });
+    const diagSwap = await page.evaluate(() => {
+      const kpiText = () => document.querySelector('#elm-math-fixer-dev-panel .elm-mf-dev-kpi-grid')?.textContent || '';
+      const preText = kpiText();
+      const box = document.getElementById('diag-swap');
+      const newDoc = document.createElement('div');
+      newDoc.className = 'elm-math-full-doc';
+      newDoc.innerHTML = [1, 2, 3].map((i) => `<span class="katex"><annotation encoding="application/x-tex">y_${i}</annotation></span>`).join('');
+      box.querySelector('.elm-math-full-doc').replaceWith(newDoc);
+      globalThis.ELMMathFixerUI.refreshOpenDevViews();
+      const postText = kpiText();
+      return {
+        preHas1: preText.includes('1 rescued'),
+        postHas3: postText.includes('3 rescued'),
+        preText,
+        postText
+      };
+    });
+    assert(diagSwap.preHas1 && diagSwap.postHas3,
+      `diagFullDocCache served stale counts after fullDoc element swap: ${JSON.stringify(diagSwap)}`);
+
+    // Workspace built-in override preview staleness check (direct & indirect built-in override).
+    await page.click('#elm-math-fixer-prompt-button');
+    await page.click('#elm-math-fixer-workspace [data-tab="macros"]');
+    await page.click('#elm-math-fixer-workspace [data-macro-view="table"]');
+    const wsOverrideCheck = await page.evaluate(() => {
+      globalThis.ELMMathFixerSettings.setMacros([
+        { name: '\\Longleftrightarrow', expansion: '\\mathrm{CUSTOMARROW}', enabled: true },
+        { name: '\\usesIff', expansion: '\\iff', enabled: true }
+      ]);
+      // Close and reopen Macros table to load those macros fresh
+      document.querySelector('#elm-math-fixer-workspace [data-tab="copy"]')?.click();
+      document.querySelector('#elm-math-fixer-workspace [data-tab="macros"]')?.click();
+      document.querySelector('#elm-math-fixer-workspace [data-macro-view="table"]')?.click();
+      const rowsBefore = document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-macro-row');
+      const usesIffWithOverride = rowsBefore[1]?.querySelector('.elm-mf-col-prev')?.textContent || '';
+      // Delete \Longleftrightarrow override (indirectly controls KaTeX's built-in \iff)
+      rowsBefore[0]?.querySelector('.elm-mf-icon-delete')?.click();
+      const rowsAfter = document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-macro-row');
+      const usesIffAfterDelete = rowsAfter[0]?.querySelector('.elm-mf-col-prev')?.textContent || '';
+      globalThis.ELMMathFixerSettings.setMacros([]);
+      return { usesIffWithOverride, usesIffAfterDelete };
+    });
+    assert(
+      wsOverrideCheck.usesIffWithOverride.includes('CUSTOMARROW') &&
+      !wsOverrideCheck.usesIffAfterDelete.includes('CUSTOMARROW'),
+      `workspace macro preview stayed stale after deleting indirect built-in override: ${JSON.stringify(wsOverrideCheck)}`
+    );
+    await page.close();
+  }
+  return true;
+}
+
 (async () => {
   const executablePath = findChrome();
   if (!executablePath) throw new Error('Chrome was not found. Set CHROME_PATH to run browser tests.');
@@ -2164,6 +2324,7 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
     const repairedStreaming = await runRepairedContainerStreamingTests(browser);
     const result = await runMathRepairTests(browser);
     const idempotency = await runIdempotencyAndDistributionTests(browser);
+    const auditRegressions = await runAuditRegressions(browser);
     const modern = await runModernUiTest(browser);
     const noControls = await runNoTopBarControlsTest(browser);
     const searchAnchor = await runSearchResultsAnchorTest(browser);
@@ -2187,7 +2348,8 @@ and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-r
       scrollPinCenter: scrollPin.centerId,
       toggleGateAnchor: gate.anchorId,
       idempotency,
-      repairedStreaming
+      repairedStreaming,
+      auditRegressions
     })}`);
   } finally {
     await browser.close();

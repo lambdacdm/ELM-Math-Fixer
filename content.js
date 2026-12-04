@@ -313,9 +313,22 @@
     ].join('|');
   }
 
+  function getControlRect(el) {
+    if (!el) return null;
+    if (uiTickCache) {
+      if (!uiTickCache.controlRects) uiTickCache.controlRects = new WeakMap();
+      const hit = uiTickCache.controlRects.get(el);
+      if (hit) return hit;
+      const rect = el.getBoundingClientRect();
+      uiTickCache.controlRects.set(el, rect);
+      return rect;
+    }
+    return el.getBoundingClientRect();
+  }
+
   function isVisible(el) {
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    const rect = getControlRect(el);
+    return Boolean(rect && rect.width > 0 && rect.height > 0);
   }
 
   function isExtensionToolbarControl(control) {
@@ -344,25 +357,32 @@
       if (getVisibleTopBarControls().length === 0) return null;
     }
     const roots = getVisibleTopBarControls();
-    const color = readElmAccentColorUncached(roots);
+    const { color, skippedHovered } = readElmAccentColorUncached(roots);
     accentColorCache = {
       color,
       initialized: true,
       themeKey,
-      hadRoots: roots.length > 0
+      hadRoots: roots.length > 0 && !skippedHovered
     };
     return color;
   }
 
   function readElmAccentColorUncached(roots = getVisibleTopBarControls()) {
     let best = null;
+    let skippedHovered = false;
 
     roots.forEach((root) => {
-      if (root.matches?.(':hover')) return;
+      if (root.matches?.(':hover')) {
+        skippedHovered = true;
+        return;
+      }
       [root, ...root.querySelectorAll('*')].forEach((node) => {
         if (node.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}`)) return;
-        if (node !== root && node.matches?.(':hover')) return;
-        const rect = node.getBoundingClientRect();
+        if (node !== root && node.matches?.(':hover')) {
+          skippedHovered = true;
+          return;
+        }
+        const rect = getControlRect(node);
         [null, '::before', '::after'].forEach((pseudo) => {
           let backgroundColor;
           try {
@@ -381,7 +401,7 @@
       });
     });
 
-    return best?.color || null;
+    return { color: best?.color || null, skippedHovered };
   }
 
   function syncElmAccentColor(promptButton, toggle) {
@@ -444,11 +464,31 @@
     return rect;
   }
 
+  let cachedComposerEl = null;
+
   function getChatInputRectUncached() {
-    const inputs = document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]');
-    for (const input of inputs) {
-      const rect = input.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0 && rect.top > window.innerHeight * 0.5) return rect;
+    if (cachedComposerEl?.isConnected) {
+      const rect = getControlRect(cachedComposerEl);
+      if (rect && rect.width > 0 && rect.height > 0 && rect.top > window.innerHeight * 0.5) return rect;
+      cachedComposerEl = null;
+    }
+    const textareas = document.getElementsByTagName('textarea');
+    for (let i = 0; i < textareas.length; i++) {
+      const input = textareas[i];
+      const rect = getControlRect(input);
+      if (rect && rect.width > 0 && rect.height > 0 && rect.top > window.innerHeight * 0.5) {
+        cachedComposerEl = input;
+        return rect;
+      }
+    }
+    const editables = document.querySelectorAll('[contenteditable="true"], [contenteditable=""]');
+    for (let i = 0; i < editables.length; i++) {
+      const input = editables[i];
+      const rect = getControlRect(input);
+      if (rect && rect.width > 0 && rect.height > 0 && rect.top > window.innerHeight * 0.5) {
+        cachedComposerEl = input;
+        return rect;
+      }
     }
     return null;
   }
@@ -487,37 +527,57 @@
   // vertical position, then prefer the row containing a known top bar label;
   // without one, fall back to the row with the most controls (banner rows
   // usually hold one or two controls, the top bar holds more).
+  function getTopBarBandControls() {
+    if (uiTickCache?.topBarBand) return uiTickCache.topBarBand;
+    const band = getTopBarBandControlsUncached();
+    if (uiTickCache) uiTickCache.topBarBand = band;
+    return band;
+  }
+
   function getVisibleTopBarControls() {
     if (uiTickCache?.topBarControls) return uiTickCache.topBarControls;
-    const controls = getVisibleTopBarControlsUncached();
+    const band = getTopBarBandControls();
+    if (band.length === 0) {
+      if (uiTickCache) uiTickCache.topBarControls = band;
+      return band;
+    }
+    const exposed = band.filter(
+      (control) => !isAnchorCoveredByOverlay(getControlRect(control))
+    );
+    const controls = exposed.length > 0 ? exposed : band;
     if (uiTickCache) uiTickCache.topBarControls = controls;
     return controls;
   }
 
-  function getVisibleTopBarControlsUncached() {
-    const composerRect = getChatInputRect();
-    const candidates = Array.from(
-      document.querySelectorAll('button, a, [role="button"], [role="switch"], input[type="checkbox"], mat-slide-toggle, .mat-slide-toggle')
-    ).filter((control) => {
-      if (isExtensionToolbarControl(control) || !isVisible(control)) return false;
+  const TOP_BAR_CONTROL_SELECTOR = 'button, a, [role="button"], [role="switch"], input[type="checkbox"], mat-slide-toggle, .mat-slide-toggle';
+  const TOP_BAR_REJECT_TAGS = new Set(['MAIN', 'ARTICLE', 'UL', 'OL', 'LI', 'P', 'TD', 'TH', 'MARKDOWN', 'PRE', 'CODE', 'SVG', 'MATH', 'SCRIPT', 'STYLE']);
+  const TOP_BAR_REJECT_CLASSES = ['markdown', 'markdown-container', 'message-content', 'katex', 'elm-math-full-doc', 'elm-math-full-original'];
+
+  function pickTopBarFromCandidates(rawControls, composerRect, minLeft) {
+    const candidates = [];
+    for (let i = 0; i < rawControls.length; i++) {
+      const control = rawControls[i];
+      if (isExtensionToolbarControl(control)) continue;
       // Body content links (e.g. search result lists) must never anchor the
       // top bar placement, even when they satisfy the geometric filters.
-      if (isContentControl(control)) return false;
+      if (isContentControl(control)) continue;
       // A bare link is only a top bar control when it carries a known top bar
       // label (e.g. Support); prose links never qualify.
-      if (control.tagName === 'A' && !matchesTopBarAnchor(control)) return false;
-      const rect = control.getBoundingClientRect();
-      if (!(isInTopBarRegion(rect) && rect.height >= 20 && rect.height <= 64 && rect.left > window.innerWidth * 0.38)) {
-        return false;
+      if (control.tagName === 'A' && !matchesTopBarAnchor(control)) continue;
+      const rect = getControlRect(control);
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (!(isInTopBarRegion(rect) && rect.height >= 20 && rect.height <= 64 && rect.left > minLeft)) {
+        continue;
       }
       // Controls at or below the composer input belong to the composer row.
-      return !composerRect || rect.top < composerRect.top - 8;
-    });
+      if (composerRect && rect.top >= composerRect.top - 8) continue;
+      candidates.push(control);
+    }
     if (candidates.length === 0) return [];
 
     const bands = [];
     candidates.forEach((control) => {
-      const rect = control.getBoundingClientRect();
+      const rect = getControlRect(control);
       const band = bands.find((item) => Math.abs(item.top - rect.top) <= 30);
       if (band) band.controls.push(control);
       else bands.push({ top: rect.top, controls: [control] });
@@ -547,22 +607,78 @@
       return [];
     }
 
-    // Menus and dialogs (e.g. the model picker) can cover part of the top bar
-    // row. Anchoring to a covered control would drag the Fixer switch into
-    // the overlay or bounce it into compact mode, so anchor only to controls
-    // the overlay leaves visible; the overlay then hides the switch naturally,
-    // like ELM's own controls. If every control is covered, keep the band so
-    // an already docked switch can simply stay where it is.
-    const exposed = topBarBand.controls.filter(
-      (control) => !isAnchorCoveredByOverlay(control.getBoundingClientRect())
+    // Sort left-to-right here without running overlay hit-tests yet so
+    // getLeftmostTopBarControl() only hit-tests the leftmost control(s).
+    return topBarBand.controls
+      .slice()
+      .sort((a, b) => getControlRect(a).left - getControlRect(b).left);
+  }
+
+  function getTopBarBandControlsUncached() {
+    const composerRect = getChatInputRect();
+    const minLeft = window.innerWidth * 0.38;
+    const headerRoots = typeof document.getElementsByTagName === 'function'
+      ? document.getElementsByTagName('header')
+      : document.querySelectorAll('header, [role="banner"]');
+    if (headerRoots.length > 0) {
+      const headerControls = [];
+      for (let r = 0; r < headerRoots.length; r++) {
+        const list = headerRoots[r].querySelectorAll(TOP_BAR_CONTROL_SELECTOR);
+        for (let i = 0; i < list.length; i++) headerControls.push(list[i]);
+      }
+      if (headerControls.length > 0) {
+        const hit = pickTopBarFromCandidates(headerControls, composerRect, minLeft);
+        if (hit.length > 0) return hit;
+      }
+    }
+    if (!document.body) return [];
+    const walkedControls = [];
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_ELEMENT,
+      (el) => {
+        if (
+          el.id === PROMPT_BUTTON_ID ||
+          el.id === FIXER_TOGGLE_ID ||
+          el.id === WORKSPACE_ID ||
+          el.id === DEV_PANEL_ID
+        ) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        const tag = el.tagName;
+        if (TOP_BAR_REJECT_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+        const cl = el.classList;
+        if (cl) {
+          for (let c = 0; c < TOP_BAR_REJECT_CLASSES.length; c++) {
+            if (cl.contains(TOP_BAR_REJECT_CLASSES[c])) return NodeFilter.FILTER_REJECT;
+          }
+        }
+        if (
+          tag === 'BUTTON' ||
+          tag === 'A' ||
+          tag === 'MAT-SLIDE-TOGGLE' ||
+          (tag === 'INPUT' && el.type === 'checkbox') ||
+          cl?.contains('mat-slide-toggle') ||
+          el.getAttribute('role') === 'button' ||
+          el.getAttribute('role') === 'switch'
+        ) {
+          return NodeFilter.FILTER_ACCEPT;
+        }
+        return NodeFilter.FILTER_SKIP;
+      }
     );
-    return exposed.length > 0 ? exposed : topBarBand.controls;
+    let node;
+    while ((node = walker.nextNode())) walkedControls.push(node);
+    return pickTopBarFromCandidates(walkedControls, composerRect, minLeft);
   }
 
   function getLeftmostTopBarControl() {
-    return getVisibleTopBarControls()
-      .slice()
-      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0] || null;
+    const band = getTopBarBandControls();
+    if (band.length === 0) return null;
+    for (let i = 0; i < band.length; i++) {
+      if (!isAnchorCoveredByOverlay(getControlRect(band[i]))) return band[i];
+    }
+    return band[0];
   }
 
   // Remember the last known top bar anchor (control + position). While a
@@ -579,10 +695,10 @@
   // compact position untouched.
   function updateCompactAnchor(leftmost) {
     if (!leftmost) return null;
-    const rect = leftmost.getBoundingClientRect();
+    const rect = getControlRect(leftmost);
 
     if (lastCompactAnchorControl && lastCompactAnchorRect && isVisible(lastCompactAnchorControl)) {
-      const currentRect = lastCompactAnchorControl.getBoundingClientRect();
+      const currentRect = getControlRect(lastCompactAnchorControl);
       const moved =
         Math.abs(currentRect.top - lastCompactAnchorRect.top) > 2 ||
         Math.abs(currentRect.left - lastCompactAnchorRect.left) > 2;
@@ -595,23 +711,34 @@
   }
 
   function isAnchorCoveredByOverlay(rect) {
+    const cacheKey = `${Math.round(rect.left)}:${Math.round(rect.top)}:${Math.round(rect.width)}:${Math.round(rect.height)}`;
+    if (uiTickCache?.overlayCovered?.has(cacheKey)) {
+      return uiTickCache.overlayCovered.get(cacheKey);
+    }
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     const topElement = document.elementsFromPoint(x, y)[0];
-    if (!topElement) return true;
-    if (topElement.closest(`#${FIXER_TOGGLE_ID}, #${PROMPT_BUTTON_ID}`)) return false;
-
-    let node = topElement;
-    for (let depth = 0; node && depth < 10; depth++) {
-      if (node === document.body || node === document.documentElement) break;
-      const nodeRect = node.getBoundingClientRect();
-      const zIndex = Number.parseInt(getComputedStyle(node).zIndex, 10) || 0;
-      if (zIndex >= 100 && nodeRect.height > 150 && nodeRect.height > rect.height * 1.8) {
-        return true;
+    let covered = false;
+    if (!topElement) {
+      covered = true;
+    } else if (!topElement.closest(`#${FIXER_TOGGLE_ID}, #${PROMPT_BUTTON_ID}`)) {
+      let node = topElement;
+      for (let depth = 0; node && depth < 10; depth++) {
+        if (node === document.body || node === document.documentElement) break;
+        const nodeRect = node.getBoundingClientRect();
+        const zIndex = Number.parseInt(getComputedStyle(node).zIndex, 10) || 0;
+        if (zIndex >= 100 && nodeRect.height > 150 && nodeRect.height > rect.height * 1.8) {
+          covered = true;
+          break;
+        }
+        node = node.parentElement;
       }
-      node = node.parentElement;
     }
-    return false;
+    if (uiTickCache) {
+      if (!uiTickCache.overlayCovered) uiTickCache.overlayCovered = new Map();
+      uiTickCache.overlayCovered.set(cacheKey, covered);
+    }
+    return covered;
   }
 
   function isValidSidebarLabelNode(node, text, maxLeft) {
@@ -643,16 +770,78 @@
     return label;
   }
 
-  function findSidebarLabelUncached(text, maxLeft = Math.min(620, window.innerWidth * 0.4)) {
-    const nodes = document.querySelectorAll('a, button, span, div, p');
+  const SIDEBAR_CANDIDATE_TAGS = new Set(['A', 'BUTTON', 'SPAN', 'DIV', 'P']);
+  const SIDEBAR_SKIP_TAGS = new Set(['PRE', 'CODE', 'SVG', 'MATH', 'SCRIPT', 'STYLE']);
+  const SIDEBAR_SKIP_CLASSES = ['katex', 'katex-display', 'elm-math-full-doc', 'elm-math-full-original', 'elm-math-rescued-block'];
+
+  function pickSidebarMatch(nodes, text, maxLeft) {
     let best = null;
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (node.id === PROMPT_BUTTON_ID) continue;
       if (node.childElementCount > 6) continue;
       if ((node.textContent || '').trim() !== text) continue;
-      const rect = node.getBoundingClientRect();
+      const rect = getControlRect(node);
       if (
+        rect &&
+        rect.width > 0 && rect.height > 0 &&
+        rect.left >= 0 && rect.left < maxLeft &&
+        rect.top >= 70 && rect.top < 620 && rect.height <= 72
+      ) {
+        if (!best || node.children.length < best.children.length) best = node;
+      }
+    }
+    return best;
+  }
+
+  function findSidebarLabelUncached(text, maxLeft = Math.min(620, window.innerWidth * 0.4)) {
+    const checkRoots = (roots) => {
+      for (let r = 0; r < roots.length; r++) {
+        const hit = pickSidebarMatch(roots[r].querySelectorAll('a, button, span, div, p'), text, maxLeft);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    if (typeof document.getElementsByTagName === 'function') {
+      const asideHit = checkRoots(document.getElementsByTagName('aside'));
+      if (asideHit) return asideHit;
+      const navHit = checkRoots(document.getElementsByTagName('nav'));
+      if (navHit) return navHit;
+    } else {
+      const navRoots = document.querySelectorAll('aside, nav, [role="navigation"]');
+      const hit = checkRoots(navRoots);
+      if (hit) return hit;
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      const roleNavHit = checkRoots(document.querySelectorAll('[role="navigation"]'));
+      if (roleNavHit) return roleNavHit;
+    }
+    if (!document.body) return null;
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_ELEMENT,
+      (el) => {
+        if (el.id === PROMPT_BUTTON_ID || el.id === WORKSPACE_ID || el.id === DEV_PANEL_ID) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (SIDEBAR_SKIP_TAGS.has(el.tagName)) return NodeFilter.FILTER_REJECT;
+        const cl = el.classList;
+        if (cl) {
+          for (let c = 0; c < SIDEBAR_SKIP_CLASSES.length; c++) {
+            if (cl.contains(SIDEBAR_SKIP_CLASSES[c])) return NodeFilter.FILTER_REJECT;
+          }
+        }
+        return SIDEBAR_CANDIDATE_TAGS.has(el.tagName) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      }
+    );
+    let best = null;
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.childElementCount > 6) continue;
+      if ((node.textContent || '').trim() !== text) continue;
+      const rect = getControlRect(node);
+      if (
+        rect &&
         rect.width > 0 && rect.height > 0 &&
         rect.left >= 0 && rect.left < maxLeft &&
         rect.top >= 70 && rect.top < 620 && rect.height <= 72
@@ -673,8 +862,9 @@
 
   function findSidebarPromptMount() {
     const promptsLabel = findSidebarLabel('Prompts');
+    if (!promptsLabel) return null;
     const modelGuideLabel = findSidebarLabel('Model Guide');
-    if (!promptsLabel || !modelGuideLabel) return null;
+    if (!modelGuideLabel) return null;
 
     const promptsRect = promptsLabel.getBoundingClientRect();
     const modelGuideRect = modelGuideLabel.getBoundingClientRect();
@@ -874,7 +1064,7 @@
     // Defensive: a top bar anchor must never live inside body content. Treat
     // it as missing so the switch falls back instead of docking into prose.
     const usableLeftmost = leftmost && !isContentControl(leftmost) ? leftmost : null;
-    const leftmostRect = usableLeftmost?.getBoundingClientRect();
+    const leftmostRect = usableLeftmost ? getControlRect(usableLeftmost) : null;
     if (leftmostRect && isInTopBarRegion(leftmostRect)) {
       if (isAnchorCoveredByOverlay(leftmostRect)) {
         // The whole anchor row is covered by an overlay. An already docked
@@ -1204,7 +1394,7 @@
     } catch {
       // Ignore unavailable runtime manifest in tests.
     }
-    return '1.4.10';
+    return '1.4.12';
   }
 
   function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
@@ -1527,9 +1717,11 @@
     return out;
   }
 
+  let verifiedUserCopyBoxes = new WeakSet();
+
   function isSystemNoticeResponse(responseEl, userBox) {
     const prefix = readLeadingTrimmedPrefix(userBox, 32);
-    if (/^Selected documents changed to /i.test(prefix)) return true;
+    if (/^(?:Selected documents changed to |Cleared selected documents\b)/i.test(prefix)) return true;
     if (!responseEl?.querySelector?.('.response-icon')) return false;
     const iconLabels = [];
     responseEl.querySelectorAll('.response-icon [aria-label], .response-icon [svgarialabel], .response-icon title').forEach((el) => {
@@ -1546,7 +1738,14 @@
     return false;
   }
 
+  function isSystemNoticeContainer(container) {
+    const userBox = container?.closest?.('.markdown-user');
+    if (!userBox) return false;
+    return isSystemNoticeResponse(userBox.closest('.response'), userBox);
+  }
+
   function removeUserCopyButtons() {
+    verifiedUserCopyBoxes = new WeakSet();
     document.querySelectorAll(`.${USER_COPY_SLOT_CLASS}, .${USER_COPY_BUTTON_CLASS}`).forEach((el) => el.remove());
   }
 
@@ -1557,18 +1756,28 @@
       removeUserCopyButtons();
       return;
     }
-    const userBoxes = document.querySelectorAll('.markdown-user');
-    userBoxes.forEach((userBox) => {
-      if (userBox.closest(HIDDEN_COPY_BACKUP_SELECTOR)) return;
-      const responseEl = userBox.closest('.response');
-      const existingSlot = userBox.nextElementSibling?.classList?.contains(USER_COPY_SLOT_CLASS)
-        ? userBox.nextElementSibling
-        : null;
-      if (isSystemNoticeResponse(responseEl, userBox)) {
-        if (existingSlot) existingSlot.remove();
-        return;
+    const userBoxes = typeof document.getElementsByClassName === 'function'
+      ? document.getElementsByClassName('markdown-user')
+      : document.querySelectorAll('.markdown-user');
+    for (let i = 0; i < userBoxes.length; i++) {
+      const userBox = userBoxes[i];
+      const next = userBox.nextElementSibling;
+      if (
+        verifiedUserCopyBoxes.has(userBox) &&
+        next?.classList?.contains(USER_COPY_SLOT_CLASS) &&
+        next.firstElementChild?.classList?.contains(USER_COPY_BUTTON_CLASS)
+      ) {
+        continue;
       }
-      if (!userBox.parentElement) return;
+      if (userBox.closest(HIDDEN_COPY_BACKUP_SELECTOR)) continue;
+      const responseEl = userBox.closest('.response');
+      const existingSlot = next?.classList?.contains(USER_COPY_SLOT_CLASS) ? next : null;
+      if (isSystemNoticeResponse(responseEl, userBox)) {
+        verifiedUserCopyBoxes.delete(userBox);
+        if (existingSlot) existingSlot.remove();
+        continue;
+      }
+      if (!userBox.parentElement) continue;
 
       let slot = existingSlot;
       if (!slot) {
@@ -1577,7 +1786,10 @@
         userBox.after(slot);
       }
 
-      if (slot.querySelector(`.${USER_COPY_BUTTON_CLASS}`)) return;
+      if (slot.querySelector(`.${USER_COPY_BUTTON_CLASS}`)) {
+        verifiedUserCopyBoxes.add(userBox);
+        continue;
+      }
 
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1603,7 +1815,8 @@
       });
 
       slot.appendChild(btn);
-    });
+      verifiedUserCopyBoxes.add(userBox);
+    }
   }
 
   function devEl(tag, className, text) {
@@ -1789,6 +2002,7 @@
     getFixerMode,
     setFixerMode,
     setFullDegraded,
+    isSystemNoticeContainer,
     refreshOpenDevViews,
     promptButtonId: PROMPT_BUTTON_ID,
     fixerToggleId: FIXER_TOGGLE_ID,

@@ -184,7 +184,8 @@
 
   function fingerprintText(text) {
     const source = String(text || '');
-    const compact = source.replace(/\s+/g, '');
+    const mdStripped = stripMarkdownForFingerprint(source);
+    const compact = mdStripped.replace(/\s+/g, '');
     const runs = compact.match(CJK_RUN_RE) || [];
     const fullCjk = runs.slice(0, 3).join('');
     const noMath = stripMarkdownForFingerprint(stripRawMathSegments(source));
@@ -339,6 +340,8 @@
     return null;
   }
 
+  let lastFetchSuccessAt = 0;
+
   function finalizeCachedReplies(rawReplies, prevSameHref) {
     let prevFpByRaw = null;
     if (prevSameHref && Array.isArray(prevSameHref.replies) && prevSameHref.replies.length > 0) {
@@ -464,6 +467,7 @@
             revision,
             stickyGen: nextStickyGen
           };
+          lastFetchSuccessAt = cache.fetchedAt;
           return cache;
         } catch {
           return null;
@@ -570,6 +574,15 @@
           if (hasHiddenBackup && node.closest?.(HIDDEN_BACKUP_SELECTOR)) continue;
           const latex = node.dataset && node.dataset.copytexLatex;
           if (latex) sources.push(latex);
+        }
+      }
+      if (sources.length === 0 && container) {
+        const rawText = safeContainerText(container);
+        if (rawText && (rawText.includes('$') || rawText.includes('\\(') || rawText.includes('\\['))) {
+          const fallbackBodies = extractRawMathBodies(rawText);
+          for (let i = 0; i < fallbackBodies.length; i++) {
+            if (fallbackBodies[i]) sources.push(fallbackBodies[i]);
+          }
         }
       }
       return mathTokenCounts(sources.join('\n'));
@@ -1057,6 +1070,7 @@
     lastDecisions = [];
     lastDecisionKey = null;
     lastFetchMeta = null;
+    lastFetchSuccessAt = 0;
   }
 
   globalThis.ELMMathFixerRaw = {
@@ -1068,6 +1082,8 @@
     getCacheKey,
     hasInflight,
     getPairingReport,
+    isElmPage,
+    getLastFetchAt: () => lastFetchSuccessAt,
     clearCache
   };
 })();
