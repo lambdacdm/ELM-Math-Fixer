@@ -2,74 +2,17 @@
 // math per the raw ground truth while keeping ELM shells (code theme,
 // blockquote, table); without raw it falls back to fast with a degraded dot.
 // Standalone: node tests/full-mode.test.js (same harness as browser.test.js).
-const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright-core');
+const {
+  repoRoot,
+  manifest,
+  findChrome,
+  assert,
+  loadContentScripts
+} = require('./helpers/browser-harness');
 
-const repoRoot = path.resolve(__dirname, '..');
-const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
 const bundledKatexVersion = require(path.join(repoRoot, 'katex', 'katex.min.js')).version;
-
-function findPlaywrightChrome() {
-  const bases = [
-    path.join(os.homedir(), '.cache', 'ms-playwright'),
-    path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright')
-  ];
-  if (fs.existsSync('/mnt/c/Users')) {
-    for (const name of fs.readdirSync('/mnt/c/Users')) {
-      if (name === 'Public' || name === 'Default') continue;
-      bases.push(path.join('/mnt/c/Users', name, 'AppData', 'Local', 'ms-playwright'));
-    }
-  }
-  for (const base of bases) {
-    let entries;
-    try {
-      entries = fs.readdirSync(base);
-    } catch (error) {
-      continue;
-    }
-    for (const name of entries.sort().reverse()) {
-      if (!name.startsWith('chromium') || name.includes('headless')) continue;
-      const dir = path.join(base, name);
-      for (const candidate of [
-        path.join(dir, 'chrome-win64', 'chrome.exe'),
-        path.join(dir, 'chrome-win', 'chrome.exe'),
-        path.join(dir, 'chrome-linux', 'chrome')
-      ]) {
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
-  }
-  return undefined;
-}
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    findPlaywrightChrome()
-  ].filter(Boolean);
-
-  return candidates.find((candidate) => fs.existsSync(candidate));
-}
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
-async function loadContentScripts(page) {
-  for (const relativePath of manifest.content_scripts[0].css) {
-    await page.addStyleTag({ path: path.join(repoRoot, relativePath) });
-  }
-  for (const relativePath of manifest.content_scripts[0].js) {
-    await page.addScriptTag({ path: path.join(repoRoot, relativePath) });
-  }
-}
 
 const DOC_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
@@ -105,14 +48,37 @@ const RAW_MD = [
   '```'
 ].join('\n');
 
-async function setupPage(browser, apiHandler) {
-  const page = await browser.newPage();
+async function loadScripts(page, files) {
+  for (const relativePath of files) {
+    await page.addScriptTag({ path: path.join(repoRoot, relativePath) });
+  }
+}
+
+async function setupPage(browser, apiOrOptions, maybeOptions) {
+  const opts = typeof apiOrOptions === 'function'
+    ? { ...(maybeOptions || {}), apiHandler: apiOrOptions }
+    : (apiOrOptions || {});
+  const page = await browser.newPage(opts.viewport ? { viewport: opts.viewport } : undefined);
   await page.route('https://elm.edina.ac.uk/**', (route) => {
     const url = route.request().url();
-    if (url.includes('/api/chat-history')) return apiHandler(route);
-    return route.fulfill({ status: 200, contentType: 'text/html', body: DOC_HTML });
+    if (opts.routeHandler) return opts.routeHandler(route);
+    if (url.includes('/api/chat-history')) {
+      if (opts.apiHandler) return opts.apiHandler(route);
+      if (opts.json !== undefined) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(opts.json)
+        });
+      }
+    }
+    return route.fulfill({ status: 200, contentType: 'text/html', body: opts.html || DOC_HTML });
   });
-  await page.goto('https://elm.edina.ac.uk/c/test-chat');
+  for (const entry of opts.initScripts || []) {
+    if (Array.isArray(entry)) await page.addInitScript(entry[0], entry[1]);
+    else await page.addInitScript(entry);
+  }
+  await page.goto(opts.url || 'https://elm.edina.ac.uk/c/test-chat');
   await loadContentScripts(page);
   return page;
 }
@@ -407,15 +373,13 @@ async function setupPage(browser, apiHandler) {
         <p id="native-neighbor">\u574f\u516c\u5f0f $Q<em>w</em>$ \u4e2d\u6587\u6307\u7eb9\u6d4b\u8bd5\u7532\u4e59\u4e19\u4e01\u5c3e\u5df4\u5f88\u957f\u5f88\u957f</p>
       </section>
     </main></body></html>`);
-    for (const relativePath of [
+    await loadScripts(nativePage, [
       'katex/katex.min.js',
       'katex/contrib/auto-render.min.js',
       'math-core.js',
       'math-repair.js',
       'full-math.js'
-    ]) {
-      await nativePage.addScriptTag({ path: path.join(repoRoot, relativePath) });
-    }
+    ]);
     const nativeRaw = '\u6b63\u786e\u516c\u5f0f\u4e2d\u6587\u6307\u7eb9\u6d4b\u8bd5\u7532\u4e59\u4e19\u4e01\u524d\u8a00\u5f88\u957f\u5f88\u957f $R_1$ \u4e2d\u6587\u6307\u7eb9\u6d4b\u8bd5\u7532\u4e59\u4e19\u4e01\u95f4\u9694\u5f88\u957f\u5f88\u957f\n\n\u574f\u516c\u5f0f $Q_w$ \u4e2d\u6587\u6307\u7eb9\u6d4b\u8bd5\u7532\u4e59\u4e19\u4e01\u5c3e\u5df4\u5f88\u957f\u5f88\u957f';
     const native = await nativePage.evaluate((raw) => {
       document.querySelector('#native-slot').innerHTML =
@@ -483,26 +447,17 @@ async function setupPage(browser, apiHandler) {
       '| 中文指纹测试甲乙丙丁表格很长 | $t_1$ |'
     ].join('\n');
     const FOREIGN_RAW = '正文中文指纹测试甲乙丙丁外文很长很长很长 $v_1$ 结束';
-    const docPage = await browser.newPage();
-    await docPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-4',
-            reply: [
-              { reply: DOC4_RAW, id: 'r4', replyType: 'assistant', modelId: 'm', timestamp: 1 },
-              { reply: FOREIGN_RAW, id: 'r5', replyType: 'assistant', modelId: 'm', timestamp: 2 }
-            ]
-          })
-        });
+    const docPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-doc',
+      html: DOC4_HTML,
+      json: {
+        chatId: 'chat-4',
+        reply: [
+          { reply: DOC4_RAW, id: 'r4', replyType: 'assistant', modelId: 'm', timestamp: 1 },
+          { reply: FOREIGN_RAW, id: 'r5', replyType: 'assistant', modelId: 'm', timestamp: 2 }
+        ]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: DOC4_HTML });
     });
-    await docPage.goto('https://elm.edina.ac.uk/c/test-doc');
-    await loadContentScripts(docPage);
     await docPage.waitForFunction(
       () => {
         const key = globalThis.ELMMathFixerRaw?.getCacheKey();
@@ -584,23 +539,14 @@ async function setupPage(browser, apiHandler) {
       '',
       '- **第一步**：计算 $$a_1 + b_1$$'
     ].join('\n');
-    const mdPage = await browser.newPage();
-    await mdPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-md',
-            reply: [{ reply: MD_HEAVY_RAW, id: 'r-md', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
-          })
-        });
+    const mdPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-md',
+      html: MD_HEAVY_HTML,
+      json: {
+        chatId: 'chat-md',
+        reply: [{ reply: MD_HEAVY_RAW, id: 'r-md', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: MD_HEAVY_HTML });
     });
-    await mdPage.goto('https://elm.edina.ac.uk/c/test-md');
-    await loadContentScripts(mdPage);
     await mdPage.waitForFunction(
       () => {
         const key = globalThis.ELMMathFixerRaw?.getCacheKey();
@@ -640,23 +586,14 @@ async function setupPage(browser, apiHandler) {
 </main>
 </body></html>`;
     const DENSE_RAW = '设 $a_1=1$，则有 $b_1=2$，代入得 $$c_1=3$$，因此可知。';
-    const densePage = await browser.newPage();
-    await densePage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-dense',
-            reply: [{ reply: DENSE_RAW, id: 'r-dense', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
-          })
-        });
+    const densePage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-dense',
+      html: DENSE_HTML,
+      json: {
+        chatId: 'chat-dense',
+        reply: [{ reply: DENSE_RAW, id: 'r-dense', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: DENSE_HTML });
     });
-    await densePage.goto('https://elm.edina.ac.uk/c/test-dense');
-    await loadContentScripts(densePage);
     await densePage.waitForFunction(
       () => {
         const key = globalThis.ELMMathFixerRaw?.getCacheKey();
@@ -697,15 +634,13 @@ async function setupPage(browser, apiHandler) {
   <section class="markdown" id="pure-math-direct"><p>$$E = mc^2$$</p></section>
 </main>
 </body></html>`);
-    for (const relativePath of [
+    await loadScripts(safetyPage, [
       'katex/katex.min.js',
       'katex/contrib/auto-render.min.js',
       'math-core.js',
       'math-repair.js',
       'full-math.js'
-    ]) {
-      await safetyPage.addScriptTag({ path: path.join(repoRoot, relativePath) });
-    }
+    ]);
     const safety = await safetyPage.evaluate(() => {
       const shortEl = document.querySelector('#short-prose-direct');
       const shortStatus = globalThis.ELMMathFixerFull.processContainerFull(shortEl, '解：$x_1 = 2$', 'k1');
@@ -744,23 +679,14 @@ async function setupPage(browser, apiHandler) {
 <header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
 <main><section class="markdown" id="tiny-fixture"><p>解：$x_1 = 2$</p></section></main>
 </body></html>`;
-    const tinyPage = await browser.newPage();
-    await tinyPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-tiny',
-            reply: [{ reply: '解：$x_1 = 2$', id: 'r-tiny', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
-          })
-        });
+    const tinyPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-tiny',
+      html: TINY_HTML,
+      json: {
+        chatId: 'chat-tiny',
+        reply: [{ reply: '解：$x_1 = 2$', id: 'r-tiny', replyType: 'assistant', modelId: 'm', timestamp: 1 }]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: TINY_HTML });
     });
-    await tinyPage.goto('https://elm.edina.ac.uk/c/test-tiny');
-    await loadContentScripts(tinyPage);
     await tinyPage.waitForFunction(
       () => document.querySelectorAll('#tiny-fixture .katex').length > 0,
       null,
@@ -804,23 +730,18 @@ async function setupPage(browser, apiHandler) {
     let transReplies = [
       { reply: TRANSITION_RAW, id: 'tr-1', replyType: 'assistant', modelId: 'm', timestamp: 1 }
     ];
-    const transPage = await browser.newPage();
-    await transPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ chatId: 'chat-trans', reply: transReplies })
-        });
-      }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: TRANSITION_HTML });
+    const transPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-trans',
+      html: TRANSITION_HTML,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerMode', 'fast');
+      }],
+      apiHandler: (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ chatId: 'chat-trans', reply: transReplies })
+      })
     });
-    await transPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerMode', 'fast');
-    });
-    await transPage.goto('https://elm.edina.ac.uk/c/test-trans');
-    await loadContentScripts(transPage);
     // Legacy 'fast' migrates to Fixer On and automatically runs Full rebuild.
     await transPage.waitForFunction(
       () => {
@@ -892,30 +813,17 @@ async function setupPage(browser, apiHandler) {
     // isMathQuiet() false past 880ms settle; scheduleQuietFullUpgrade must
     // automatically upgrade to .elm-math-full-doc once 1500ms quiet expires.
     const BURST_RAW = '流式刷新自动升级中文指纹甲乙丙丁 **加粗公式 $u_1$ 和 $u_2$** 结束。';
-    const burstPage = await browser.newPage();
-    await burstPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-burst',
-            reply: [{ reply: BURST_RAW, id: 'b1', replyType: 'assistant', timestamp: 1 }]
-          })
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: 'text/html',
-        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    const burstPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-burst',
+      html: `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
 <main id="burst-main"><section class="markdown" id="burst-fixture"></section></main>
-</body></html>`
-      });
+</body></html>`,
+      json: {
+        chatId: 'chat-burst',
+        reply: [{ reply: BURST_RAW, id: 'b1', replyType: 'assistant', timestamp: 1 }]
+      }
     });
-    await burstPage.goto('https://elm.edina.ac.uk/c/test-burst');
-    await loadContentScripts(burstPage);
     await burstPage.evaluate(async () => {
       const sec = document.querySelector('#burst-fixture');
       const chunks = [
@@ -946,11 +854,16 @@ async function setupPage(browser, apiHandler) {
 
     // Case 11: Cold-cache Fast-first -> Full upgrade (slow /api/chat-history).
     const COLD_RAW = '冷启动即时渲染测试中文指纹甲乙丙丁 $w_1 + w_2 = w_3$ 结束。';
-    const coldPage = await browser.newPage();
-    await coldPage.route('https://elm.edina.ac.uk/**', async (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        await new Promise((r) => setTimeout(r, 700));
+    let releaseColdFetch;
+    const coldFetchGate = new Promise((resolve) => { releaseColdFetch = resolve; });
+    const coldPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-cold',
+      html: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+<main><section class="markdown" id="cold-fixture"><p>冷启动即时渲染测试中文指纹甲乙丙丁 $w_1 + w_2 = w_3$ 结束。</p></section></main>
+</body></html>`,
+      apiHandler: async (route) => {
+        await coldFetchGate;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -960,24 +873,15 @@ async function setupPage(browser, apiHandler) {
           })
         });
       }
-      return route.fulfill({
-        status: 200,
-        contentType: 'text/html',
-        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
-<header><div class="right" id="top-bar-right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
-<main><section class="markdown" id="cold-fixture"><p>冷启动即时渲染测试中文指纹甲乙丙丁 $w_1 + w_2 = w_3$ 结束。</p></section></main>
-</body></html>`
-      });
     });
-    await coldPage.goto('https://elm.edina.ac.uk/c/test-cold');
-    await loadContentScripts(coldPage);
-    // While /api/chat-history is delayed 700ms, Fast should appear immediately.
+    // While /api/chat-history is gated, Fast should appear immediately.
     await coldPage.waitForFunction(
       () => document.querySelectorAll('#cold-fixture .elm-math-rescued-wrapper .katex').length === 1 &&
         document.querySelectorAll('#cold-fixture > .elm-math-full-doc').length === 0,
       null,
-      { timeout: 500 }
+      { timeout: 3000 }
     );
+    releaseColdFetch();
     // Once /api/chat-history resolves, it upgrades to Full cleanly.
     await coldPage.waitForFunction(
       () => document.querySelectorAll('#cold-fixture > .elm-math-full-doc .katex').length === 1,
@@ -1005,9 +909,7 @@ async function setupPage(browser, apiHandler) {
   <p id="iso-outside">Outside $b_2$</p>
 </section></main>
 </body></html>`);
-    for (const relativePath of ['katex/katex.min.js', 'katex/contrib/auto-render.min.js', 'math-core.js', 'math-repair.js']) {
-      await isoPage.addScriptTag({ path: path.join(repoRoot, relativePath) });
-    }
+    await loadScripts(isoPage, ['katex/katex.min.js', 'katex/contrib/auto-render.min.js', 'math-core.js', 'math-repair.js']);
     const iso = await isoPage.evaluate(() => {
       const container = document.querySelector('#iso-fixture');
       globalThis.ELMMathFixerRepair.processContainer(container, null);
@@ -1028,20 +930,18 @@ async function setupPage(browser, apiHandler) {
       { staleEnabled: 'false', newerMode: 'full', expected: true },
       { staleEnabled: 'true', newerMode: 'off', expected: false }
     ]) {
-      const migPage = await browser.newPage();
-      await migPage.route('https://elm.edina.ac.uk/**', (route) =>
-        route.fulfill({
+      const migPage = await setupPage(browser, {
+        url: 'https://elm.edina.ac.uk/c/test-mig',
+        routeHandler: (route) => route.fulfill({
           status: 200,
           contentType: 'text/html',
           body: '<!doctype html><html><head><meta charset="utf-8"></head><body><main><section class="markdown"><p>Test</p></section></main></body></html>'
-        })
-      );
-      await migPage.addInitScript(({ staleEnabled, newerMode }) => {
-        localStorage.setItem('elmMathFixerEnabled', staleEnabled);
-        localStorage.setItem('elmMathFixerMode', newerMode);
-      }, pair);
-      await migPage.goto('https://elm.edina.ac.uk/c/test-mig');
-      await loadContentScripts(migPage);
+        }),
+        initScripts: [[({ staleEnabled, newerMode }) => {
+          localStorage.setItem('elmMathFixerEnabled', staleEnabled);
+          localStorage.setItem('elmMathFixerMode', newerMode);
+        }, pair]]
+      });
       const migResult = await migPage.evaluate(() => ({
         enabled: globalThis.ELMMathFixerUI.isFixerEnabled(),
         storedEnabled: localStorage.getItem('elmMathFixerEnabled'),
@@ -1058,11 +958,17 @@ async function setupPage(browser, apiHandler) {
 
     // Case 14: Code-wrapped-math-only message survives cold-cache Fast->Full
     // upgrade without being reverted, while escaped-dollar prose reverts cleanly.
-    const codeOnlyPage = await browser.newPage();
-    await codeOnlyPage.route('https://elm.edina.ac.uk/**', async (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        await new Promise((r) => setTimeout(r, 700));
+    let releaseCodeOnlyFetch;
+    const codeOnlyFetchGate = new Promise((resolve) => { releaseCodeOnlyFetch = resolve; });
+    const codeOnlyPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-code-only',
+      html: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<main>
+  <section class="markdown" id="code-only-fixture"><p>The answer is <code>$x^2 + 1$</code>.</p></section>
+  <section class="markdown" id="escaped-fixture"><p>Write $x^2$ to escape dollar signs.</p></section>
+</main></body></html>`,
+      apiHandler: async (route) => {
+        await codeOnlyFetchGate;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -1075,23 +981,13 @@ async function setupPage(browser, apiHandler) {
           })
         });
       }
-      return route.fulfill({
-        status: 200,
-        contentType: 'text/html',
-        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
-<main>
-  <section class="markdown" id="code-only-fixture"><p>The answer is <code>$x^2 + 1$</code>.</p></section>
-  <section class="markdown" id="escaped-fixture"><p>Write $x^2$ to escape dollar signs.</p></section>
-</main></body></html>`
-      });
     });
-    await codeOnlyPage.goto('https://elm.edina.ac.uk/c/test-code-only');
-    await loadContentScripts(codeOnlyPage);
     await codeOnlyPage.waitForFunction(
       () => document.querySelectorAll('#code-only-fixture .elm-math-rescued-code .katex').length === 1,
       null,
-      { timeout: 1000 }
+      { timeout: 3000 }
     );
+    releaseCodeOnlyFetch();
     await codeOnlyPage.waitForFunction(
       () => document.querySelectorAll('#code-only-fixture > .elm-math-full-doc .katex').length === 1,
       null,
@@ -1116,37 +1012,24 @@ async function setupPage(browser, apiHandler) {
 
     // Case 15: External links keep ELM target/rel/class/_ngcontent and trailing icons
     // in rebuilt full-doc, including links containing KaTeX math, and Off restores cleanly.
-    const linkPage = await browser.newPage();
-    await linkPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-links',
-            reply: [
-              {
-                id: 'l1',
-                reply: '关于这条公式的完整文献说明如下：$g(e_0) = ce_0$，参考文献 [JSTOR 检索](https://www.jstor.org/stable/123) 与 [定理 $A_1$](https://numdam.org/item/1)。'
-              }
-            ]
-          })
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: 'text/html',
-        body: `<!doctype html><html><head><meta charset="utf-8"></head><body>
+    const linkPage = await setupPage(browser, {
+      url: 'https://elm.edina.ac.uk/c/test-links',
+      html: `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <main>
   <section class="markdown" id="link-fixture">
     <p>关于这条公式的完整文献说明如下：$g(e_0) = ce_0$，参考文献 <a href="https://www.jstor.org/stable/123" target="_blank" rel="noopener" class="ext-link" _ngcontent-abc="">JSTOR 检索<svg class="ext-icon" viewBox="0 0 16 16"></svg></a> 与 <a href="https://numdam.org/item/1" target="_blank" class="ext-link" _ngcontent-abc="">定理 $A_1$<svg class="ext-icon" viewBox="0 0 16 16"></svg></a>。</p>
   </section>
-</main></body></html>`
-      });
+</main></body></html>`,
+      json: {
+        chatId: 'chat-links',
+        reply: [
+          {
+            id: 'l1',
+            reply: '关于这条公式的完整文献说明如下：$g(e_0) = ce_0$，参考文献 [JSTOR 检索](https://www.jstor.org/stable/123) 与 [定理 $A_1$](https://numdam.org/item/1)。'
+          }
+        ]
+      }
     });
-    await linkPage.goto('https://elm.edina.ac.uk/c/test-links');
-    await loadContentScripts(linkPage);
     await linkPage.waitForFunction(
       () => document.querySelectorAll('#link-fixture > .elm-math-full-doc a[href]').length === 2,
       null,
@@ -1235,10 +1118,11 @@ async function setupPage(browser, apiHandler) {
     </body></html>`;
 
     let scrollHistoryCalls = 0;
-    const scrollPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await scrollPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
+    const scrollPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-scroll',
+      html: scrollHtml,
+      apiHandler: (route) => {
         scrollHistoryCalls++;
         return route.fulfill({
           status: 200,
@@ -1246,10 +1130,7 @@ async function setupPage(browser, apiHandler) {
           body: JSON.stringify({ chatId: 'chat-scroll', reply: scrollReplies })
         });
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: scrollHtml });
     });
-    await scrollPage.goto('https://elm.edina.ac.uk/c/test-scroll');
-    await loadContentScripts(scrollPage);
     await scrollPage.waitForFunction(
       () => document.querySelectorAll('.elm-math-full-doc').length === 3,
       null,
@@ -1349,34 +1230,38 @@ async function setupPage(browser, apiHandler) {
     await scrollPage.close();
 
     // 16d. Delayed cold-cache Off->On yields if the user scrolls via wheel mid-fetch.
-    const wheelPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await wheelPage.route('https://elm.edina.ac.uk/**', async (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        await new Promise((r) => setTimeout(r, 500));
+    let markWheelRouteHit;
+    const wheelRouteHit = new Promise((resolve) => { markWheelRouteHit = resolve; });
+    let releaseWheelFetch;
+    const wheelFetchGate = new Promise((resolve) => { releaseWheelFetch = resolve; });
+    const wheelPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-wheel',
+      html: scrollHtml,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerEnabled', 'false');
+      }],
+      apiHandler: async (route) => {
+        markWheelRouteHit();
+        await wheelFetchGate;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({ chatId: 'chat-wheel', reply: scrollReplies })
         });
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: scrollHtml });
     });
-    await wheelPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerEnabled', 'false');
-    });
-    await wheelPage.goto('https://elm.edina.ac.uk/c/test-wheel');
-    await loadContentScripts(wheelPage);
     await wheelPage.evaluate(() => {
       document.querySelector('#full-scroll').scrollTop = 200;
     });
     await wheelPage.evaluate(() => document.querySelector('#elm-math-fixer-toggle').click());
-    await wheelPage.waitForTimeout(150);
+    await wheelRouteHit;
     await wheelPage.evaluate(() => {
       const s = document.querySelector('#full-scroll');
       s.scrollTop = 900;
       window.dispatchEvent(new WheelEvent('wheel', { deltaY: 700, bubbles: true }));
     });
+    releaseWheelFetch();
     await wheelPage.waitForFunction(
       () => document.querySelectorAll('.elm-math-full-doc').length === 3,
       null,
@@ -1411,23 +1296,15 @@ async function setupPage(browser, apiHandler) {
       </section></main></div>
     </body></html>`;
 
-    const propPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await propPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ chatId: 'chat-prop', reply: [{ id: 'p1', reply: propReply }] })
-        });
-      }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: propHtml });
+    const propPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-prop-anchor',
+      html: propHtml,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerEnabled', 'false');
+      }],
+      json: { chatId: 'chat-prop', reply: [{ id: 'p1', reply: propReply }] }
     });
-    await propPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerEnabled', 'false');
-    });
-    await propPage.goto('https://elm.edina.ac.uk/c/test-prop-anchor');
-    await loadContentScripts(propPage);
     const propStart = await propPage.evaluate(() => {
       const scroller = document.querySelector('#prop-scroll');
       const target = document.querySelector('#prop-off');
@@ -1497,20 +1374,12 @@ async function setupPage(browser, apiHandler) {
     </body></html>`;
 
     // 16f-1: Start On with Lower centered -> toggle Off keeps Lower's line Y stable.
-    const splitOnPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await splitOnPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ chatId: 'chat-split-1', reply: [{ id: 'sp1', reply: mergedReply }] })
-        });
-      }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: mergedHtml });
+    const splitOnPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-split-on',
+      html: mergedHtml,
+      json: { chatId: 'chat-split-1', reply: [{ id: 'sp1', reply: mergedReply }] }
     });
-    await splitOnPage.goto('https://elm.edina.ac.uk/c/test-split-on');
-    await loadContentScripts(splitOnPage);
     await splitOnPage.waitForFunction(
       () => document.querySelectorAll('#split-msg > .elm-math-full-doc').length === 1,
       null,
@@ -1542,23 +1411,15 @@ async function setupPage(browser, apiHandler) {
     await splitOnPage.close();
 
     // 16f-2: Start Off with merged <p> top centered -> toggle On pins Upper, not Lower.
-    const splitOffPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await splitOffPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ chatId: 'chat-split-2', reply: [{ id: 'sp2', reply: mergedReply }] })
-        });
-      }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: mergedHtml });
+    const splitOffPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-split-off',
+      html: mergedHtml,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerEnabled', 'false');
+      }],
+      json: { chatId: 'chat-split-2', reply: [{ id: 'sp2', reply: mergedReply }] }
     });
-    await splitOffPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerEnabled', 'false');
-    });
-    await splitOffPage.goto('https://elm.edina.ac.uk/c/test-split-off');
-    await loadContentScripts(splitOffPage);
     const offUpperBefore = await splitOffPage.evaluate(() => {
       const scroller = document.querySelector('#split-scroll');
       const merged = document.querySelector('#merged-p');
@@ -1621,37 +1482,29 @@ async function setupPage(browser, apiHandler) {
 </main>
 </body></html>`;
 
-    const copyPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await copyPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-copy',
-            reply: [
-              { id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' },
-              { id: 'ai-reply-1', reply: rawAi, replyType: 'assistant' }
-            ]
-          })
+    const copyPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-copy',
+      html: copyHtml,
+      initScripts: [() => {
+        window.__copiedWrites = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          value: {
+            writeText: async (text) => {
+              window.__copiedWrites.push(text);
+            }
+          },
+          configurable: true
         });
+      }],
+      json: {
+        chatId: 'chat-copy',
+        reply: [
+          { id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' },
+          { id: 'ai-reply-1', reply: rawAi, replyType: 'assistant' }
+        ]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: copyHtml });
     });
-    await copyPage.addInitScript(() => {
-      window.__copiedWrites = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        value: {
-          writeText: async (text) => {
-            window.__copiedWrites.push(text);
-          }
-        },
-        configurable: true
-      });
-    });
-    await copyPage.goto('https://elm.edina.ac.uk/c/test-copy');
-    await loadContentScripts(copyPage);
     await copyPage.waitForFunction(
       () => document.querySelectorAll('.elm-math-full-doc').length === 2 &&
         document.querySelectorAll('.markdown-container > .elm-mf-user-copy-slot > .elm-mf-user-copy').length === 1,
@@ -1780,31 +1633,23 @@ async function setupPage(browser, apiHandler) {
 
     // Fresh page initialized with Fixer Off: zero user copy buttons while Off;
     // toggling On mounts it and clicking copies exact rawPrompt from /api/chat-history.
-    const lazyCopyPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await lazyCopyPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-lazy-copy',
-            reply: [{ id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' }]
-          })
+    const lazyCopyPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-lazy-copy',
+      html: copyHtml,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerEnabled', 'false');
+        window.__copiedWrites = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
+          configurable: true
         });
+      }],
+      json: {
+        chatId: 'chat-lazy-copy',
+        reply: [{ id: '0c2ddb5c-eee2-453e-9f65-bb09d393af63', prompt: rawPrompt, replyType: 'user' }]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: copyHtml });
     });
-    await lazyCopyPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerEnabled', 'false');
-      window.__copiedWrites = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
-        configurable: true
-      });
-    });
-    await lazyCopyPage.goto('https://elm.edina.ac.uk/c/test-lazy-copy');
-    await loadContentScripts(lazyCopyPage);
     await lazyCopyPage.waitForTimeout(300);
     const initialOffBtns = await lazyCopyPage.evaluate(
       () => document.querySelectorAll('.elm-mf-user-copy, .elm-mf-user-copy-slot').length
@@ -1824,7 +1669,6 @@ async function setupPage(browser, apiHandler) {
 
     // Case 18: Math Fixer workspace (General settings, custom LaTeX macros + source + 4 demo chips,
     // Prompts cards, Developer tab + Alt+click shared popup, Esc & sidebar auto-close).
-    const wsPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const wsUserRaw = 'Define $\\PL(X)$ on $\\R$.';
     const wsAiRaw = 'Consider $\\PL(X)$ and $\\R$ here.';
     const wsHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -1849,36 +1693,27 @@ async function setupPage(browser, apiHandler) {
         </div>
       </main>
     </body></html>`;
-
-    await wsPage.route('https://elm.edina.ac.uk/**', (route) => {
-      const url = route.request().url();
-      if (url.includes('/api/chat-history')) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            chatId: 'chat-ws-18',
-            reply: [
-              { id: 'ws-u1', prompt: wsUserRaw, replyType: 'user' },
-              { id: 'ws-a1', prompt: wsAiRaw, replyType: 'ai' }
-            ]
-          })
+    const wsPage = await setupPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      url: 'https://elm.edina.ac.uk/c/test-workspace-18',
+      html: wsHtml,
+      initScripts: [() => {
+        localStorage.setItem('elmMathFixerEnabled', 'true');
+        localStorage.removeItem('elmMathFixerSettings');
+        window.__copiedWrites = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
+          configurable: true
         });
+      }],
+      json: {
+        chatId: 'chat-ws-18',
+        reply: [
+          { id: 'ws-u1', prompt: wsUserRaw, replyType: 'user' },
+          { id: 'ws-a1', prompt: wsAiRaw, replyType: 'ai' }
+        ]
       }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: wsHtml });
     });
-    await wsPage.addInitScript(() => {
-      localStorage.setItem('elmMathFixerEnabled', 'true');
-      localStorage.removeItem('elmMathFixerSettings');
-      window.__copiedWrites = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        value: { writeText: async (text) => { window.__copiedWrites.push(text); } },
-        configurable: true
-      });
-    });
-
-    await wsPage.goto('https://elm.edina.ac.uk/c/test-workspace-18');
-    await loadContentScripts(wsPage);
     await wsPage.waitForFunction(
       () => document.querySelectorAll('#ws-ai-md .katex').length >= 2,
       null,
@@ -1992,7 +1827,6 @@ async function setupPage(browser, apiHandler) {
     // Verify Developer dashboard while Fixer is On (active repairs, KPI grid, breakdown table, Copy JSON)
     await wsPage.click('#elm-math-fixer-workspace [data-tab="developer"]');
     await wsPage.waitForTimeout(150);
-    await wsPage.click('#elm-math-fixer-workspace .elm-mf-dev-topbar .elm-mf-copy', { position: { x: 10, y: 10 } }).catch(() => {});
     const devActiveCheck = await wsPage.evaluate(() => {
       const ws = document.querySelector('#elm-math-fixer-workspace');
       const kpis = Array.from(ws?.querySelectorAll('.elm-mf-dev-kpi') || []).map((k) => k.textContent || '');
@@ -2421,7 +2255,6 @@ async function setupPage(browser, apiHandler) {
       const pEl = copyHost.querySelector('#r3-p');
       const firstVlist = pEl.querySelectorAll('.katex')[0].querySelector('.katex-html .vlist-s');
       const secondHtml = pEl.querySelectorAll('.katex')[1].querySelector('.katex-html');
-      const midText = Array.from(pEl.childNodes).find((n) => n.nodeType === 3 && n.nodeValue.includes('middle'));
       const r3Range = document.createRange();
       r3Range.setStart(firstVlist.firstChild, 0);
       r3Range.setEnd(secondHtml, 0);

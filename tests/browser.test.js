@@ -1,70 +1,9 @@
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { chromium } = require('playwright-core');
-
-const repoRoot = path.resolve(__dirname, '..');
-const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
-
-function findPlaywrightChrome() {
-  const bases = [
-    path.join(os.homedir(), '.cache', 'ms-playwright'),
-    path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright')
-  ];
-  if (fs.existsSync('/mnt/c/Users')) {
-    for (const name of fs.readdirSync('/mnt/c/Users')) {
-      if (name === 'Public' || name === 'Default') continue;
-      bases.push(path.join('/mnt/c/Users', name, 'AppData', 'Local', 'ms-playwright'));
-    }
-  }
-  for (const base of bases) {
-    let entries;
-    try {
-      entries = fs.readdirSync(base);
-    } catch (error) {
-      continue;
-    }
-    for (const name of entries.sort().reverse()) {
-      if (!name.startsWith('chromium') || name.includes('headless')) continue;
-      const dir = path.join(base, name);
-      for (const candidate of [
-        path.join(dir, 'chrome-win64', 'chrome.exe'),
-        path.join(dir, 'chrome-win', 'chrome.exe'),
-        path.join(dir, 'chrome-linux', 'chrome')
-      ]) {
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
-  }
-  return undefined;
-}
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    findPlaywrightChrome()
-  ].filter(Boolean);
-
-  return candidates.find((candidate) => fs.existsSync(candidate));
-}
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
-async function loadContentScripts(page) {
-  for (const relativePath of manifest.content_scripts[0].css) {
-    await page.addStyleTag({ path: path.join(repoRoot, relativePath) });
-  }
-  for (const relativePath of manifest.content_scripts[0].js) {
-    await page.addScriptTag({ path: path.join(repoRoot, relativePath) });
-  }
-}
+const {
+  findChrome,
+  assert,
+  loadContentScripts
+} = require('./helpers/browser-harness');
 
 async function runMathRepairTests(browser) {
   const page = await browser.newPage();
@@ -294,7 +233,6 @@ f_M(\\eta_{\\fp}^{\\ur})</h1>
 \\exp_{\\mathrm{BK}}^{-1}(M_{\\fp})\\in K_{\\fp}.
 $$
         </li>
-      </section>
       </section>
       <section class="markdown" id="setext-matrix-amp-case">
         <p>$$ \\rho_{E,\\ell}(G_{\\mathbb Q}) \\subseteq \\left\\{ \\begin{pmatrix}</p>
@@ -556,7 +494,6 @@ For the depth-one basis, one has
       inlineNewlineRaw: document.querySelector('#inline-newline-case .elm-math-rescued-wrapper')?.dataset.rawText,
       unknownMathWrapper: document.querySelectorAll('#unknown-command-math > .elm-math-rescued-wrapper').length,
       unknownMathKatex: document.querySelectorAll('#unknown-command-math .katex').length,
-      unknownMathTex: annotation('#unknown-command-math annotation[encoding="application/x-tex"]'),
       unknownLocalRaw: document.querySelector('#mispaired-native-unknown > .elm-math-local-chain')?.dataset.rawText,
       unknownLocalMath: document.querySelectorAll('#mispaired-native-unknown .elm-math-local-rendered .katex').length,
       unknownFollowingMath: document.querySelectorAll('#mispaired-native-unknown .elm-math-rescued-text .katex').length,
@@ -664,7 +601,6 @@ For the depth-one basis, one has
       tdFlushEmTex: annotation('#td-flush-em annotation[encoding="application/x-tex"]'),
       crossDisplayInlineKatex: document.querySelectorAll('#crossing-display-inline-case .katex').length,
       crossDisplayInlineTex: annotation('#crossing-display-inline-case annotation[encoding="application/x-tex"]'),
-      crossDisplayInlineBlocks: document.querySelectorAll('#crossing-display-inline-case .elm-math-rescued-wrapper').length,
       crossDisplayInlineRaw: document.querySelector('#crossing-display-inline-case .elm-math-rescued-wrapper')?.dataset.rawText,
       crossDisplayInlineEmptyDisplays: [...document.querySelectorAll('#crossing-display-inline-case .katex-mathml annotation')].filter((a) => !(a.textContent || '').trim()).length,
       crossProseEmPreserved: document.querySelectorAll('#crossing-prose-negative-case .elm-math-rescued-wrapper em').length || document.querySelectorAll('#crossing-prose-negative-case #cross-prose-negative em').length,
@@ -672,7 +608,6 @@ For the depth-one basis, one has
       crossRealKatex: document.querySelectorAll('#crossing-real-operator-case .katex').length,
       crossRealTex: annotation('#crossing-real-operator-case annotation[encoding="application/x-tex"]'),
       crossRealBlocks: document.querySelectorAll('#crossing-real-operator-case .elm-math-rescued-wrapper').length,
-      crossRealRaw: document.querySelector('#crossing-real-operator-case .elm-math-rescued-wrapper')?.dataset.rawText,
       crossRealEmpty: [...document.querySelectorAll('#crossing-real-operator-case .katex-mathml annotation')].filter((a) => !(a.textContent || '').trim()).length,
       brDisplayKatex: document.querySelectorAll('#br-display-case .katex').length,
       brDisplayTex: annotation('#br-display-case annotation[encoding="application/x-tex"]'),
@@ -680,14 +615,12 @@ For the depth-one basis, one has
       brDisplayEmpty: [...document.querySelectorAll('#br-display-case .katex-mathml annotation')].filter((a) => !(a.textContent || '').trim()).length,
       brDisplayBrKept: document.querySelectorAll('#br-display-case .elm-math-rescued-wrapper br').length,
       brProseKatex: document.querySelectorAll('#br-prose-case .katex').length,
-      brProseBrKept: document.querySelectorAll('#br-prose-case .elm-math-rescued-wrapper br').length || document.querySelectorAll('#br-prose-case #br-prose-p br').length,
       spanningDisplayProseKatex: document.querySelectorAll('#spanning-display-prose-case .katex').length,
       spanningDisplayProseTex: annotation('#spanning-display-prose-case annotation[encoding="application/x-tex"]'),
       spanningDisplayProseBlocks: document.querySelectorAll('#spanning-display-prose-case .elm-math-rescued-wrapper').length,
       spanningDisplayProseEmpty: [...document.querySelectorAll('#spanning-display-prose-case .katex-mathml annotation')].filter((a) => !(a.textContent || '').trim()).length,
       spanningLCKatex: document.querySelectorAll('#spanning-local-chain-case .katex').length,
       spanningLCTex: annotation('#spanning-local-chain-case annotation[encoding="application/x-tex"]'),
-      spanningLCBlocks: document.querySelectorAll('#spanning-local-chain-case .elm-math-rescued-wrapper').length,
       spanningLCEmpty: [...document.querySelectorAll('#spanning-local-chain-case .katex-mathml annotation')].filter((a) => !(a.textContent || '').trim()).length,
     };
   });
@@ -2079,6 +2012,101 @@ async function runToggleGateTests(browser) {
   return { anchorId: 'pin-aware-per-cycle' };
 }
 
+async function runIdempotencyAndDistributionTests(browser) {
+  const nativeKatex = (source) =>
+    `<span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">${source}</annotation></semantics></math></span></span>`;
+  const fullKatex = (source, glyphs) =>
+    `<span class="katex copytex-interactive" data-copytex-ready="1" data-copytex-latex="${source}"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mtext>g</mtext></mrow><annotation encoding="application/x-tex">${source}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height: 1em;"></span><span class="mord mathnormal">${glyphs}</span></span></span></span>`;
+
+  const page = await browser.newPage();
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body>
+    <main>
+      <section class="markdown" id="prop-idempotency-case"><blockquote><p id="prop-p"><strong>Proposition（待证）.</strong> 设 ${nativeKatex('p\\notin S')}。则 ${nativeKatex('p')}-adic 实现诱导同构
+$$
+\\mathcal G^{\\mathrm{cris},\\mathrm{dR}}<em>{S\\cup\\{p\\}}\\ \\xrightarrow{\\ \\sim\\ }\\ \\mathcal G^{MT}</em>{\\mathbb Q,S}\\otimes\\mathbb Q_p ,
+$$
+且在此同构下 $ b_p=(\\eta^{\\mathrm{ur}}<em>p)^{-1} $,</em><em>$ s</em>{\\sigma_H} <span>${nativeKatex('对应')}</span> \\mathbb G_m $-等变 cocycle 描述。因此本文的主定理在 mixed Tate 情形回到 [BKL, Thm 3.2] + [CDC20a]。</p></blockquote></section>
+      <section class="markdown" id="full-katex-heal-case"><blockquote><p id="full-p"><strong>Proposition.</strong> Set ${fullKatex('p\\notin S', 'p∉S')}. Then ${fullKatex('p', 'p')}-adic gives
+$$
+\\mathcal G^{D}<em>{S\\cup\\{p\\}}\\to \\mathcal G^{MT}</em>{\\mathbb Q,S}\\otimes R ,
+$$
+and $ b_p=(\\eta^{U}<em>p)^{-1} $,</em><span class="elm-math-local-chain" data-raw-text="$ s{H} $ CC $ G_m $"><span class="elm-math-local-original" style="display: none;"><em>$ s</em>{H} <span>${fullKatex('CC', 'CC')}</span> G_m $</span><span class="elm-math-local-rendered">${fullKatex('s{H}', 'sσH')} ${fullKatex('G_m', 'Gm')}</span></span> tail.</p></blockquote></section>
+      <section class="markdown" id="distribution-case">
+        <p id="distribution-p">Let <span><span class="katex"><annotation encoding="application/x-tex">\\xi</annotation></span></span> be a primitive <span><span class="katex"><annotation encoding="application/x-tex">r</annotation></span></span>-th root of unity and put <span><span class="katex"><annotation encoding="application/x-tex">c=p^{n-1}</annotation></span></span>. The distribution relation gives $ \\operatorname{Li}<em>n^{\\mathfrak u}(\\xi)=c\\sum</em>{x^p=\\xi}\\operatorname{Li}_n^{\\mathfrak u}(x) $.</p>
+      </section>
+    </main>
+  </body></html>`);
+  await loadContentScripts(page);
+  await page.waitForTimeout(900);
+
+  const initial = await page.evaluate(() => {
+    const propRoot = document.querySelector('#prop-idempotency-case');
+    const propChains = [...propRoot.querySelectorAll('.elm-math-local-rendered annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
+    const propAnnotations = [...propRoot.querySelectorAll('annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
+    const fullAnnotations = [...document.querySelectorAll('#full-katex-heal-case annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '');
+    const distP = document.querySelector('#distribution-p');
+    return {
+      propChains,
+      proseKept: (propRoot.textContent || '').includes('对应'),
+      propAnnotations,
+      fullAnnotations,
+      distRescued: distP.querySelectorAll('.elm-math-rescued-text').length,
+      distEm: distP.querySelectorAll(':scope em').length,
+      distTex: [...distP.querySelectorAll('.elm-math-rescued-text annotation[encoding="application/x-tex"]')].map((n) => n.textContent || '').join('|'),
+      settledBefore: globalThis.ELMMathFixerRuntime.isScanSettled(),
+      propSnapA: propRoot.innerHTML,
+      fullSnapA: document.querySelector('#full-katex-heal-case').innerHTML
+    };
+  });
+  assert(initial.propChains.length > 0 && initial.propChains.every((t) => /[A-Za-z0-9\\]/.test(t)),
+    `proposition tail chain invalid: ${JSON.stringify(initial.propChains)}`);
+  assert(initial.proseKept, 'inter-formula CJK prose was lost in proposition case');
+  assert(initial.propAnnotations.some((t) => t.includes('S\\cup') || t.includes('S\\\\cup')) && initial.propAnnotations.some((t) => t.includes('b_p')),
+    `proposition math missing: ${JSON.stringify(initial.propAnnotations)}`);
+  assert(initial.fullAnnotations.some((t) => t.includes('_{S\\cup')) && initial.fullAnnotations.some((t) => t.includes('b_p=')),
+    `full-katex proposition failed to heal: ${JSON.stringify(initial.fullAnnotations)}`);
+  assert(initial.distRescued === 1 && initial.distEm === 0 && initial.distTex.includes('\\operatorname{Li}_n^{\\mathfrak u}(\\xi)=c\\sum_{x^p=\\xi}'),
+    `distribution relation emphasis+subscript case failed: ${JSON.stringify(initial)}`);
+  assert(initial.settledBefore, 'runtime did not report settled after quiet period');
+
+  // Second scan must remain byte-identical and settled.
+  await page.evaluate(() => globalThis.ELMMathFixerRuntime.scan());
+  await page.waitForTimeout(700);
+  const afterRescan = await page.evaluate(() => ({
+    propSnapB: document.querySelector('#prop-idempotency-case').innerHTML,
+    fullSnapB: document.querySelector('#full-katex-heal-case').innerHTML,
+    settledAfter: globalThis.ELMMathFixerRuntime.isScanSettled()
+  }));
+  assert(initial.propSnapA === afterRescan.propSnapB && initial.fullSnapA === afterRescan.fullSnapB,
+    'second manual scan was not byte-identical');
+  assert(afterRescan.settledAfter, 'manual scan left runtime unsettled');
+
+  // Off->On restore + rescan must converge semantically.
+  const semanticSnapshot = () => page.evaluate(() => {
+    const root = document.querySelector('#prop-idempotency-case');
+    return {
+      em: [...root.querySelectorAll('em')].filter((el) => (el.textContent || '').length > 0).length,
+      chains: root.querySelectorAll('.elm-math-local-chain').length,
+      katex: root.querySelectorAll('.katex').length,
+      annotations: [...root.querySelectorAll('annotation[encoding="application/x-tex"]')].map((a) => a.textContent || '')
+    };
+  });
+  const semA = await semanticSnapshot();
+  await page.evaluate(() => {
+    globalThis.ELMMathFixerRuntime.runUnobserved(() => {
+      globalThis.ELMMathFixerRepair.restoreAllRescuedMath();
+      globalThis.ELMMathFixerRuntime.scan();
+    });
+  });
+  await page.waitForTimeout(600);
+  const semC = await semanticSnapshot();
+  assert(JSON.stringify(semA) === JSON.stringify(semC),
+    `restore+rescan diverged semantically:\nA=${JSON.stringify(semA)}\nC=${JSON.stringify(semC)}`);
+
+  await page.close();
+  return { distTex: initial.distRescued, idempotent: true };
+}
+
 (async () => {
   const executablePath = findChrome();
   if (!executablePath) throw new Error('Chrome was not found. Set CHROME_PATH to run browser tests.');
@@ -2087,6 +2115,7 @@ async function runToggleGateTests(browser) {
   try {
     const repairedStreaming = await runRepairedContainerStreamingTests(browser);
     const result = await runMathRepairTests(browser);
+    const idempotency = await runIdempotencyAndDistributionTests(browser);
     const modern = await runModernUiTest(browser);
     const noControls = await runNoTopBarControlsTest(browser);
     const searchAnchor = await runSearchResultsAnchorTest(browser);
@@ -2109,6 +2138,7 @@ async function runToggleGateTests(browser) {
       scrollPinBottom: scrollPin.bottomOn,
       scrollPinCenter: scrollPin.centerId,
       toggleGateAnchor: gate.anchorId,
+      idempotency,
       repairedStreaming
     })}`);
   } finally {

@@ -16,9 +16,10 @@
   const ORDER_MATCH_THRESHOLD = 30;
   const REPLY_LIST_FIELDS = ['reply', 'replies', 'messages', 'history', 'data'];
   const REPLY_TEXT_FIELDS = ['reply', 'content', 'text', 'markdown', 'prompt'];
+  const CORE = globalThis.ELMMathFixerCore;
   const MAX_EMBEDDED_ENTRIES = 500;
   const MAX_EMBEDDED_BYTES = 2000000;
-  const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-native-brace-original, .elm-math-code-original';
+  const HIDDEN_BACKUP_SELECTOR = CORE.HIDDEN_BACKUP_SELECTOR;
 
   let cache = null; // { href, chatId, replies, fetchedAt }
   let inflight = null;
@@ -153,35 +154,7 @@
   }
 
   function stripMarkdownForFingerprint(text) {
-    const lines = String(text || '').split(/\r?\n/).map((line) => {
-      let s = line.replace(/^\s*(?:>\s?)+/, '');
-      if (/^\s*#{1,6}\s+/.test(s)) {
-        s = s.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '');
-      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(s)) {
-        s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
-      } else if (/^\s*([*_-])\1{2,}\s*$/.test(s) || /^\s*={3,}\s*$/.test(s)) {
-        s = '';
-      } else if (/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(s)) {
-        s = '';
-      }
-      if (/^\s*\|.*\|\s*$/ .test(s)) {
-        s = s.replace(/\|/g, ' ');
-      }
-      return s;
-    });
-    let s = lines.join('\n');
-    s = s.replace(/!\[([^\]]*)\]\([^)\n]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1');
-    s = s.replace(/<(https?:\/\/[^<>\s]+)>/g, '$1');
-    s = s.replace(/`+/g, '');
-    s = s.replace(/\*\*(.+?)\*\*/g, '$1');
-    s = s.replace(/__(.+?)__/g, '$1');
-    s = s.replace(/~~(.+?)~~/g, '$1');
-    s = s.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '$1');
-    s = s.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '$1');
-    s = s.replace(/(?<!\\)\*\*/g, '');
-    s = s.replace(/(?<!\\)~~/g, '');
-    s = s.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
-    return s;
+    return CORE.stripMarkdownSyntax(text, { stripBoundaryEmphasis: false });
   }
 
   function stripRawMathSegments(text) {
@@ -197,7 +170,7 @@
     const runs = compact.match(/[一-鿿]{4,}/g) || [];
     const fullCjk = runs.slice(0, 3).join('');
     const noMath = stripMarkdownForFingerprint(stripRawMathSegments(source));
-    const mathSplitter = /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\$)[^$\r\n]+?\$/g;
+    const mathSplitter = new RegExp(CORE.RAW_MATH_SEGMENT_SOURCE, 'g');
     const proseChunks = [];
     let last = 0;
     let m;
@@ -314,112 +287,110 @@
     return null;
   }
 
-  async function fetchCurrentRaw(options = {}) {
-    if (!isElmPage()) {
-      clearCache();
-      lastFetchMeta = { status: null, shape: null, source: null, at: Date.now(), error: 'not-elm-page' };
-      return null;
-    }
-    const now = Date.now();
+  async function ensureRaw(options = {}) {
     try {
+      const force = Boolean(options?.force);
+      if (!isElmPage()) {
+        clearCache();
+        lastFetchMeta = { status: null, shape: null, source: null, at: Date.now(), error: 'not-elm-page' };
+        return null;
+      }
+      const now = Date.now();
       if (location.href !== activeHref) clearCache();
       activeHref = location.href;
+      if (!force && isCacheFresh(now) && cache) return cache;
+      const hrefAtStart = location.href;
+      const reusable = inflight && inflight.href === hrefAtStart && inflight.gen === inflightGen;
+      if (reusable && !force) return await inflight.promise;
+      const prevSameHref = (cache && cache.href === hrefAtStart) ? cache : null;
+      if (force) {
+        clearCache();
+        activeHref = hrefAtStart;
+      }
+      const currentGen = inflightGen;
+      const promise = (async () => {
+        try {
+          // Network first (the payload the page itself loads); DOM-embedded
+          // JSON only as a fallback when the network fails or changes shape.
+          let fetched = null;
+          let meta = null;
+          try {
+            fetched = await fetchNetworkRaw(hrefAtStart);
+          } catch {
+            fetched = null;
+          }
+          if (inflightGen !== currentGen || location.href !== hrefAtStart) return null;
+          if (fetched && fetched.replies) {
+            meta = { status: fetched.status, shape: fetched.shape, source: 'network', at: Date.now(), error: null };
+          } else {
+            meta = {
+              status: fetched?.status ?? null,
+              shape: null,
+              source: 'network',
+              at: Date.now(),
+              error: (fetched && fetched.error) || 'unknown'
+            };
+            let embedded = null;
+            try {
+              embedded = fetchEmbeddedRaw(hrefAtStart);
+            } catch {
+              embedded = null;
+            }
+            if (embedded && embedded.replies) {
+              fetched = embedded;
+              meta = {
+                status: meta.status,
+                shape: 'embedded',
+                source: 'embedded',
+                at: Date.now(),
+                error: meta.error
+              };
+            }
+          }
+          if (inflightGen !== currentGen || location.href !== hrefAtStart) return null;
+          lastFetchMeta = meta;
+          if (!fetched || !fetched.replies) return null;
+          const unchanged = Boolean(
+            prevSameHref &&
+            prevSameHref.chatId === fetched.chatId &&
+            prevSameHref.replies.length === fetched.replies.length &&
+            prevSameHref.replies.every((r, i) => r.id === fetched.replies[i].id && r.raw === fetched.replies[i].raw)
+          );
+          const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
+          const nextStickyGen = unchanged && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
+          cache = {
+            href: hrefAtStart,
+            chatId: fetched.chatId,
+            replies: fetched.replies,
+            fetchedAt: Date.now(),
+            revision,
+            stickyGen: nextStickyGen
+          };
+          return cache;
+        } catch {
+          return null;
+        } finally {
+          if (inflight && inflight.promise === promise) inflight = null;
+        }
+      })();
+      inflight = { href: hrefAtStart, gen: currentGen, promise };
+      return (await promise) || null;
     } catch {
       return null;
     }
-    if (!options.force && isCacheFresh(now) && cache) return cache;
-    const hrefAtStart = location.href;
-    const reusable = inflight && inflight.href === hrefAtStart && inflight.gen === inflightGen;
-    if (reusable && !options.force) return inflight.promise;
-    const prevSameHref = (cache && cache.href === hrefAtStart) ? cache : null;
-    if (options.force) {
-      clearCache();
-      activeHref = hrefAtStart;
-    }
-    const currentGen = inflightGen;
-    const promise = (async () => {
-      try {
-        // Network first (the payload the page itself loads); DOM-embedded
-        // JSON only as a fallback when the network fails or changes shape.
-        let fetched = null;
-        let meta = null;
-        try {
-          fetched = await fetchNetworkRaw(hrefAtStart);
-        } catch {
-          fetched = null;
-        }
-        if (inflightGen !== currentGen || location.href !== hrefAtStart) return null;
-        if (fetched && fetched.replies) {
-          meta = { status: fetched.status, shape: fetched.shape, source: 'network', at: Date.now(), error: null };
-        } else {
-          meta = {
-            status: fetched?.status ?? null,
-            shape: null,
-            source: 'network',
-            at: Date.now(),
-            error: (fetched && fetched.error) || 'unknown'
-          };
-          let embedded = null;
-          try {
-            embedded = fetchEmbeddedRaw(hrefAtStart);
-          } catch {
-            embedded = null;
-          }
-          if (embedded && embedded.replies) {
-            fetched = embedded;
-            meta = {
-              status: meta.status,
-              shape: 'embedded',
-              source: 'embedded',
-              at: Date.now(),
-              error: meta.error
-            };
-          }
-        }
-        if (inflightGen !== currentGen || location.href !== hrefAtStart) return null;
-        lastFetchMeta = meta;
-        if (!fetched || !fetched.replies) return null;
-        // A stale in-flight response must never populate a new chat's cache.
-        if (location.href !== hrefAtStart) return null;
-        const unchanged = Boolean(
-          prevSameHref &&
-          prevSameHref.chatId === fetched.chatId &&
-          prevSameHref.replies.length === fetched.replies.length &&
-          prevSameHref.replies.every((r, i) => r.id === fetched.replies[i].id && r.raw === fetched.replies[i].raw)
-        );
-        const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
-        const nextStickyGen = unchanged && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
-        cache = {
-          href: hrefAtStart,
-          chatId: fetched.chatId,
-          replies: fetched.replies,
-          fetchedAt: Date.now(),
-          revision,
-          stickyGen: nextStickyGen
-        };
-        return cache;
-      } catch {
-        return null;
-      } finally {
-        if (inflight && inflight.promise === promise) inflight = null;
-      }
-    })();
-    inflight = { href: hrefAtStart, gen: currentGen, promise };
-    return promise;
   }
 
-  function ensureRaw(options = {}) {
-    try {
-      return Promise.resolve(fetchCurrentRaw(options)).then((result) => result || null);
-    } catch {
-      return Promise.resolve(null);
-    }
+  function hasId(value) {
+    return value !== null && value !== undefined && value !== '';
+  }
+
+  function hasCacheForCurrentHref() {
+    return Boolean(cache && (typeof location === 'undefined' || location.href === cache.href));
   }
 
   function getCacheKey() {
     try {
-      if (!cache) return null;
-      if (typeof location !== 'undefined' && location.href !== cache.href) return null;
+      if (!hasCacheForCurrentHref()) return null;
       const last = cache.replies.length > 0 ? cache.replies[cache.replies.length - 1] : null;
       const lastId = last?.id ?? last?.timestamp ?? 'none';
       return `${cache.chatId}:${cache.replies.length}:${lastId}:${cache.revision}`;
@@ -430,8 +401,7 @@
 
   function getRawReplies() {
     try {
-      if (!cache) return [];
-      if (typeof location !== 'undefined' && location.href !== cache.href) return [];
+      if (!hasCacheForCurrentHref()) return [];
       return cache.replies.map((reply) => reply.raw);
     } catch {
       return [];
@@ -459,7 +429,7 @@
   function extractRawMathBodies(raw) {
     const bodies = [];
     const text = String(raw || '');
-    const pattern = /\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$(?!\$)[^$\r\n]+?\$/g;
+    const pattern = new RegExp(CORE.RAW_MATH_SEGMENT_SOURCE, 'g');
     let match;
     while ((match = pattern.exec(text)) !== null) {
       const segment = match[0];
@@ -520,38 +490,11 @@
   }
 
   function safeContainerText(container) {
-    try {
-      if (
-        typeof container?.cloneNode === 'function' &&
-        typeof container?.querySelector === 'function' &&
-        container.querySelector(HIDDEN_BACKUP_SELECTOR)
-      ) {
-        const clone = container.cloneNode(true);
-        clone.querySelectorAll?.(HIDDEN_BACKUP_SELECTOR).forEach((node) => node.remove());
-        return clone.textContent || '';
-      }
-      return container.textContent || '';
-    } catch {
-      return '';
-    }
+    return CORE.getTextExcluding(container, HIDDEN_BACKUP_SELECTOR, { fallbackOnError: '' });
   }
 
   function safeContainerProseText(container) {
-    try {
-      const selector = `${HIDDEN_BACKUP_SELECTOR}, .katex, .katex-display`;
-      if (
-        typeof container?.cloneNode === 'function' &&
-        typeof container?.querySelector === 'function' &&
-        container.querySelector(selector)
-      ) {
-        const clone = container.cloneNode(true);
-        clone.querySelectorAll?.(selector).forEach((node) => node.remove());
-        return clone.textContent || '';
-      }
-      return safeContainerText(container);
-    } catch {
-      return '';
-    }
+    return CORE.getTextExcluding(container, `${HIDDEN_BACKUP_SELECTOR}, .katex, .katex-display`, { fallbackOnError: '' });
   }
 
   // ---- sticky pairing (stable across scans) ----
@@ -563,7 +506,7 @@
       if (!cache) return null;
       const hit = stickyPairing.get(container);
       if (!hit || hit.key !== key || hit.gen !== cache.stickyGen) return null;
-      if (hit.replyId === null || hit.replyId === undefined || hit.replyId === '') return null;
+      if (!hasId(hit.replyId)) return null;
       const reply = cache.replies.find((entry) => entry.id === hit.replyId);
       return reply && reply.raw ? { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true } : null;
     } catch {
@@ -573,7 +516,7 @@
 
   function writeSticky(container, key, reply, match) {
     try {
-      if (cache && reply && reply.id !== null && reply.id !== undefined && reply.id !== '') {
+      if (cache && reply && hasId(reply.id)) {
         const { score, orderOk, fpScore, mathScore } = match;
         stickyPairing.set(container, { replyId: reply.id, key, gen: cache.stickyGen, match: { score, orderOk, fpScore, mathScore } });
       }
@@ -610,20 +553,30 @@
     return { reply: best, score: bestScore, fpScore: bestFp, mathScore: bestMath };
   }
 
-  function pairBestSingle(container, key, blockedReplyIndices = null) {
-    const found = bestSingleMatch(container, blockedReplyIndices);
-    if (!found.reply || found.score < MATCH_THRESHOLD) return null;
-    return found;
-  }
-
   // ---- pairing diagnostics (memory-only, for the dev panel) ----
 
   function previewOf(container) {
-    try {
-      return safeContainerText(container).replace(/\s+/g, ' ').trim().slice(0, 16);
-    } catch {
-      return '';
-    }
+    return CORE.getPreviewText(container, HIDDEN_BACKUP_SELECTOR, 16);
+  }
+
+  function unmatchedReason(score) {
+    return score <= 0 ? 'no-candidate' : `below-threshold(${Math.round(score)})`;
+  }
+
+  function buildDecisionRow(container, outcome, paired) {
+    return {
+      el: container,
+      preview: previewOf(container),
+      replyId: outcome.replyId ?? null,
+      paired,
+      score: outcome.score ?? 0,
+      orderOk: outcome.orderOk === true,
+      fpScore: outcome.fpScore ?? 0,
+      mathScore: outcome.mathScore ?? 0,
+      sticky: outcome.sticky === true,
+      reason: outcome.reason || 'unknown',
+      at: Date.now()
+    };
   }
 
   function recordSingleDecision(container, key, outcome) {
@@ -633,19 +586,11 @@
         lastDecisions = [];
         lastDecisionKey = key;
       }
-      const row = {
-        el: container,
-        preview: previewOf(container),
-        replyId: outcome.replyId ?? null,
-        paired: typeof outcome.raw === 'string' && outcome.raw.length > 0,
-        score: outcome.score ?? 0,
-        orderOk: outcome.orderOk === true,
-        fpScore: outcome.fpScore ?? 0,
-        mathScore: outcome.mathScore ?? 0,
-        sticky: outcome.sticky === true,
-        reason: outcome.reason || 'unknown',
-        at: Date.now()
-      };
+      const row = buildDecisionRow(
+        container,
+        outcome,
+        typeof outcome.raw === 'string' && outcome.raw.length > 0
+      );
       const index = lastDecisions.findIndex((entry) => entry.el === container);
       if (index >= 0) lastDecisions[index] = row;
       else lastDecisions.push(row);
@@ -688,30 +633,28 @@
   // Markdown, anything else returns null so callers keep the legacy path.
   function getRawForContainer(container) {
     try {
-      if (!cache || !container?.isConnected) return null;
-      if (location.href !== cache.href) return null;
+      if (!hasCacheForCurrentHref() || !CORE.isConnectedSafe(container)) return null;
       const key = getCacheKey();
       const sticky = readSticky(container, key);
       if (sticky !== null) {
         recordSingleDecision(container, key, { ...sticky, reason: 'sticky' });
         return sticky.raw;
       }
-      const paired = pairBestSingle(container, key);
-      if (!paired) {
-        const best = bestSingleMatch(container);
+      const best = bestSingleMatch(container);
+      if (!best.reply || best.score < MATCH_THRESHOLD) {
         recordSingleDecision(container, key, {
           raw: null, replyId: null, score: best.score, orderOk: false,
           fpScore: best.fpScore, mathScore: best.mathScore,
-          reason: best.score <= 0 ? 'no-candidate' : `below-threshold(${Math.round(best.score)})`
+          reason: unmatchedReason(best.score)
         });
         return null;
       }
-      writeSticky(container, key, paired.reply, { ...paired, orderOk: false });
+      writeSticky(container, key, best.reply, { ...best, orderOk: false });
       recordSingleDecision(container, key, {
-        raw: paired.reply.raw, replyId: paired.reply.id, score: paired.score,
-        orderOk: false, fpScore: paired.fpScore, mathScore: paired.mathScore, reason: 'legacy-single'
+        raw: best.reply.raw, replyId: best.reply.id, score: best.score,
+        orderOk: false, fpScore: best.fpScore, mathScore: best.mathScore, reason: 'legacy-single'
       });
-      return paired.reply.raw;
+      return best.reply.raw;
     } catch {
       return null;
     }
@@ -731,15 +674,8 @@
   // generic short texts, so it still falls back.
 
   function findReplyIndexForSticky(replies, sticky) {
-    if (!Array.isArray(replies) || !sticky) return -1;
-    if (sticky.replyId !== null && sticky.replyId !== undefined && sticky.replyId !== '') {
-      const byId = replies.findIndex((entry) => entry && entry.id === sticky.replyId);
-      if (byId >= 0) return byId;
-    }
-    if (typeof sticky.raw === 'string') {
-      return replies.findIndex((entry) => entry && entry.raw === sticky.raw);
-    }
-    return -1;
+    if (!Array.isArray(replies) || !sticky || !hasId(sticky.replyId)) return -1;
+    return replies.findIndex((entry) => entry && entry.id === sticky.replyId);
   }
 
   function alignContainersToReplies(containers, replies, fixedByIndex = null, blockedReplies = null) {
@@ -856,8 +792,7 @@
   function getRawForContainerBatch(containers) {
     const out = new Map();
     try {
-      if (!cache || !Array.isArray(containers) || containers.length === 0) return out;
-      if (location.href !== cache.href) return out;
+      if (!hasCacheForCurrentHref() || !Array.isArray(containers) || containers.length === 0) return out;
       const key = getCacheKey();
       const ordered = [];
       const live = [];
@@ -865,13 +800,7 @@
       const fixedByIndex = new Map();
       const claimedReplies = new Set();
       containers.forEach((container) => {
-        let connected = false;
-        try {
-          connected = Boolean(container && container.isConnected);
-        } catch {
-          connected = false;
-        }
-        if (!connected) return;
+        if (!CORE.isConnectedSafe(container)) return;
         const pos = ordered.length;
         ordered.push(container);
         const sticky = readSticky(container, key);
@@ -882,19 +811,7 @@
             fixedByIndex.set(pos, { sticky, replyIndex });
             claimedReplies.add(replyIndex);
           }
-          stickyRows.push({
-            el: container,
-            preview: previewOf(container),
-            replyId: sticky.replyId,
-            paired: true,
-            score: sticky.score,
-            orderOk: sticky.orderOk,
-            fpScore: sticky.fpScore,
-            mathScore: sticky.mathScore,
-            sticky: true,
-            reason: 'sticky',
-            at: Date.now()
-          });
+          stickyRows.push(buildDecisionRow(container, { ...sticky, sticky: true, reason: 'sticky' }, true));
         } else {
           live.push(container);
         }
@@ -907,19 +824,7 @@
       const aligned = alignContainersToReplies(ordered, cache.replies, fixedByIndex, claimedReplies);
       const rows = [];
       const note = (container, outcome) => {
-        rows.push({
-          el: container,
-          preview: previewOf(container),
-          replyId: outcome.replyId ?? null,
-          paired: out.has(container),
-          score: outcome.score ?? 0,
-          orderOk: outcome.orderOk === true,
-          fpScore: outcome.fpScore ?? 0,
-          mathScore: outcome.mathScore ?? 0,
-          sticky: outcome.sticky === true,
-          reason: outcome.reason || 'unknown',
-          at: Date.now()
-        });
+        rows.push(buildDecisionRow(container, outcome, out.has(container)));
       };
       aligned.forEach(({ container, reply, replyIndex, fpScore, mathScore, combined, orderOk }) => {
         out.set(container, { raw: reply.raw, replyId: reply.id, score: combined, orderOk, fpScore, mathScore });
@@ -932,30 +837,29 @@
       });
       live.forEach((container) => {
         if (out.has(container)) return;
-        const paired = pairBestSingle(container, key, claimedReplies);
-        if (paired) {
-          const replyIndex = cache.replies.indexOf(paired.reply);
+        const best = bestSingleMatch(container, claimedReplies);
+        if (best.reply && best.score >= MATCH_THRESHOLD) {
+          const replyIndex = cache.replies.indexOf(best.reply);
           if (replyIndex >= 0) claimedReplies.add(replyIndex);
           out.set(container, {
-            raw: paired.reply.raw,
-            replyId: paired.reply.id,
-            score: paired.score,
+            raw: best.reply.raw,
+            replyId: best.reply.id,
+            score: best.score,
             orderOk: false,
-            fpScore: paired.fpScore,
-            mathScore: paired.mathScore
+            fpScore: best.fpScore,
+            mathScore: best.mathScore
           });
-          writeSticky(container, key, paired.reply, { ...paired, orderOk: false });
+          writeSticky(container, key, best.reply, { ...best, orderOk: false });
           note(container, {
-            replyId: paired.reply.id, score: paired.score, orderOk: false,
-            fpScore: paired.fpScore, mathScore: paired.mathScore, reason: 'legacy-single'
+            replyId: best.reply.id, score: best.score, orderOk: false,
+            fpScore: best.fpScore, mathScore: best.mathScore, reason: 'legacy-single'
           });
           return;
         }
-        const best = bestSingleMatch(container, claimedReplies);
         note(container, {
           replyId: null, score: best.score, orderOk: false,
           fpScore: best.fpScore, mathScore: best.mathScore,
-          reason: best.score <= 0 ? 'no-candidate' : `below-threshold(${Math.round(best.score)})`
+          reason: unmatchedReason(best.score)
         });
       });
       lastDecisions = stickyRows.concat(rows);
@@ -977,11 +881,10 @@
 
   function getRawById(id) {
     try {
-      if (!cache || id === null || id === undefined || id === '') return null;
-      if (location.href !== cache.href) return null;
+      if (!hasCacheForCurrentHref() || !hasId(id)) return null;
       const target = String(id);
       const entry = cache.replies.find(
-        (item) => item && item.id !== null && item.id !== undefined && String(item.id) === target
+        (item) => item && hasId(item.id) && String(item.id) === target
       );
       return entry && typeof entry.raw === 'string' ? entry.raw : null;
     } catch {
@@ -1001,7 +904,6 @@
 
   globalThis.ELMMathFixerRaw = {
     ensureRaw,
-    fetchCurrentRaw,
     getRawById,
     getRawForContainer,
     getRawForContainerBatch,

@@ -1,7 +1,9 @@
 (function () {
   'use strict';
 
-  const CONTAINER_SELECTOR = 'markdown, .markdown, .markdown-container, .response-ai, .message-content';
+  const CORE = globalThis.ELMMathFixerCore;
+  const CONTAINER_SELECTOR = CORE.CONTAINER_SELECTOR;
+  const HIDDEN_BACKUP_SELECTOR = CORE.HIDDEN_BACKUP_SELECTOR;
   const DEBUG = false;
   const SCAN_DELAY_MS = 180;
   const SETTLE_SCAN_DELAY_MS = 700;
@@ -27,6 +29,9 @@
 
   if (!MATH_REPAIR) throw new Error('ELM Math Fixer repair engine failed to load.');
   if (!UI) throw new Error('ELM Math Fixer UI module failed to load.');
+
+  const CONTROL_SELECTOR = `#${UI.fixerToggleId || 'elm-math-fixer-toggle'}, #${UI.promptButtonId || 'elm-math-fixer-prompt-button'}`;
+  const IGNORED_UI_SELECTOR = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}, #${UI.workspaceId || 'elm-math-fixer-workspace'}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
 
   const { processContainer, restoreAllRescuedMath } = MATH_REPAIR;
   const log = (...args) => {
@@ -129,13 +134,7 @@
       if (mode === 'full' && FULL && RAW) {
         return scanFullJobs(jobs, options);
       }
-      const fastStart = nowMs();
-      jobs.forEach(({ container, roots: affectedRoots }) => {
-        processContainer(container, affectedRoots);
-      });
-      const renderMs = roundMs(nowMs() - fastStart);
-      if (jobs.length > 0) recordPerfTiming('fast', renderMs, null);
-      recordScanReport({ kind: 'fast', mode, jobs: jobs.length, degraded: mode === 'full', renderMs, fetchMs: null, decisions: [] });
+      runFastBatch(jobs, { mode, kind: 'fast', degraded: mode === 'full', recordEmptyPerf: false });
       if (mode === 'full') {
         jobs.forEach(({ container }) => markContainerDegraded(container, true));
         syncPageDegradedState(true);
@@ -207,26 +206,8 @@
     }
   }
 
-  const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-code-original, .elm-math-native-brace-original';
-
   function previewText(container) {
-    try {
-      let text = '';
-      if (
-        typeof container?.cloneNode === 'function' &&
-        typeof container?.querySelector === 'function' &&
-        container.querySelector(HIDDEN_BACKUP_SELECTOR)
-      ) {
-        const clone = container.cloneNode(true);
-        clone.querySelectorAll?.(HIDDEN_BACKUP_SELECTOR).forEach((node) => node.remove());
-        text = clone.textContent || '';
-      } else {
-        text = container.textContent || '';
-      }
-      return String(text).replace(/\s+/g, ' ').trim().slice(0, 16);
-    } catch {
-      return '';
-    }
+    return CORE.getPreviewText(container, HIDDEN_BACKUP_SELECTOR, 16);
   }
 
   function recordScanReport(report) {
@@ -320,6 +301,41 @@
     }
   }
 
+  function fallbackContainer(container, affectedRoots = null, degradedFlag = undefined) {
+    restoreFullBeforeFast(container);
+    processContainer(container, affectedRoots);
+    if (degradedFlag !== undefined) markContainerDegraded(container, degradedFlag);
+  }
+
+  function runFastBatch(jobs, opts = {}) {
+    const {
+      kind = 'fast',
+      mode = 'full',
+      degraded = null,
+      fetchMs = null,
+      requireConnected = false,
+      restoreFull = false,
+      markDegraded = undefined,
+      passAffectedRoots = true,
+      recordEmptyPerf = true,
+      syncAndRefresh = false
+    } = opts;
+    const start = nowMs();
+    jobs.forEach(({ container, roots: affectedRoots }) => {
+      if (requireConnected && !container.isConnected) return;
+      if (restoreFull) restoreFullBeforeFast(container);
+      processContainer(container, passAffectedRoots ? affectedRoots : null);
+      if (markDegraded !== undefined) markContainerDegraded(container, markDegraded);
+    });
+    const renderMs = roundMs(nowMs() - start);
+    if (recordEmptyPerf || jobs.length > 0) recordPerfTiming(kind, renderMs, fetchMs);
+    recordScanReport({ kind, mode, jobs: jobs.length, degraded, renderMs, fetchMs, decisions: [] });
+    if (syncAndRefresh) {
+      syncPageDegradedState(Boolean(degraded));
+      UI.refreshOpenDevViews?.();
+    }
+  }
+
   // Full mode: raw-anchored replacement wins wherever the raw reply pairs;
   // containers without raw fall back to the fast heuristic pipeline. While
   // streaming or cold-caching, run Fast immediately for zero wait and upgrade
@@ -332,14 +348,8 @@
       return;
     }
     if (!isMathQuiet()) {
-      const fastStart = nowMs();
-      jobs.forEach(({ container, roots: affectedRoots }) => {
-        processContainer(container, affectedRoots);
-      });
-      const renderMs = roundMs(nowMs() - fastStart);
-      recordPerfTiming('streaming-fast', renderMs, null);
+      runFastBatch(jobs, { kind: 'streaming-fast', mode: 'full', degraded: null });
       scheduleQuietFullUpgrade();
-      recordScanReport({ kind: 'streaming-fast', mode: 'full', jobs: jobs.length, degraded: null, renderMs, fetchMs: null, decisions: [] });
       return;
     }
     clearQuietUpgradeTimer();
@@ -369,14 +379,7 @@
       ensure = null;
     }
     if (!ensure || typeof ensure.then !== 'function') {
-      const fallbackStart = nowMs();
-      jobs.forEach(({ container, roots: affectedRoots }) => {
-        processContainer(container, affectedRoots);
-        markContainerDegraded(container, true);
-      });
-      const renderMs = roundMs(nowMs() - fallbackStart);
-      recordPerfTiming('full-ensure-failed', renderMs, null);
-      recordScanReport({ kind: 'full-ensure-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs: null, decisions: [] });
+      runFastBatch(jobs, { kind: 'full-ensure-failed', mode: 'full', degraded: true, markDegraded: true });
       syncPageDegradedState(true);
       return;
     }
@@ -402,13 +405,7 @@
             inflightActive = false;
           }
           if (activeKey || inflightActive) {
-            const liveContainers = jobs.map((job) => job.container).filter((el) => {
-              try {
-                return Boolean(el && el.isConnected);
-              } catch {
-                return false;
-              }
-            });
+            const liveContainers = jobs.map((job) => job.container).filter(CORE.isConnectedSafe);
             if (liveContainers.length > 0) {
               Promise.resolve().then(() => {
                 if (location.href !== scanUrl) return;
@@ -418,17 +415,16 @@
             }
             return;
           }
-          jobs.forEach(({ container, roots: affectedRoots }) => {
-            if (!container.isConnected) return;
-            restoreFullBeforeFast(container);
-            processContainer(container, affectedRoots);
-            markContainerDegraded(container, true);
+          runFastBatch(jobs, {
+            kind: 'full-no-cache',
+            mode: 'full',
+            degraded: true,
+            fetchMs,
+            requireConnected: true,
+            restoreFull: true,
+            markDegraded: true,
+            syncAndRefresh: true
           });
-          const renderMs = roundMs(nowMs() - renderStart);
-          recordPerfTiming('full-no-cache', renderMs, fetchMs);
-          recordScanReport({ kind: 'full-no-cache', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
-          syncPageDegradedState(true);
-          UI.refreshOpenDevViews?.();
           return;
         }
         let key = null;
@@ -446,13 +442,7 @@
         let paired = null;
         try {
           const ordered = Array.from(new Set(jobs.map((job) => job.container)))
-            .filter((el) => {
-              try {
-                return Boolean(el && el.isConnected);
-              } catch {
-                return false;
-              }
-            });
+            .filter(CORE.isConnectedSafe);
           try {
             ordered.sort((a, b) => {
               if (a === b) return 0;
@@ -504,9 +494,7 @@
               entry.foreign = true;
               entry.engine = 'fast-foreign';
               anyWorkDone = true;
-              restoreFullBeforeFast(container);
-              processContainer(container, null);
-              markContainerDegraded(container, false);
+              fallbackContainer(container, null, false);
               decisions.push(entry);
               return;
             }
@@ -538,8 +526,7 @@
                   entry.engine = 'gaps-no-op';
                 } else {
                   anyWorkDone = true;
-                  restoreFullBeforeFast(container);
-                  processContainer(container, null);
+                  fallbackContainer(container);
                   entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
                   entryDegraded = true;
                   degraded = true;
@@ -547,8 +534,7 @@
               } catch (error) {
                 warn('full-mode repair failed, falling back to fast:', error);
                 anyWorkDone = true;
-                restoreFullBeforeFast(container);
-                processContainer(container, null);
+                fallbackContainer(container);
                 entry.engine = 'fast-fallback';
                 entryDegraded = true;
                 degraded = true;
@@ -556,8 +542,7 @@
             }
           } else {
             anyWorkDone = true;
-            restoreFullBeforeFast(container);
-            processContainer(container, null);
+            fallbackContainer(container);
             entryDegraded = true;
             degraded = true;
           }
@@ -587,21 +572,19 @@
       if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
       const fetchMs = roundMs(nowMs() - fetchStart);
       warn('raw fetch failed, falling back to fast:', error);
-      let renderMs = null;
       runUnobserved(() => {
-        const renderStart = nowMs();
-        jobs.forEach(({ container }) => {
-          if (!container.isConnected) return;
-          restoreFullBeforeFast(container);
-          processContainer(container, null);
-          markContainerDegraded(container, true);
+        runFastBatch(jobs, {
+          kind: 'full-fetch-failed',
+          mode: 'full',
+          degraded: true,
+          fetchMs,
+          requireConnected: true,
+          restoreFull: true,
+          markDegraded: true,
+          passAffectedRoots: false,
+          syncAndRefresh: true
         });
-        renderMs = roundMs(nowMs() - renderStart);
       });
-      recordPerfTiming('full-fetch-failed', renderMs, fetchMs);
-      recordScanReport({ kind: 'full-fetch-failed', mode: 'full', jobs: jobs.length, degraded: true, renderMs, fetchMs, decisions: [] });
-      syncPageDegradedState(true);
-      UI.refreshOpenDevViews?.();
     }).finally(finishFullWork);
   }
 
@@ -647,20 +630,10 @@
     return Boolean(element?.closest?.(SELF_MUTATION_SELECTOR));
   }
 
-  function isMathQuiet(now = Date.now()) {
+  function msUntilMathQuiet(now = Date.now()) {
     pruneMathMutationTimes(now);
     // Single bursts stay quiet: require sustained frequency to latch streaming,
     // then wait QUIET_MS after the latest math mutation before reporting quiet.
-    if (!streamingActive) return true;
-    if (now - lastMathMutationAt >= QUIET_MS) {
-      streamingActive = false;
-      return true;
-    }
-    return false;
-  }
-
-  function msUntilMathQuiet(now = Date.now()) {
-    pruneMathMutationTimes(now);
     if (!streamingActive) return 0;
     const remaining = QUIET_MS - (now - lastMathMutationAt);
     if (remaining <= 0) {
@@ -670,23 +643,31 @@
     return remaining;
   }
 
-  // Runs callback once math content has been quiet for QUIET_MS (or after a
-  // bounded wait so long streams cannot park work forever). Executes
-  // synchronously when already quiet, preserving existing toggle timing.
-  function runWhenMathQuiet(callback) {
-    if (isMathQuiet()) {
+  function isMathQuiet(now = Date.now()) {
+    return msUntilMathQuiet(now) === 0;
+  }
+
+  function runWhenReady(isReady, pollMs, maxWaitMs, callback) {
+    if (isReady()) {
       callback();
       return;
     }
     const start = Date.now();
     const poll = () => {
-      if (isMathQuiet() || Date.now() - start >= QUIET_MAX_WAIT_MS) {
+      if (isReady() || Date.now() - start >= maxWaitMs) {
         callback();
         return;
       }
-      setTimeout(poll, QUIET_POLL_MS);
+      setTimeout(poll, pollMs);
     };
-    setTimeout(poll, QUIET_POLL_MS);
+    setTimeout(poll, pollMs);
+  }
+
+  // Runs callback once math content has been quiet for QUIET_MS (or after a
+  // bounded wait so long streams cannot park work forever). Executes
+  // synchronously when already quiet, preserving existing toggle timing.
+  function runWhenMathQuiet(callback) {
+    return runWhenReady(isMathQuiet, QUIET_POLL_MS, QUIET_MAX_WAIT_MS, callback);
   }
 
   // Settle-quiet: no pending debounce/settle scan work. Used by the toggle's
@@ -702,32 +683,12 @@
   }
 
   function runWhenScanSettled(callback) {
-    if (isScanSettled()) {
-      callback();
-      return;
-    }
-    const start = Date.now();
-    const poll = () => {
-      if (isScanSettled() || Date.now() - start >= SETTLED_MAX_WAIT_MS) {
-        callback();
-        return;
-      }
-      setTimeout(poll, SETTLED_POLL_MS);
-    };
-    setTimeout(poll, SETTLED_POLL_MS);
+    return runWhenReady(isScanSettled, SETTLED_POLL_MS, SETTLED_MAX_WAIT_MS, callback);
   }
 
   function isInsideMathContent(node) {
     const element = getRootElement(node);
     return Boolean(element?.closest?.(CONTAINER_SELECTOR));
-  }
-
-  function affectsMathVisibility(node) {
-    const element = getRootElement(node);
-    return Boolean(
-      element?.matches?.(CONTAINER_SELECTOR) ||
-      element?.closest?.(CONTAINER_SELECTOR)
-    );
   }
 
   function affectsMathContainerBoundary(node) {
@@ -763,13 +724,10 @@
     }
   }
 
+  const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(IGNORED_UI_SELECTOR));
+  const isInsideExtensionControl = (node) => Boolean(getRootElement(node)?.closest?.(CONTROL_SELECTOR));
+
   function handleMutation(mutation) {
-    const devPanelSelector = `#${UI.devPanelId || 'elm-math-fixer-dev-panel'}`;
-    const workspaceSelector = `#${UI.workspaceId || 'elm-math-fixer-workspace'}`;
-    const controlSelector = `#${UI.fixerToggleId || 'elm-math-fixer-toggle'}, #${UI.promptButtonId || 'elm-math-fixer-prompt-button'}`;
-    const ignoredUiSelector = `${devPanelSelector}, ${workspaceSelector}, .elm-mf-user-copy, .elm-mf-user-copy-slot, .elm-mf-nav-curtain`;
-    const isIgnoredUiNode = (node) => Boolean(getRootElement(node)?.closest?.(ignoredUiSelector));
-    const isInsideExtensionControl = (node) => Boolean(getRootElement(node)?.closest?.(controlSelector));
     if (isIgnoredUiNode(mutation.target) || isInsideExtensionControl(mutation.target)) return false;
     const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
     if (mutation.type === 'childList' && changedNodes.length > 0 && changedNodes.every(isIgnoredUiNode)) return false;
@@ -830,13 +788,13 @@
     if (mutation.type === 'attributes') {
       if (
         (mutation.attributeName === 'hidden' || mutation.attributeName === 'aria-hidden') &&
-        (affectsMathVisibility(mutation.target) || affectsMathContainerBoundary(mutation.target))
+        (isInsideMathContent(mutation.target) || affectsMathContainerBoundary(mutation.target))
       ) {
         pendingScanRoots.add(mutation.target);
         pendingFullScan = true;
         pendingSettleScan = true;
         pendingSettleRawForce = true;
-      } else if (affectsMathVisibility(mutation.target)) {
+      } else if (isInsideMathContent(mutation.target)) {
         pendingScanRoots.add(mutation.target);
         pendingSettleScan = true;
       } else {
@@ -881,20 +839,29 @@
     return true;
   }
 
-  function drainObserverRecords(scheduleIfAny) {
-    const records = observer.takeRecords();
-    if (records.length === 0) return false;
+  function clearSettleTimer() {
+    clearTimeout(settleTimer);
+    settleTimer = null;
+  }
+
+  function processMutationRecords(records) {
     const urlChanged = handleUrlChangeIfNeeded();
     let anyAccepted = false;
     records.forEach((record) => {
       if (handleMutation(record)) anyAccepted = true;
     });
-    if (scheduleIfAny && (urlChanged || anyAccepted)) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
+    return urlChanged || anyAccepted;
+  }
+
+  function drainObserverRecords(scheduleIfAny) {
+    const records = observer.takeRecords();
+    if (records.length === 0) return false;
+    const changed = processMutationRecords(records);
+    if (scheduleIfAny && changed) {
+      clearSettleTimer();
       scheduleDebouncedScan();
     }
-    return urlChanged || anyAccepted;
+    return changed;
   }
 
   function scheduleDebouncedScan() {
@@ -929,12 +896,10 @@
       if (settleRawForce && (pendingSettleFullDoc || pendingSettleRoots.size > 0)) {
         queuedSettleRawForce = true;
       }
-      runUnobserved(() => {
-        scan(roots, refreshUi);
-      });
+      scan(roots, refreshUi);
 
       if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
-        clearTimeout(settleTimer);
+        clearSettleTimer();
         settleTimer = setTimeout(() => {
           settleTimer = null;
           if (drainObserverRecords(true)) return;
@@ -946,26 +911,18 @@
           pendingSettleFullDoc = false;
           queuedSettleRawForce = false;
           if (settleTargets.length === 0) return;
-          runUnobserved(() => {
-            // Settle pass refreshes the raw cache only when math content or
-            // container visibility changed so just-settled replies upgrade.
-            scan(settleTargets, false, { rawForce: forceRaw });
-          });
+          // Settle pass refreshes the raw cache only when math content or
+          // container visibility changed so just-settled replies upgrade.
+          scan(settleTargets, false, { rawForce: forceRaw });
         }, SETTLE_SCAN_DELAY_MS);
       }
     }, SCAN_DELAY_MS);
   }
 
   const observer = new MutationObserver((mutations) => {
-    const urlChanged = handleUrlChangeIfNeeded();
-    let anyAccepted = false;
-    mutations.forEach((mutation) => {
-      if (handleMutation(mutation)) anyAccepted = true;
-    });
-    if (!urlChanged && !anyAccepted) return;
+    if (!processMutationRecords(mutations)) return;
 
-    clearTimeout(settleTimer);
-    settleTimer = null;
+    clearSettleTimer();
     scheduleDebouncedScan();
   });
 
@@ -988,8 +945,7 @@
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('popstate', () => {
       if (handleUrlChangeIfNeeded()) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
+        clearSettleTimer();
         scheduleDebouncedScan();
       }
     });

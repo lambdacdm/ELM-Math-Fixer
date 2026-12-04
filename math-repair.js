@@ -26,12 +26,18 @@
   const CORE = globalThis.ELMMathFixerCore;
   if (!CORE) throw new Error('ELM Math Fixer core failed to load.');
   const {
+    CONTAINER_SELECTOR,
+    FULL_EXCLUDE_SELECTOR,
+    MATH_SEGMENT_PATTERN_SOURCE,
+    getTextExcluding,
+    parseDelimitedMath,
+    isBenignKatexError,
+    renderMathInto,
     normalizePairedEscapedSetBraces,
     normalizeEscapedLatexText,
     normalizeCodeBlockLatexLayer,
     unwrapEscapedLatexLayer,
     normalizeMathDelimiterWhitespace,
-    protectMathBoundaryWhitespace,
     isEscapedAt,
     isSafeMixedTextMath
   } = CORE;
@@ -45,15 +51,8 @@
   const crossingEmphasisOriginals = new WeakMap();
 
   function isDelimitedMathText(text) {
-    return (
-      /^\$\$[\s\S]+\$\$$/.test(text) ||
-      /^\$(?!\$)[^$\r\n]+\$$/.test(text) ||
-      /^\\\[[\s\S]+\\\]$/.test(text) ||
-      /^\\\([\s\S]+\\\)$/.test(text)
-    );
+    return Boolean(parseDelimitedMath(text));
   }
-
-  const FULL_EXCLUDE_SELECTOR = '.elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc';
 
   function getCodeWrappedMathText(code) {
     if (
@@ -182,7 +181,7 @@
       }
     });
 
-    rescueEmphasisSplitMathRuns(el, runs);
+    rescueEmphasisSplitMathRuns(runs);
 
     if (unwrappedEntries.length > 0) {
       const existing = crossingEmphasisOriginals.get(el) || [];
@@ -219,15 +218,23 @@
     return range.toString().length;
   }
 
+  function collectTextNodes(root, filterFn = null) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let tn;
+    while ((tn = walker.nextNode())) {
+      if (!filterFn || filterFn(tn)) nodes.push(tn);
+    }
+    return nodes;
+  }
+
   function extractMaskedSelectorText(root, selector) {
     if (!selector || !root.querySelector?.(selector)) return root.textContent || '';
     const masked = root.cloneNode(true);
     masked.querySelectorAll(selector).forEach((el) => {
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let tn;
-      while ((tn = walker.nextNode())) {
+      collectTextNodes(el).forEach((tn) => {
         tn.nodeValue = ' '.repeat((tn.nodeValue || '').length);
-      }
+      });
     });
     return masked.textContent || '';
   }
@@ -292,7 +299,7 @@
       );
       if (cloneTopEms.length !== topEms.length) return false;
 
-      crossingIndices.forEach((index) => unwrapCrossingEmphasis(cloneTopEms[index]));
+      crossingIndices.forEach((index) => unwrapSpanningEmphasis(cloneTopEms[index], true, true));
       spanningItems.forEach(({ index, startInBody, endInBody }) => {
         unwrapSpanningEmphasis(cloneTopEms[index], startInBody, endInBody, braceRestore);
       });
@@ -303,7 +310,7 @@
       }
 
       const unwrapped = [];
-      crossingIndices.forEach((index) => unwrapCrossingEmphasis(topEms[index], unwrapped));
+      crossingIndices.forEach((index) => unwrapSpanningEmphasis(topEms[index], true, true, false, unwrapped));
       spanningItems.forEach(({ index, startInBody, endInBody }) => {
         unwrapSpanningEmphasis(topEms[index], startInBody, endInBody, braceRestore, unwrapped);
       });
@@ -314,17 +321,6 @@
     if (applied) return applied;
     if (spanningItems.length > 0) return tryApply(true) || [];
     return [];
-  }
-
-  function unwrapCrossingEmphasis(em, record = null) {
-    const shell = record ? em.cloneNode(false) : null;
-    const lead = document.createTextNode('_');
-    const trail = document.createTextNode('_');
-    const children = Array.from(em.childNodes);
-    em.before(lead);
-    em.after(trail);
-    em.replaceWith(...children);
-    if (record) record.push({ shell, lead, trail, firstInner: children[0] || null, lastInner: children[children.length - 1] || null });
   }
 
   function unwrapSpanningEmphasis(em, leading, trailing, braceRestore = false, record = null) {
@@ -365,7 +361,7 @@
   // its original markers (strictly inside the math range), and rescue the
   // group as one formula when the reconstructed text validates while no
   // individual member run did.
-  function rescueEmphasisSplitMathRuns(el, runs) {
+  function rescueEmphasisSplitMathRuns(runs) {
     const bridgeAnchor = (node) => {
       if (!node || node.nodeType !== Node.TEXT_NODE) return null;
       let anchor = node;
@@ -420,13 +416,11 @@
       });
       const rawText = group.runs.map((run) => run.text).join('');
       const awareFragment = getMathAwareClone(fragment);
-      const textWalker = document.createTreeWalker(awareFragment, NodeFilter.SHOW_TEXT);
-      let textNode;
-      while ((textNode = textWalker.nextNode())) {
+      collectTextNodes(awareFragment).forEach((textNode) => {
         if (!textNode.parentElement?.closest('code, pre') && textNode.nodeValue && textNode.nodeValue.includes('\n')) {
           textNode.nodeValue = flattenSplitInlineMath(textNode.nodeValue);
         }
-      }
+      });
       const groupText = awareFragment.textContent || '';
       if (groupText === rawText) return;
       if (!isSafeMixedTextMath(groupText, { allowUndefinedCommands: true })) return;
@@ -656,19 +650,10 @@
       const enclosedMath = enclosedTokens.filter((token) => token.type === 'math');
       const reconstructed = virtualText.slice(start.position, end.position + 1);
       const dollarCount = countUnescapedDollars(reconstructed);
-      const inspectionRange = document.createRange();
-      inspectionRange.setStart(start.token.node, start.offset);
-      inspectionRange.setEnd(end.token.node, end.offset + 1);
-      const crossesRestrictedMarkup = Boolean(
-        inspectionRange.cloneContents().querySelector?.('a, code, pre, img, button')
-      );
 
       if (
         enclosedMath.length === 0 ||
         enclosedTokens.some((token) => token.restricted) ||
-        start.token.restricted ||
-        end.token.restricted ||
-        crossesRestrictedMarkup ||
         reconstructed.length > MAX_MISPAIRED_NATIVE_LENGTH ||
         reconstructed.includes('$$') ||
         dollarCount < 4 ||
@@ -676,6 +661,13 @@
         hasProseLikeInlineMath(reconstructed) ||
         !isSafeMixedTextMath(reconstructed, { allowUndefinedCommands: true })
       ) {
+        continue;
+      }
+
+      const inspectionRange = document.createRange();
+      inspectionRange.setStart(start.token.node, start.offset);
+      inspectionRange.setEnd(end.token.node, end.offset + 1);
+      if (inspectionRange.cloneContents().querySelector?.('a, code, pre, img, button')) {
         continue;
       }
 
@@ -799,18 +791,24 @@
   }
 
   function getMathBodyRanges(text) {
+    const twoCharDelims = [['$$', '$$'], ['\\[', '\\]'], ['\\(', '\\)']];
     const ranges = [];
     for (let i = 0; i < text.length;) {
-      if (text.startsWith('$$', i) && !isEscapedAt(text, i)) {
-        const close = findUnescapedDelimiter(text, '$$', i + 2);
-        if (close !== -1) {
-          ranges.push({ start: i + 2, end: close });
-          i = close + 2;
-          continue;
+      let handled = false;
+      for (const [openDelim, closeDelim] of twoCharDelims) {
+        if (text.startsWith(openDelim, i) && !isEscapedAt(text, i)) {
+          const close = findUnescapedDelimiter(text, closeDelim, i + 2);
+          if (close !== -1) {
+            ranges.push({ start: i + 2, end: close });
+            i = close + 2;
+          } else {
+            i += 2;
+          }
+          handled = true;
+          break;
         }
-        i += 2;
-        continue;
       }
+      if (handled) continue;
       if (text[i] === '$' && !isEscapedAt(text, i)) {
         let close = -1;
         for (let j = i + 1; j < text.length; j++) {
@@ -829,26 +827,6 @@
         i++;
         continue;
       }
-      if (text.startsWith('\\[', i) && !isEscapedAt(text, i)) {
-        const close = findUnescapedDelimiter(text, '\\]', i + 2);
-        if (close !== -1) {
-          ranges.push({ start: i + 2, end: close });
-          i = close + 2;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      if (text.startsWith('\\(', i) && !isEscapedAt(text, i)) {
-        const close = findUnescapedDelimiter(text, '\\)', i + 2);
-        if (close !== -1) {
-          ranges.push({ start: i + 2, end: close });
-          i = close + 2;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
       i++;
     }
     return ranges;
@@ -861,16 +839,7 @@
   // text unwrapping so Markdown-damaged math (notably inside pmatrix cells) can
   // still render.
   function extractMaskedCodeCloneText(root) {
-    if (!root.querySelector?.('code, pre')) return root.textContent || '';
-    const masked = root.cloneNode(true);
-    masked.querySelectorAll('code, pre').forEach((codeEl) => {
-      const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT);
-      let tn;
-      while ((tn = walker.nextNode())) {
-        tn.nodeValue = ' '.repeat((tn.nodeValue || '').length);
-      }
-    });
-    return masked.textContent || '';
+    return extractMaskedSelectorText(root, 'code, pre');
   }
 
   function getMathAwareClone(el, assumeMath = false) {
@@ -926,24 +895,18 @@
       node.replaceWith(frag);
     };
 
-    const candidateSets = [['_', '__'], ['*', '**'], ['', '']];
-    for (const [emMarker, strongMarker] of candidateSets) {
+    const tryEmphasisTrial = (resolveNodeReplacement) => {
       const trial = clone.cloneNode(true);
       const trialNodes = Array.from(trial.querySelectorAll('em, i, strong, b')).filter(
         (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
       );
       trialNodes.forEach((node, idx) => {
         const pn = positionedNodes[idx];
-        const isMathNode = pn && mathNodes.some((mn) => mn.node === pn.node);
-        if (!isMathNode) return;
-        const isStrong = node.matches('strong, b');
-        const marker = isStrong ? strongMarker : emMarker;
-        const startInBody = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
-        const endInBody = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
-        const leading = startInBody ? marker : '';
-        const trailing = endInBody ? marker : '';
-        const preserveChildren = !containedNodes.some((cn) => cn.node === pn.node);
-        replaceMathEmNode(node, leading, trailing, preserveChildren);
+        if (!pn) return;
+        const replacement = resolveNodeReplacement(node, pn);
+        if (replacement) {
+          replaceMathEmNode(node, replacement.leading, replacement.trailing, replacement.preserveChildren);
+        }
       });
       trial.normalize();
       let validationText = normalizeMathDelimiterWhitespace(extractMaskedCodeCloneText(trial));
@@ -954,9 +917,23 @@
         else if (open && !close) validationText = validationText + '$$';
         else if (!open && !close) validationText = '$$' + validationText + '$$';
       }
-      if (isSafeMixedTextMath(validationText, { allowUndefinedCommands: true })) {
-        return trial;
-      }
+      return isSafeMixedTextMath(validationText, { allowUndefinedCommands: true }) ? trial : null;
+    };
+
+    const candidateSets = [['_', '__'], ['*', '**'], ['', '']];
+    for (const [emMarker, strongMarker] of candidateSets) {
+      const trial = tryEmphasisTrial((node, pn) => {
+        if (!mathNodes.some((mn) => mn.node === pn.node)) return null;
+        const marker = node.matches('strong, b') ? strongMarker : emMarker;
+        const startInBody = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
+        const endInBody = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
+        return {
+          leading: startInBody ? marker : '',
+          trailing: endInBody ? marker : '',
+          preserveChildren: !containedNodes.some((cn) => cn.node === pn.node)
+        };
+      });
+      if (trial) return trial;
     }
 
     // Additional trial for spanning nodes: Markdown can eat the closing `}` of
@@ -964,42 +941,19 @@
     // `\operatorname{per<em>{p,v}...`. Inserting `_` alone gives unbalanced
     // braces. Try `}` + marker to restore `\operatorname{per}_{p,v}...`.
     if (spanningNodes.length > 0) {
-      const trial = clone.cloneNode(true);
-      const trialNodes = Array.from(trial.querySelectorAll('em, i, strong, b')).filter(
-        (node) => !node.closest('code, pre') && !node.parentElement?.closest('em, i, strong, b')
-      );
-      trialNodes.forEach((node, idx) => {
-        const pn = positionedNodes[idx];
-        const isSpanning = pn && spanningNodes.some((mn) => mn.node === pn.node);
-        if (!isSpanning) {
-          const isMath = pn && mathNodes.some((mn) => mn.node === pn.node);
-          if (!isMath) return;
-          const m = node.matches('strong, b') ? '__' : '_';
-          const sIn = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
-          const eIn = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
-          const preserveChildren = !containedNodes.some((cn) => cn.node === pn.node);
-          replaceMathEmNode(node, sIn ? m : '', eIn ? m : '', preserveChildren);
-          return;
-        }
+      const trial = tryEmphasisTrial((node, pn) => {
+        const isSpanning = spanningNodes.some((mn) => mn.node === pn.node);
+        if (!isSpanning && !mathNodes.some((mn) => mn.node === pn.node)) return null;
         const marker = node.matches('strong, b') ? '__' : '_';
         const startInBody = mathRanges.some((r) => pn.start >= r.start && pn.start < r.end);
         const endInBody = mathRanges.some((r) => pn.end > r.start && pn.end <= r.end);
-        const leading = startInBody ? `}${marker}` : '';
-        const trailing = endInBody ? marker : '';
-        replaceMathEmNode(node, leading, trailing, true);
+        return {
+          leading: startInBody ? (isSpanning ? `}${marker}` : marker) : '',
+          trailing: endInBody ? marker : '',
+          preserveChildren: isSpanning || !containedNodes.some((cn) => cn.node === pn.node)
+        };
       });
-      trial.normalize();
-      let validationText = normalizeMathDelimiterWhitespace(extractMaskedCodeCloneText(trial));
-      if (assumeMath) {
-        const open = validationText.startsWith('$$');
-        const close = validationText.endsWith('$$');
-        if (!open && close) validationText = '$$' + validationText;
-        else if (open && !close) validationText = validationText + '$$';
-        else if (!open && !close) validationText = '$$' + validationText + '$$';
-      }
-      if (isSafeMixedTextMath(validationText, { allowUndefinedCommands: true })) {
-        return trial;
-      }
+      if (trial) return trial;
     }
 
     // All marker candidates failed validation; use the default reconstruction
@@ -1120,17 +1074,32 @@
     return out;
   }
 
+  function buildSetextRepairedText(nodes, textFragments, checkFragments = textFragments) {
+    let text = '';
+    const effectiveOperators = [];
+    nodes.forEach((item, index) => {
+      text += textFragments[index];
+      const operator = SETEXT_OPERATOR_BY_TAG[item.tagName];
+      const hasLaterMathFragment = checkFragments.slice(index + 1).some(Boolean);
+      if (operator && hasLaterMathFragment) {
+        text += `\n${operator}\n`;
+        effectiveOperators.push(operator);
+      } else if (index < nodes.length - 1) {
+        text += '\n';
+      }
+    });
+    let reason = 'setext-operators';
+    if (effectiveOperators.length === 1 && effectiveOperators[0] === '=') reason = 'setext-equals';
+    if (effectiveOperators.length === 1 && effectiveOperators[0] === '-') reason = 'setext-minus';
+    return { text, reason };
+  }
+
   // Markdown consumes standalone "=" and "-" lines as Setext heading markers.
   // Infer them only inside one structurally continuous split display formula.
   function inferSetextOperatorRepair(group) {
     if (group.length < 2 || group[group.length - 1].tagName !== 'P') return null;
     if (!['H1', 'H2'].includes(group[0].tagName)) return null;
     if (group.some((node) => !['H1', 'H2', 'P'].includes(node.tagName))) return null;
-
-    const operators = group
-      .map((node) => SETEXT_OPERATOR_BY_TAG[node.tagName])
-      .filter(Boolean);
-    if (operators.length === 0) return null;
 
     for (let i = 1; i < group.length; i++) {
       if (
@@ -1167,25 +1136,8 @@
       return null;
     }
 
-    let repairedText = '';
-    const effectiveOperators = [];
-    group.forEach((node, index) => {
-      repairedText += fragments[index];
-      const operator = SETEXT_OPERATOR_BY_TAG[node.tagName];
-      const hasLaterMathFragment = mathFragments.slice(index + 1).some(Boolean);
-      if (operator && hasLaterMathFragment) {
-        repairedText += `\n${operator}\n`;
-        effectiveOperators.push(operator);
-      } else if (index < group.length - 1) {
-        repairedText += '\n';
-      }
-    });
-
+    const { text: repairedText, reason } = buildSetextRepairedText(group, fragments, mathFragments);
     if (!isSafeMixedTextMath(repairedText, { allowUndefinedCommands: true })) return null;
-
-    let reason = 'setext-operators';
-    if (effectiveOperators.length === 1 && effectiveOperators[0] === '=') reason = 'setext-equals';
-    if (effectiveOperators.length === 1 && effectiveOperators[0] === '-') reason = 'setext-minus';
     return { text: repairedText, reason };
   }
 
@@ -1245,144 +1197,24 @@
       return null;
     }
 
-    let repairedText = '';
-    const effectiveOperators = [];
-    group.forEach((item, index) => {
-      repairedText += bodyFragments[index];
-      const operator = SETEXT_OPERATOR_BY_TAG[item.tagName];
-      const hasLaterMathFragment = bodyFragments.slice(index + 1).some(Boolean);
-      if (operator && hasLaterMathFragment) {
-        repairedText += `\n${operator}\n`;
-        effectiveOperators.push(operator);
-      } else if (index < group.length - 1) {
-        repairedText += '\n';
-      }
-    });
-
-    repairedText = `\\[ ${repairedText} \\]`;
+    const built = buildSetextRepairedText(group, bodyFragments);
+    const repairedText = `\\[ ${built.text} \\]`;
     if (!isSafeMixedTextMath(repairedText, { allowUndefinedCommands: true })) return null;
 
-    let reason = 'setext-operators';
-    if (effectiveOperators.length === 1 && effectiveOperators[0] === '=') reason = 'setext-equals';
-    if (effectiveOperators.length === 1 && effectiveOperators[0] === '-') reason = 'setext-minus';
-    return finalizeSplitMathRescue(group, separatorMarkers, repairedText, { text: repairedText, reason })
+    return finalizeSplitMathRescue(group, separatorMarkers, repairedText, { text: repairedText, reason: built.reason })
       ? group
       : null;
   }
 
-  const EATEN_BRACKET_DELIMITER_COMMANDS = [
-    'left', 'right', 'big', 'Big', 'bigl', 'bigr', 'Bigl', 'Bigr',
-    'biggl', 'biggr', 'Biggl', 'Biggr'
-  ];
-  const EATEN_BRACKET_ARGUMENT_COMMANDS = {
-    frac: 2,
-    dfrac: 2,
-    tfrac: 2,
-    cfrac: 2,
-    binom: 2,
-    dbinom: 2,
-    tbinom: 2,
-    sqrt: 1,
-    mathbb: 1,
-    mathrm: 1,
-    mathbf: 1,
-    mathcal: 1,
-    mathfrak: 1,
-    mathscr: 1,
-    mathsf: 1,
-    mathtt: 1,
-    mathit: 1,
-    boldsymbol: 1,
-    bm: 1,
-    hat: 1,
-    widehat: 1,
-    bar: 1,
-    overline: 1,
-    underline: 1,
-    vec: 1,
-    tilde: 1,
-    widetilde: 1,
-    check: 1,
-    acute: 1,
-    grave: 1,
-    breve: 1,
-    dot: 1,
-    ddot: 1,
-    dddot: 1,
-    mathring: 1,
-    overrightarrow: 1,
-    overleftarrow: 1,
-    overleftrightarrow: 1,
-    underrightarrow: 1,
-    underleftarrow: 1,
-    boxed: 1,
-    cancel: 1,
-    bcancel: 1,
-    xcancel: 1,
-    sout: 1,
-    text: 1,
-    textrm: 1,
-    textsf: 1,
-    texttt: 1,
-    textbf: 1,
-    textit: 1,
-    textnormal: 1,
-    textsc: 1,
-    emph: 1,
-    mbox: 1,
-    makebox: 1,
-    overset: 2,
-    underset: 2,
-    stackrel: 2,
-    substack: 1,
-    pmod: 1,
-    pod: 1,
-    operatorname: 1,
-    mathclap: 1,
-    mathllap: 1,
-    mathrlap: 1,
-    smash: 1,
-    xrightarrow: 1,
-    xleftarrow: 1,
-    xRightarrow: 1,
-    xLeftarrow: 1,
-    xleftrightarrow: 1,
-    xLeftrightarrow: 1,
-    xhookleftarrow: 1,
-    xhookrightarrow: 1,
-    xmapsto: 1,
-    xlongequal: 1,
-    xtwoheadleftarrow: 1,
-    xtwoheadrightarrow: 1,
-    mathord: 1,
-    mathbin: 1,
-    mathrel: 1,
-    mathopen: 1,
-    mathclose: 1,
-    mathpunct: 1,
-    mathinner: 1,
-    mathop: 1,
-    color: 1,
-    textcolor: 2,
-    colorbox: 2,
-    fcolorbox: 3,
-    href: 2,
-    begin: 1,
-    end: 1,
-    underbrace: 1,
-    overbrace: 1,
-    phantom: 1,
-    hphantom: 1,
-    vphantom: 1,
-    hspace: 1,
-    vspace: 1,
-    mspace: 1,
-    raisebox: 2,
-    newcommand: 2,
-    renewcommand: 2,
-    DeclareMathOperator: 2,
-    genfrac: 6
-  };
+  const EATEN_BRACKET_ARGUMENT_COMMANDS = (() => {
+    const map = Object.create(null);
+    const add = (arity, list) => list.split(' ').forEach((cmd) => { map[cmd] = arity; });
+    add(1, 'sqrt mathbb mathrm mathbf mathcal mathfrak mathscr mathsf mathtt mathit boldsymbol bm hat widehat bar overline underline vec tilde widetilde check acute grave breve dot ddot dddot mathring overrightarrow overleftarrow overleftrightarrow underrightarrow underleftarrow boxed cancel bcancel xcancel sout text textrm textsf texttt textbf textit textnormal textsc emph mbox makebox substack pmod pod operatorname mathclap mathllap mathrlap smash xrightarrow xleftarrow xRightarrow xLeftarrow xleftrightarrow xLeftrightarrow xhookleftarrow xhookrightarrow xmapsto xlongequal xtwoheadleftarrow xtwoheadrightarrow mathord mathbin mathrel mathopen mathclose mathpunct mathinner mathop color begin end underbrace overbrace phantom hphantom vphantom hspace vspace mspace');
+    add(2, 'frac dfrac tfrac cfrac binom dbinom tbinom overset underset stackrel textcolor colorbox href raisebox newcommand renewcommand DeclareMathOperator');
+    add(3, 'fcolorbox');
+    add(6, 'genfrac');
+    return map;
+  })();
   function restoreEatenLiteralBraces(text) {
     let result = '';
     const argStack = [0];
@@ -1576,21 +1408,11 @@
       clone.querySelectorAll('br').forEach((br) => br.replaceWith(document.createTextNode('\n')));
     }
 
-    const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-    const textNodes = [];
-    let node;
-
-    while ((node = walker.nextNode())) textNodes.push(node);
-    textNodes.forEach((textNode) => {
+    collectTextNodes(clone).forEach((textNode) => {
       textNode.textContent = normalizeMathDelimiterWhitespace(textNode.textContent || '');
     });
     clone.normalize();
     return clone;
-  }
-
-  function isBenignKatexError(node) {
-    const message = String(node.getAttribute('title') || node.textContent || '');
-    return /Undefined control sequence/.test(message);
   }
 
   function hasBlockingKatexError(root) {
@@ -1608,34 +1430,6 @@
     const katexCount = root.querySelectorAll('.katex').length;
     const errorCount = root.querySelectorAll('.katex-error').length;
     return katexCount === 1 || (katexCount === 0 && errorCount === 1);
-  }
-
-  function renderMathInto(el) {
-    el.normalize();
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    const textNodes = [];
-    let node;
-
-    while ((node = walker.nextNode())) textNodes.push(node);
-    textNodes.forEach((textNode) => {
-      const normalizedText = protectMathBoundaryWhitespace(
-        normalizeEscapedLatexText(textNode.textContent || '')
-      );
-      if (normalizedText !== textNode.textContent) textNode.textContent = normalizedText;
-    });
-
-    const macros = globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
-    renderMathInElement(el, {
-      delimiters: [
-        { left: '$$', right: '$$', display: true },
-        { left: '\\[', right: '\\]', display: true },
-        { left: '\\(', right: '\\)', display: false },
-        { left: '$', right: '$', display: false }
-      ],
-      throwOnError: false,
-      macros: { ...macros },
-      maxExpand: 100
-    });
   }
 
   function restoreSingleLineElement(el, hiddenOriginal, wrapper) {
@@ -1687,7 +1481,7 @@
     for (let depth = 0; host && depth < 5; depth++) {
       if (
         depth === 0 ||
-        host.matches('markdown, .markdown, .markdown-container, .response-ai, .message-content')
+        host.matches(CONTAINER_SELECTOR)
       ) {
         host.classList.add('elm-math-rescued-container');
       }
@@ -1698,7 +1492,7 @@
   let restoreToken = 0;
 
   // Invalidates pending rAF scroll restores (rapid toggle clicks, streaming
-  // mutations). restoreAllRescuedMath already guards its phases with the same
+  // mutations). restoreAllRescuedMath guards its async scroll rAF with this
   // token; toggle-initiated scroll chains check it via content.js local token.
   function cancelPendingRestores() {
     ++restoreToken;
@@ -1709,7 +1503,6 @@
   // after a transition; instead we pin the viewport to a stable content
   // element. TARGET_ELEMENTS are only hidden/revealed by the toggle (never
   // removed), so the anchor's element identity survives both directions.
-  const SCROLL_ANCHOR_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th';
   const SCROLL_ANCHOR_SKIP_SELECTOR =
     '#elm-math-fixer-toggle, #elm-math-fixer-prompt-button, #elm-math-fixer-prompt-panel, #elm-math-fixer-dev-panel, #elm-math-fixer-workspace, .elm-mf-nav-curtain';
   // A scroller within this distance of its maximum counts as pinned to the
@@ -1725,29 +1518,9 @@
   // between the top and that element grows — the exact short-content yank.
   const TOP_PIN_TOLERANCE_PX = 40;
 
-  function isScrollableElement(el) {
-    const style = getComputedStyle(el);
-    if (!['auto', 'scroll', 'overlay'].includes(style.overflowY)) return false;
-    return el.scrollHeight > el.clientHeight + 1;
-  }
-
   function isPotentialScrollableElement(el) {
     const style = getComputedStyle(el);
     return ['auto', 'scroll', 'overlay'].includes(style.overflowY);
-  }
-
-  function collectScrollScrollers(fromElement) {
-    const scrollers = [];
-    let node = fromElement;
-    while (node && node !== document.body) {
-      if (node.nodeType === Node.ELEMENT_NODE && isScrollableElement(node)) {
-        scrollers.unshift(node);
-      }
-      node = node.parentElement;
-    }
-    const scrollingElement = document.scrollingElement;
-    if (scrollingElement) scrollers.unshift(scrollingElement);
-    return scrollers;
   }
 
   function collectPotentialScrollers(fromElement) {
@@ -1767,23 +1540,10 @@
   const ANCHOR_MATH_STRIP_SELECTOR =
     '.katex, .katex-display, .elm-math-hidden-original, .elm-math-full-original, .elm-math-split-original, .elm-math-rescued-code-rendered, .elm-math-local-rendered';
 
-  const INLINE_RAW_MATH_RE = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+  const INLINE_RAW_MATH_RE = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
 
   function extractAnchorProseText(el) {
-    if (!el) return '';
-    let rawText = '';
-    try {
-      if (typeof el.cloneNode === 'function' && typeof el.querySelector === 'function' && el.querySelector(ANCHOR_MATH_STRIP_SELECTOR)) {
-        const clone = el.cloneNode(true);
-        clone.querySelectorAll?.(ANCHOR_MATH_STRIP_SELECTOR).forEach((node) => node.remove());
-        rawText = clone.textContent || '';
-      } else {
-        rawText = el.textContent || '';
-      }
-    } catch {
-      rawText = '';
-    }
-    return rawText
+    return getTextExcluding(el, ANCHOR_MATH_STRIP_SELECTOR, { fallbackOnError: '' })
       .replace(INLINE_RAW_MATH_RE, '')
       .replace(/\s+/g, '');
   }
@@ -1839,7 +1599,7 @@
 
   function getVisibleContainerAnchors(root) {
     if (!root?.querySelectorAll) return [];
-    return Array.from(root.querySelectorAll(SCROLL_ANCHOR_SELECTOR)).filter(
+    return Array.from(root.querySelectorAll(TARGET_ELEMENTS)).filter(
       (el) =>
         el.isConnected &&
         el.getBoundingClientRect().height > 0 &&
@@ -1871,16 +1631,16 @@
         const base = block ? (block.previousElementSibling || block.nextElementSibling) : hit;
         if (!base) continue;
         let cand = null;
-        if (base.matches?.(SCROLL_ANCHOR_SELECTOR) && base.getBoundingClientRect().height > 0) {
+        if (base.matches?.(TARGET_ELEMENTS) && base.getBoundingClientRect().height > 0) {
           cand = base;
         } else {
-          cand = base.closest(SCROLL_ANCHOR_SELECTOR);
+          cand = base.closest(TARGET_ELEMENTS);
           if (cand && cand.getBoundingClientRect().height === 0) cand = null;
         }
         if (!cand || cand.getBoundingClientRect().height === 0) {
           let sib = base.nextElementSibling;
           for (let k = 0; k < 3 && sib; k++, sib = sib.nextElementSibling) {
-            if (sib.matches(SCROLL_ANCHOR_SELECTOR) && sib.getBoundingClientRect().height > 0) { cand = sib; break; }
+            if (sib.matches(TARGET_ELEMENTS) && sib.getBoundingClientRect().height > 0) { cand = sib; break; }
           }
           if (!cand || cand.getBoundingClientRect().height === 0) continue;
         }
@@ -1893,7 +1653,7 @@
     if (!anchor) {
       const cx = centerX, cy = centerY;
       let best = null, bestDist = Infinity;
-      document.querySelectorAll(SCROLL_ANCHOR_SELECTOR).forEach((el) => {
+      document.querySelectorAll(TARGET_ELEMENTS).forEach((el) => {
         if (!el.isConnected || el.getBoundingClientRect().height === 0) return;
         if (el.closest(SCROLL_ANCHOR_SKIP_SELECTOR) || el.closest('.elm-math-split-original')) return;
         const r = el.getBoundingClientRect();
@@ -1911,7 +1671,7 @@
     const anchorParent = anchor.parentElement;
     if (anchorParent) {
       const visibleSiblings = Array.from(anchorParent.children).filter(
-        (sib) => sib.matches?.(SCROLL_ANCHOR_SELECTOR) &&
+        (sib) => sib.matches?.(TARGET_ELEMENTS) &&
           sib.getBoundingClientRect().height > 0 &&
           !sib.closest('.elm-math-split-original')
       );
@@ -1920,9 +1680,9 @@
       }
     }
 
+    const anchorRect = anchor.getBoundingClientRect();
     const scrollers = collectPotentialScrollers(anchor)
       .map((el) => {
-        const anchorRect = anchor.getBoundingClientRect();
         const scrollerTop = getScrollerViewportTop(el);
         const max = el.scrollHeight - el.clientHeight;
         return {
@@ -1933,7 +1693,7 @@
           pinnedToTop: el.scrollTop <= TOP_PIN_TOLERANCE_PX
         };
       });
-    const anchorContainer = anchor.closest?.('markdown, .markdown, .markdown-container, .response-ai, .message-content') || null;
+    const anchorContainer = anchor.closest?.(CONTAINER_SELECTOR) || null;
     const anchorText = (anchor.textContent || '').replace(/\s+/g, '').slice(0, 32);
     const anchorProse = extractAnchorProseText(anchor).slice(0, 64);
     let anchorIndex = -1;
@@ -2043,7 +1803,7 @@
       }
       if (!found && fullHolder && fullHolder.nextElementSibling?.getBoundingClientRect().height > 0) {
         const next = fullHolder.nextElementSibling;
-        if (next.matches?.(SCROLL_ANCHOR_SELECTOR)) found = next;
+        if (next.matches?.(TARGET_ELEMENTS)) found = next;
         else found = getVisibleContainerAnchors(next)[0] || next;
       }
       if (!found) {
@@ -2051,12 +1811,18 @@
         for (let step = 0; step < 24 && cursor; step++) {
           const inHiddenOriginal = Boolean(cursor.closest?.('.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original'));
           if (cursor !== anchor && cursor.isConnected && !inHiddenOriginal &&
-              cursor.getBoundingClientRect().height > 0 &&
-              (cursor.matches(SCROLL_ANCHOR_SELECTOR) || getVisibleContainerAnchors(cursor).length > 0)) {
-            found = cursor.matches(SCROLL_ANCHOR_SELECTOR) ? cursor : getVisibleContainerAnchors(cursor)[0];
-            break;
+              cursor.getBoundingClientRect().height > 0) {
+            if (cursor.matches(TARGET_ELEMENTS)) {
+              found = cursor;
+              break;
+            }
+            const cursorAnchors = getVisibleContainerAnchors(cursor);
+            if (cursorAnchors.length > 0) {
+              found = cursorAnchors[0];
+              break;
+            }
           }
-          cursor = cursor.nextElementSibling || (cursor.parentElement && cursor.parentElement.closest(SCROLL_ANCHOR_SELECTOR));
+          cursor = cursor.nextElementSibling || (cursor.parentElement && cursor.parentElement.closest(TARGET_ELEMENTS));
         }
       }
       if (found) anchor = found;
@@ -2068,31 +1834,10 @@
       (useSubProseRect ? findProseStartRect(anchor, saved.anchorProse)?.top : null) ??
       anchor.getBoundingClientRect().top;
 
-    // Union saved + fresh potential scrollers so a container that became
-    // scrollable after the transition is still corrected.
-    const freshScrollers = collectPotentialScrollers(anchor);
-    const seen = new Set(saved.scrollers.map((s) => s.el));
-    const unionScrollers = [...saved.scrollers];
-    for (const el of freshScrollers) {
-      if (!seen.has(el)) {
-        const anchorTop = getAnchorTop();
-        const scrollerTop = getScrollerViewportTop(el);
-        // Fresh scroller had no saved offset; extrapolate from document root delta
-        const rootDelta = (() => {
-          const rootSaved = saved.scrollers.find((s) => s.el === document.scrollingElement);
-          const rootFresh = freshScrollers.find((s) => s.el === document.scrollingElement);
-          // Not needed for now; use current offset as base (delta 0 => no correction if fresh)
-          return 0;
-        })();
-        unionScrollers.push({ el, anchorOffset: anchorTop - scrollerTop - rootDelta, scrollTop: el.scrollTop });
-      }
-    }
-
-    for (const savedScroller of unionScrollers) {
-      const el = savedScroller.el;
+    for (const savedEntry of saved.scrollers) {
+      const el = savedEntry.el;
       if (!el.isConnected) continue;
-      const savedEntry = saved.scrollers.find((s) => s.el === el);
-      if (savedEntry?.pinnedToTop) {
+      if (savedEntry.pinnedToTop) {
         // Nothing above the viewport can have meaningfully shifted (at most a
         // tolerance worth of content sits above); keep the top stable instead
         // of chasing a center anchor that growth below has pushed down.
@@ -2101,7 +1846,7 @@
         if (Math.abs(el.scrollTop - target) >= 1) el.scrollTop = target;
         continue;
       }
-      if (savedEntry?.pinnedToBottom) {
+      if (savedEntry.pinnedToBottom) {
         const max = el.scrollHeight - el.clientHeight;
         const target = Math.max(0, max);
         if (Math.abs(el.scrollTop - target) >= 1) el.scrollTop = target;
@@ -2111,9 +1856,7 @@
       const anchorTop = getAnchorTop();
       const scrollerTop = getScrollerViewportTop(el);
       const currentOffset = anchorTop - scrollerTop;
-      // Use saved offset if available, otherwise treat as 0 delta (fresh scroller)
-      const savedOffset = savedEntry ? savedEntry.anchorOffset : currentOffset;
-      const delta = currentOffset - savedOffset;
+      const delta = currentOffset - savedEntry.anchorOffset;
       if (Math.abs(delta) < 1) continue;
       const max = el.scrollHeight - el.clientHeight;
       // Adjust from the CURRENT scrollTop: the browser may have auto-clamped
@@ -2148,22 +1891,21 @@
     }
   }
 
-  // Scoped variant of restoreAllRescuedMath for one container (no scroll
-  // handling, synchronous). Used by the full/raw-anchored pipeline to rebuild
-  // from a clean DOM base before raw-anchored replacement.
-  function restoreContainerRescuedMath(container) {
-    if (!container?.isConnected && container !== document) return;
-    const root = container === document ? document : container;
+  function restoreRescuedMathInRoot(root, checkElementInRoot) {
+    const boundaryParents = new Set();
+    // Phase 1: local chain + native brace repair
     root.querySelectorAll('.elm-math-local-chain, .elm-math-native-brace-repair').forEach((el) => {
       if (el.classList.contains('elm-math-local-chain')) restoreLocalMathChain(el);
       else restoreNativeBraceRepair(el);
     });
+    // Phase 2: hidden original unwrap
     root.querySelectorAll('.elm-math-hidden-original').forEach((hiddenOriginal) => {
       const el = hiddenOriginal.parentElement;
-      if (!el || !root.contains(el)) return;
+      if (!el || (checkElementInRoot && !root.contains(el))) return;
       const wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
       restoreSingleLineElement(el, hiddenOriginal, wrapper);
     });
+    // Phase 3: rescued code + rescued text + boundary space + unescaped code
     root.querySelectorAll('.elm-math-code-unescaped').forEach((el) => {
       if ('elmMathOriginalText' in el.dataset) {
         el.textContent = el.dataset.elmMathOriginalText;
@@ -2194,7 +1936,9 @@
           host.replaceWith(document.createTextNode(host.dataset.rawText || ''));
         }
       } else {
+        const parent = host.parentNode;
         host.replaceWith(document.createTextNode(host.dataset.originalWhitespace || ' '));
+        if (root === document && parent) boundaryParents.add(parent);
       }
     });
     root.querySelectorAll('.elm-math-crossing-normalized').forEach((el) => {
@@ -2202,6 +1946,12 @@
       crossingEmphasisOriginals.delete(el);
       el.classList.remove('elm-math-crossing-normalized');
     });
+    if (root === document) {
+      boundaryParents.forEach((parent) => {
+        if (parent.isConnected) parent.normalize();
+      });
+    }
+    // Phase 4: rescued block + split original + container class
     root.querySelectorAll('.elm-math-rescued-block, .elm-math-split-original').forEach((el) => {
       if (el.classList.contains('elm-math-rescued-block')) el.remove();
       else restoreSplitOriginal(el);
@@ -2219,113 +1969,34 @@
     } else {
       root.querySelectorAll('.elm-math-rescued-container').forEach((el) => el.classList.remove('elm-math-rescued-container'));
     }
-    root.normalize?.();
+  }
+
+  // Scoped variant of restoreAllRescuedMath for one container (no scroll
+  // handling, synchronous). Used by the full/raw-anchored pipeline to rebuild
+  // from a clean DOM base before raw-anchored replacement.
+  function restoreContainerRescuedMath(container) {
+    if (!container?.isConnected && container !== document) return;
+    const root = container === document ? document : container;
+    restoreRescuedMathInRoot(root, true);
+    if (root !== document) root.normalize?.();
   }
 
   function restoreAllRescuedMath(options = {}) {
     const token = ++restoreToken;
     const savedScroll = options.savedScroll || (options.preserveScroll ? captureScrollAnchor() : null);
 
-    const phases = [
-      // Phase 1: local chain + native brace repair
-      () => {
-        document.querySelectorAll('.elm-math-local-chain, .elm-math-native-brace-repair').forEach((el) => {
-          if (el.classList.contains('elm-math-local-chain')) restoreLocalMathChain(el);
-          else restoreNativeBraceRepair(el);
-        });
-      },
-      // Phase 2: hidden original unwrap
-      () => {
-        document.querySelectorAll('.elm-math-hidden-original').forEach((hiddenOriginal) => {
-          const el = hiddenOriginal.parentElement;
-          if (!el) return;
-          const wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
-          restoreSingleLineElement(el, hiddenOriginal, wrapper);
-        });
-      },
-      // Phase 3: rescued code + rescued text + boundary space + unescaped code
-      () => {
-        document.querySelectorAll('.elm-math-code-unescaped').forEach((el) => {
-          if ('elmMathOriginalText' in el.dataset) {
-            el.textContent = el.dataset.elmMathOriginalText;
-            delete el.dataset.elmMathOriginalText;
-          }
-          delete el.dataset.elmMathRepairedText;
-          el.classList.remove('elm-math-code-unescaped');
-        });
-        const boundaryParents = new Set();
-        document.querySelectorAll('.elm-math-rescued-code, .elm-math-rescued-text, .elm-math-boundary-space').forEach((host) => {
-          if (host.classList.contains('elm-math-rescued-code')) {
-            const original = host.querySelector(':scope > code.elm-math-code-original');
-            if (original) {
-              original.style.display = original.dataset.elmMathOriginalDisplay || '';
-              delete original.dataset.elmMathOriginalDisplay;
-              original.classList.remove('elm-math-code-original');
-              host.replaceWith(original);
-              return;
-            }
-            const fallback = document.createElement('code');
-            fallback.textContent = host.dataset.rawText || '';
-            host.replaceWith(fallback);
-          } else if (host.classList.contains('elm-math-rescued-text')) {
-            const savedFrag = rescuedEmphasisOriginals.get(host);
-            if (savedFrag) {
-              host.replaceWith(savedFrag);
-              rescuedEmphasisOriginals.delete(host);
-            } else {
-              host.replaceWith(document.createTextNode(host.dataset.rawText || ''));
-            }
-          } else {
-            const parent = host.parentNode;
-            host.replaceWith(document.createTextNode(host.dataset.originalWhitespace || ' '));
-            if (parent) boundaryParents.add(parent);
-          }
-        });
-        document.querySelectorAll('.elm-math-crossing-normalized').forEach((el) => {
-          restoreCrossingEntries(el, crossingEmphasisOriginals.get(el));
-          crossingEmphasisOriginals.delete(el);
-          el.classList.remove('elm-math-crossing-normalized');
-        });
-        boundaryParents.forEach((parent) => {
-          if (parent.isConnected) parent.normalize();
-        });
-      },
-      // Phase 4: rescued block + split original + container class
-      () => {
-        document.querySelectorAll('.elm-math-rescued-block, .elm-math-split-original, .elm-math-rescued-container').forEach((el) => {
-          if (el.classList.contains('elm-math-rescued-block')) el.remove();
-          else if (el.classList.contains('elm-math-split-original')) restoreSplitOriginal(el);
-          el.classList.remove('elm-math-rescued-container');
-        });
-      }
-    ];
-
-    function runPhase(i) {
-      if (token !== restoreToken) return;
-      if (i >= phases.length) {
-        if (savedScroll) requestAnimationFrame(() => {
-          if (token !== restoreToken) return;
-          restoreScrollAnchor(savedScroll);
-          options.onComplete?.();
-        });
-        else options.onComplete?.();
-        return;
-      }
-      // Collapse the 4 phases synchronously to avoid 3 intermediate paints;
-      // a single rAF after all phases restores the viewport once.
-      for (let p = i; p < phases.length; p++) {
-        if (token !== restoreToken) return;
-        phases[p]();
-      }
-      if (savedScroll) requestAnimationFrame(() => {
+    // Run all 4 restore phases synchronously to avoid intermediate paints;
+    // a single rAF after all phases restores the viewport once.
+    restoreRescuedMathInRoot(document, false);
+    if (savedScroll) {
+      requestAnimationFrame(() => {
         if (token !== restoreToken) return;
         restoreScrollAnchor(savedScroll);
         options.onComplete?.();
       });
-      else options.onComplete?.();
+    } else {
+      options.onComplete?.();
     }
-
-    runPhase(0);
     // Returned for the toggle's settled second-pass verification (same saved
     // anchor re-applied after fonts/settle scans finish). Ignored by callers
     // that do not need it.
@@ -2380,14 +2051,33 @@
     return Array.from(included).sort((a, b) => a - b).map((i) => allChildren[i]);
   }
 
+  function wrapWithHiddenOriginal(el, mathWrapper, throwOnFail = false, errorLabel = 'failed to render math:') {
+    try {
+      renderMathInto(mathWrapper);
+      if (!hasAcceptableMathResult(mathWrapper)) {
+        if (throwOnFail) throw new Error('inline math did not render cleanly');
+        return false;
+      }
+
+      const newHiddenOriginal = document.createElement('span');
+      newHiddenOriginal.className = 'elm-math-hidden-original';
+      newHiddenOriginal.style.display = 'none';
+      el.dataset.elmMathOriginalDisplay = el.style.display;
+      while (el.firstChild) newHiddenOriginal.appendChild(el.firstChild);
+      el.appendChild(newHiddenOriginal);
+      el.appendChild(mathWrapper);
+      el.style.display = '';
+      return true;
+    } catch (error) {
+      warn(errorLabel, error);
+      return false;
+    }
+  }
+
   function finalizeInlineMath(el) {
     const freshClone = cleanMathClone(getMathAwareClone(el));
     if ((freshClone.textContent || '').includes('\n')) {
-      const textNodes = [];
-      const walker = document.createTreeWalker(freshClone, NodeFilter.SHOW_TEXT);
-      let textNode;
-      while ((textNode = walker.nextNode())) textNodes.push(textNode);
-      textNodes.forEach((node) => {
+      collectTextNodes(freshClone).forEach((node) => {
         node.textContent = flattenSplitInlineMath(node.textContent || '');
       });
     }
@@ -2397,29 +2087,7 @@
     mathWrapper.dataset.rawText = freshText;
     while (freshClone.firstChild) mathWrapper.appendChild(freshClone.firstChild);
 
-    try {
-      renderMathInto(mathWrapper);
-      if (!hasAcceptableMathResult(mathWrapper)) {
-        throw new Error('inline math did not render cleanly');
-      }
-
-      const newHiddenOriginal = document.createElement('span');
-      newHiddenOriginal.className = 'elm-math-hidden-original';
-      newHiddenOriginal.style.display = 'none';
-      el.dataset.elmMathOriginalDisplay = el.style.display;
-
-      while (el.firstChild) {
-        newHiddenOriginal.appendChild(el.firstChild);
-      }
-
-      el.appendChild(newHiddenOriginal);
-      el.appendChild(mathWrapper);
-      el.style.display = '';
-      return true;
-    } catch (error) {
-      warn('failed to render inline math:', error);
-      return false;
-    }
+    return wrapWithHiddenOriginal(el, mathWrapper, true, 'failed to render inline math:');
   }
 
   function reDelimitEatenParenSpans(str, spans) {
@@ -2455,19 +2123,13 @@
     if (hasMath(text)) return false;
 
     const workClone = cleanMathClone(getMathAwareClone(el));
-    const walker = document.createTreeWalker(workClone, NodeFilter.SHOW_TEXT);
-    const textNodes = [];
-    let tNode;
-    while ((tNode = walker.nextNode())) {
-      if (
-        tNode.parentElement?.closest(
+    const textNodes = collectTextNodes(
+      workClone,
+      (tNode) =>
+        !tNode.parentElement?.closest(
           `code, pre, .katex, .elm-math-hidden-original, .elm-math-rescued-block, .elm-math-rescued-code, .elm-math-rescued-wrapper, ${FULL_EXCLUDE_SELECTOR}`
         )
-      ) {
-        continue;
-      }
-      textNodes.push(tNode);
-    }
+    );
 
     const parenStack = [];
     const sameNodeSpans = new Map();
@@ -2512,23 +2174,7 @@
     mathWrapper.dataset.repairReason = 'eaten-inline-parens';
     while (workClone.firstChild) mathWrapper.appendChild(workClone.firstChild);
 
-    try {
-      renderMathInto(mathWrapper);
-      if (!hasAcceptableMathResult(mathWrapper)) return false;
-
-      const newHiddenOriginal = document.createElement('span');
-      newHiddenOriginal.className = 'elm-math-hidden-original';
-      newHiddenOriginal.style.display = 'none';
-      el.dataset.elmMathOriginalDisplay = el.style.display;
-      while (el.firstChild) newHiddenOriginal.appendChild(el.firstChild);
-      el.appendChild(newHiddenOriginal);
-      el.appendChild(mathWrapper);
-      el.style.display = '';
-      return true;
-    } catch (error) {
-      warn('failed to render eaten inline math:', error);
-      return false;
-    }
+    return wrapWithHiddenOriginal(el, mathWrapper, false, 'failed to render eaten inline math:');
   }
 
   function unwrapListTarget(node) {
@@ -2583,22 +2229,23 @@
         continue;
       }
 
+      const runNativeMathPass = (target) => {
+        rescueMispairedNativeInlineMath(target);
+        rescueNativePairedSetBraces(target);
+        protectNativeMathBoundaryWhitespace(target);
+        rescueMixedTextMath(target);
+      };
+
       rescueCodeWrappedMath(el);
 
       if (el.querySelector('.elm-math-local-chain')) {
-        rescueMispairedNativeInlineMath(el);
-        rescueNativePairedSetBraces(el);
-        protectNativeMathBoundaryWhitespace(el);
-        rescueMixedTextMath(el);
+        runNativeMathPass(el);
         i++;
         continue;
       }
 
       if (hasNativeRenderedMath(el)) {
-        rescueMispairedNativeInlineMath(el);
-        rescueNativePairedSetBraces(el);
-        protectNativeMathBoundaryWhitespace(el);
-        rescueMixedTextMath(el);
+        runNativeMathPass(el);
         if (!hasMath(el.textContent || '')) {
           i++;
           continue;
@@ -2618,6 +2265,13 @@
         (node.querySelector?.(RENDERED_EXCLUDE_SELECTOR)
           ? getMathAwareTextExcludingRendered(node, assumeMath)
           : getMathAwareText(node, assumeMath));
+
+      const readHiddenOrUnrendered = (target, assumeMath = false) => {
+        const hidden = target.querySelector(':scope > .elm-math-hidden-original');
+        return hidden
+          ? getMathAwareText(hidden, assumeMath)
+          : readUnrenderedText(target, assumeMath);
+      };
 
       let hiddenOriginal = el.querySelector(':scope > .elm-math-hidden-original');
       let wrapper = el.querySelector(':scope > .elm-math-rescued-wrapper');
@@ -2667,10 +2321,8 @@
         if (hiddenOriginal) {
           restoreSingleLineElement(el, hiddenOriginal, wrapper);
           getMathTextCache.delete(el);
-          text = readUnrenderedText(el, true);
-        } else {
-          text = readUnrenderedText(el, true);
         }
+        text = readUnrenderedText(el, true);
 
         const group = [el];
         const separatorMarkers = [];
@@ -2723,10 +2375,7 @@
             continue;
           }
 
-          const isListWrapper = ['UL', 'OL'].includes(nextEl.tagName) &&
-            nextEl.children.length === 1 &&
-            nextEl.firstElementChild?.tagName === 'LI';
-          const effectiveEl = isListWrapper ? nextEl.firstElementChild : nextEl;
+          const effectiveEl = unwrapListTarget(nextEl);
 
           const nextIndex = children.indexOf(effectiveEl);
           if (nextIndex < 0) break;
@@ -2748,10 +2397,7 @@
             break;
           }
 
-          const nextHidden = effectiveEl.querySelector(':scope > .elm-math-hidden-original');
-          const nextText = nextHidden
-            ? getMathAwareText(nextHidden, true)
-            : readUnrenderedText(effectiveEl, true);
+          const nextText = readHiddenOrUnrendered(effectiveEl, true);
 
           if (combinedText.length + nextText.length + 1 > MAX_SPLIT_MATH_LENGTH) break;
           combinedText += `\n${nextText}`;
@@ -2771,15 +2417,6 @@
         }
 
         if (foundEnd) {
-          combinedText = group
-            .map((node) => {
-              if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
-              const target = unwrapListTarget(node);
-              const hidden = target.querySelector(':scope > .elm-math-hidden-original');
-              if (hidden) return getMathAwareText(hidden, true);
-              return readUnrenderedText(target, true);
-            })
-            .join('\n');
           combinedText = flattenSplitInlineMath(combinedText);
           const hasSetextHeading = group.some((node) => node.tagName === 'H1' || node.tagName === 'H2');
           const setextRepair = inferSetextOperatorRepair(group);

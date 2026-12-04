@@ -38,6 +38,7 @@ globalThis.fetch = async () => ({
   })
 });
 
+require(path.join(__dirname, '..', 'math-core.js'));
 require(path.join(__dirname, '..', 'raw-source.js'));
 const raw = globalThis.ELMMathFixerRaw;
 assert(raw, 'ELMMathFixerRaw did not load');

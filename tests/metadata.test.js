@@ -6,8 +6,8 @@ const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'u
 const manifest = JSON.parse(read('manifest.json'));
 const packageJson = JSON.parse(read('package.json'));
 const katexVersion = require(path.join(root, 'katex', 'katex.min.js')).version;
+const katexCss = read('katex/katex.min.css');
 const readme = read('README.md');
-const content = read('content.js');
 const storeNotes = read('STORE_SUBMISSION.md');
 const releaseNotes = read('RELEASE_NOTES.md');
 
@@ -27,7 +27,26 @@ for (const relativePath of manifest.content_scripts.flatMap((entry) => [...entry
   assert(fs.existsSync(path.join(root, relativePath)), `manifest references missing file: ${relativePath}`);
 }
 
-assert(!content.includes('.__parse'), 'content.js relies on the private KaTeX __parse API');
+for (const iconPath of Object.values(manifest.icons || {})) {
+  assert(fs.existsSync(path.join(root, iconPath)), `manifest references missing icon: ${iconPath}`);
+}
+
+for (const jsPath of manifest.content_scripts.flatMap((entry) => entry.js).filter((p) => !p.startsWith('katex/'))) {
+  assert(!read(jsPath).includes('.__parse'), `${jsPath} relies on the private KaTeX __parse API`);
+}
+
+const fontFaceBlocks = katexCss.match(/@font-face\s*\{[^}]+\}/g) || [];
+assert(fontFaceBlocks.length >= 20, `expected >= 20 @font-face rules in katex.min.css, got ${fontFaceBlocks.length}`);
+const referencedWoff2 = new Set();
+for (const block of fontFaceBlocks) {
+  const firstUrl = block.match(/url\(([^)]+)\)/)?.[1]?.replace(/['"]/g, '');
+  assert(firstUrl && /\.woff2(?:[?#].*)?$/i.test(firstUrl), `expected woff2 first in @font-face src: ${block}`);
+  const cleanRel = path.join('katex', firstUrl.split(/[?#]/)[0]);
+  assert(fs.existsSync(path.join(root, cleanRel)), `katex.min.css references missing font: ${cleanRel}`);
+  referencedWoff2.add(path.basename(cleanRel));
+}
+assert(referencedWoff2.size >= 20, `expected >= 20 distinct woff2 files referenced, got ${referencedWoff2.size}`);
+
 assert(!storeNotes.includes('Keep the ELM prompt from `README.md` enabled'), 'store notes require an optional prompt');
 assert(!storeNotes.includes('ELM-Math-Fixer-v1.0.zip'), 'store notes contain a fixed stale ZIP version');
 

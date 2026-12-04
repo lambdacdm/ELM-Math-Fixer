@@ -32,33 +32,49 @@ if (Test-Path -LiteralPath $OutputPath) {
   Remove-Item -LiteralPath $OutputPath -Force
 }
 
-$runtimeFiles = @(
-  'manifest.json',
-  'settings.js',
-  'math-core.js',
-  'raw-source.js',
-  'math-repair.js',
-  'full-math.js',
-  'full-doc.js',
-  'content.js',
-  'runtime.js',
-  'prompts.js',
-  'ui.css',
-  'README.md',
-  'LICENSE',
-  'THIRD_PARTY_NOTICES.md'
-)
-$runtimeDirectories = @('icons', 'katex')
-$files = [System.Collections.Generic.List[IO.FileInfo]]::new()
-
-foreach ($relativePath in $runtimeFiles) {
-  $file = Get-Item -LiteralPath (Join-Path $root $relativePath)
-  $files.Add($file)
+$relativeSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$relativeList = [System.Collections.Generic.List[string]]::new()
+$addRelative = {
+  param([string]$rel)
+  if (-not $rel) { return }
+  $norm = $rel.Replace('\', '/').TrimStart('/')
+  if ($relativeSet.Add($norm)) {
+    $relativeList.Add($norm)
+  }
 }
 
-foreach ($relativePath in $runtimeDirectories) {
-  Get-ChildItem -LiteralPath (Join-Path $root $relativePath) -Recurse -File |
-    ForEach-Object { $files.Add($_) }
+foreach ($doc in @('manifest.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+  & $addRelative $doc
+}
+
+foreach ($cs in @($manifest.content_scripts)) {
+  foreach ($jsPath in @($cs.js)) { & $addRelative ([string]$jsPath) }
+  foreach ($cssPath in @($cs.css)) { & $addRelative ([string]$cssPath) }
+}
+
+if ($manifest.icons) {
+  foreach ($prop in $manifest.icons.PSObject.Properties) {
+    & $addRelative ([string]$prop.Value)
+  }
+}
+
+$woff2Files = Get-ChildItem -LiteralPath (Join-Path $root 'katex\fonts') -File |
+  Where-Object { $_.Extension -eq '.woff2' } |
+  Sort-Object Name
+if ($woff2Files.Count -lt 20) {
+  throw "Expected at least 20 .woff2 fonts in katex/fonts, found $($woff2Files.Count)."
+}
+foreach ($fontFile in $woff2Files) {
+  & $addRelative ("katex/fonts/$($fontFile.Name)")
+}
+
+$files = [System.Collections.Generic.List[IO.FileInfo]]::new()
+foreach ($relativePath in $relativeList) {
+  $fullPath = Join-Path $root ($relativePath.Replace('/', '\'))
+  if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+    throw "Required package file not found: $relativePath"
+  }
+  $files.Add((Get-Item -LiteralPath $fullPath))
 }
 
 Add-Type -AssemblyName System.IO.Compression
@@ -86,19 +102,34 @@ try {
 $check = [IO.Compression.ZipFile]::OpenRead($OutputPath)
 try {
   $entryNames = @($check.Entries | ForEach-Object FullName)
-  foreach ($required in @(
-    'manifest.json', 'settings.js', 'math-core.js', 'raw-source.js',
-    'math-repair.js', 'full-math.js', 'full-doc.js', 'content.js',
-    'runtime.js', 'prompts.js', 'ui.css',
-    'katex/katex.min.js', 'katex/contrib/auto-render.min.js', 'katex/katex.min.css',
-    'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png', 'icons/icon128.png'
-  )) {
+  if ($entryNames.Count -ne ($entryNames | Select-Object -Unique).Count) {
+    throw 'Package contains duplicate ZIP entries.'
+  }
+  foreach ($required in $relativeList) {
     if ($required -notin $entryNames) {
       throw "Package is missing $required."
     }
   }
-  if ($entryNames | Where-Object { $_ -like '.git/*' -or $_ -like 'tests/*' -or $_ -eq 'package.json' }) {
-    throw 'Package contains development-only files.'
+  $forbidden = $entryNames | Where-Object {
+    $_ -like '.git/*' -or
+    $_ -like 'tests/*' -or
+    $_ -eq 'package.json' -or
+    $_ -eq 'package-lock.json' -or
+    $_ -like '*.woff' -or
+    $_ -like '*.ttf' -or
+    $_ -like '*.mjs' -or
+    $_ -eq 'katex/katex.js' -or
+    $_ -eq 'katex/katex.css' -or
+    $_ -like 'katex/katex-swap*' -or
+    $_ -eq 'katex/README.md' -or
+    $_ -like 'katex/contrib/mhchem*' -or
+    $_ -like 'katex/contrib/copy-tex*' -or
+    $_ -like 'katex/contrib/render-a11y-string*' -or
+    $_ -like 'katex/contrib/mathtex-script-type*' -or
+    $_ -eq 'katex/contrib/auto-render.js'
+  }
+  if ($forbidden) {
+    throw "Package contains excluded/development-only files: $($forbidden -join ', ')"
   }
 } finally {
   $check.Dispose()

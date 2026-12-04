@@ -7,6 +7,7 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+require(path.join(__dirname, '..', 'math-core.js'));
 require(path.join(__dirname, '..', 'full-math.js'));
 const full = globalThis.ELMMathFixerFull;
 assert(full, 'ELMMathFixerFull did not load');

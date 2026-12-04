@@ -271,6 +271,22 @@
 
     const katex = globalThis.katex;
     if (katex && typeof katex.renderToString === 'function') {
+      const probeMacro = (item, macrosMap) => {
+        const args = item.argCount > 0 ? '{x}'.repeat(item.argCount) : '';
+        try {
+          katex.renderToString(`${item.name}${args}`, {
+            throwOnError: true,
+            strict: 'ignore',
+            output: 'mathml',
+            maxExpand: 100,
+            macros: macrosMap
+          });
+          return null;
+        } catch (error) {
+          return cleanKatexError(error);
+        }
+      };
+
       // Build active map of all structurally valid + non-cyclic enabled macros,
       // then test each one independently; remove failures so one bad macro never
       // breaks valid macros (nor causes indirect Undefined control sequence on others
@@ -287,19 +303,10 @@
         changed = false;
         for (const item of preliminary) {
           if (!item.enabled || !item.valid) continue;
-          const args = item.argCount > 0 ? '{x}'.repeat(item.argCount) : '';
-          const probe = `${item.name}${args}`;
-          try {
-            katex.renderToString(probe, {
-              throwOnError: true,
-              strict: 'ignore',
-              output: 'mathml',
-              maxExpand: 100,
-              macros: { ...candidateMap }
-            });
-          } catch (error) {
+          const err = probeMacro(item, { ...candidateMap });
+          if (err !== null) {
             item.valid = false;
-            item.error = cleanKatexError(error);
+            item.error = err;
             delete candidateMap[item.name];
             changed = true;
           }
@@ -309,19 +316,10 @@
       // Also validate disabled macros individually so users see errors before enabling.
       for (const item of preliminary) {
         if (item.enabled || !item.valid) continue;
-        const args = item.argCount > 0 ? '{x}'.repeat(item.argCount) : '';
-        const probe = `${item.name}${args}`;
-        try {
-          katex.renderToString(probe, {
-            throwOnError: true,
-            strict: 'ignore',
-            output: 'mathml',
-            maxExpand: 100,
-            macros: { ...candidateMap, [item.name]: item.expansion }
-          });
-        } catch (error) {
+        const err = probeMacro(item, { ...candidateMap, [item.name]: item.expansion });
+        if (err !== null) {
           item.valid = false;
-          item.error = cleanKatexError(error);
+          item.error = err;
         }
       }
     }
@@ -525,9 +523,9 @@
     return i;
   }
 
-  function readBracedGroup(str, startIndex) {
+  function readDelimitedGroup(str, startIndex, open, close) {
     let i = skipSpaces(str, startIndex);
-    if (str[i] !== '{') return null;
+    if (str[i] !== open) return null;
     let depth = 0;
     const contentStart = i + 1;
     while (i < str.length) {
@@ -535,8 +533,8 @@
         i += 2;
         continue;
       }
-      if (str[i] === '{') depth++;
-      else if (str[i] === '}') {
+      if (str[i] === open) depth++;
+      else if (str[i] === close) {
         depth--;
         if (depth === 0) {
           return { content: str.slice(contentStart, i), nextIndex: i + 1 };
@@ -547,26 +545,12 @@
     return null;
   }
 
+  function readBracedGroup(str, startIndex) {
+    return readDelimitedGroup(str, startIndex, '{', '}');
+  }
+
   function readBracketGroup(str, startIndex) {
-    let i = skipSpaces(str, startIndex);
-    if (str[i] !== '[') return null;
-    let depth = 0;
-    const contentStart = i + 1;
-    while (i < str.length) {
-      if (str[i] === '\\' && i + 1 < str.length) {
-        i += 2;
-        continue;
-      }
-      if (str[i] === '[') depth++;
-      else if (str[i] === ']') {
-        depth--;
-        if (depth === 0) {
-          return { content: str.slice(contentStart, i), nextIndex: i + 1 };
-        }
-      }
-      i++;
-    }
-    return null;
+    return readDelimitedGroup(str, startIndex, '[', ']');
   }
 
   function readCommandToken(str, startIndex) {
@@ -592,9 +576,8 @@
     return line;
   }
 
-  function braceBalanceStats(str) {
+  function braceBalanceDepth(str) {
     let depth = 0;
-    let sawOpen = false;
     for (let i = 0; i < str.length; i++) {
       if (str[i] === '\\' && i + 1 < str.length) {
         i++;
@@ -602,12 +585,11 @@
       }
       if (str[i] === '{') {
         depth++;
-        sawOpen = true;
       } else if (str[i] === '}' && depth > 0) {
         depth--;
       }
     }
-    return { depth, sawOpen };
+    return depth;
   }
 
   function parseDirectiveBlock(cleaned, lineOffset = 0) {
@@ -615,111 +597,86 @@
     const errors = [];
     let i = 0;
 
+    const skipAfterError = (cursor, line, message) => {
+      errors.push(`Line ${line}: ${message}`);
+      const nl = cleaned.indexOf('\n', cursor);
+      return nl === -1 ? cleaned.length : nl + 1;
+    };
+
+    const parseCommandBody = (headerLen, line, headerName, advanceCursor, formatExpansion) => {
+      let cursor = i + headerLen;
+      const cmd = readCommandToken(cleaned, cursor);
+      if (!cmd) return skipAfterError(cursor, line, `expected command name after ${headerName}`);
+      cursor = advanceCursor ? advanceCursor(cmd.nextIndex) : cmd.nextIndex;
+      const body = readBracedGroup(cleaned, cursor);
+      if (!body) return skipAfterError(cursor, line, `missing or unclosed {...} body for ${cmd.name}`);
+      macros.push({
+        id: makeId(),
+        name: normalizeMacroName(cmd.name),
+        expansion: formatExpansion(body.content.trim()),
+        enabled: true
+      });
+      return body.nextIndex;
+    };
+
     while (i < cleaned.length) {
       i = skipSpaces(cleaned, i);
       if (i >= cleaned.length) break;
 
       const rest = cleaned.slice(i);
+      const line = lineOffset + lineNumberAt(cleaned, i);
       const newCmdMatch = rest.match(/^\\(?:newcommand|renewcommand|providecommand)\*?(?=[\s{\\])/);
       if (newCmdMatch) {
-        const line = lineOffset + lineNumberAt(cleaned, i);
-        let cursor = i + newCmdMatch[0].length;
-        const cmd = readCommandToken(cleaned, cursor);
-        if (!cmd) {
-          errors.push(`Line ${line}: expected command name after ${newCmdMatch[0]}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        cursor = cmd.nextIndex;
-        // Optional [argCount] and optional [defaultValue]
-        const firstBracket = readBracketGroup(cleaned, cursor);
-        if (firstBracket) {
-          cursor = firstBracket.nextIndex;
-          const secondBracket = readBracketGroup(cleaned, cursor);
-          if (secondBracket) cursor = secondBracket.nextIndex;
-        }
-        const body = readBracedGroup(cleaned, cursor);
-        if (!body) {
-          errors.push(`Line ${line}: missing or unclosed {...} body for ${cmd.name}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        macros.push({
-          id: makeId(),
-          name: normalizeMacroName(cmd.name),
-          expansion: body.content.trim(),
-          enabled: true
-        });
-        i = body.nextIndex;
+        i = parseCommandBody(
+          newCmdMatch[0].length,
+          line,
+          newCmdMatch[0],
+          (next) => {
+            let cursor = next;
+            const firstBracket = readBracketGroup(cleaned, cursor);
+            if (firstBracket) {
+              cursor = firstBracket.nextIndex;
+              const secondBracket = readBracketGroup(cleaned, cursor);
+              if (secondBracket) cursor = secondBracket.nextIndex;
+            }
+            return cursor;
+          },
+          (content) => content
+        );
         continue;
       }
 
       const opMatch = rest.match(/^\\DeclareMathOperator(\*?)(?=[\s{\\])/);
       if (opMatch) {
-        const line = lineOffset + lineNumberAt(cleaned, i);
         const starred = opMatch[1] === '*';
-        let cursor = i + opMatch[0].length;
-        const cmd = readCommandToken(cleaned, cursor);
-        if (!cmd) {
-          errors.push(`Line ${line}: expected command name after ${opMatch[0]}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        cursor = cmd.nextIndex;
-        const body = readBracedGroup(cleaned, cursor);
-        if (!body) {
-          errors.push(`Line ${line}: missing or unclosed {...} body for ${cmd.name}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        macros.push({
-          id: makeId(),
-          name: normalizeMacroName(cmd.name),
-          expansion: `\\operatorname${starred ? '*' : ''}{${body.content.trim()}}`,
-          enabled: true
-        });
-        i = body.nextIndex;
+        i = parseCommandBody(
+          opMatch[0].length,
+          line,
+          opMatch[0],
+          null,
+          (content) => `\\operatorname${starred ? '*' : ''}{${content}}`
+        );
         continue;
       }
 
       const defMatch = rest.match(/^\\(?:def|gdef)(?=[\s\\])/);
       if (defMatch) {
-        const line = lineOffset + lineNumberAt(cleaned, i);
-        let cursor = i + defMatch[0].length;
-        const cmd = readCommandToken(cleaned, cursor);
-        if (!cmd) {
-          errors.push(`Line ${line}: expected command name after ${defMatch[0]}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        cursor = skipSpaces(cleaned, cmd.nextIndex);
-        // Consume optional TeX parameter pattern (#1#2...) up to first '{'
-        while (cursor < cleaned.length && cleaned[cursor] !== '{' && cleaned[cursor] !== '\n') {
-          cursor++;
-        }
-        const body = readBracedGroup(cleaned, cursor);
-        if (!body) {
-          errors.push(`Line ${line}: missing or unclosed {...} body for ${cmd.name}`);
-          const nl = cleaned.indexOf('\n', cursor);
-          i = nl === -1 ? cleaned.length : nl + 1;
-          continue;
-        }
-        macros.push({
-          id: makeId(),
-          name: normalizeMacroName(cmd.name),
-          expansion: body.content.trim(),
-          enabled: true
-        });
-        i = body.nextIndex;
+        i = parseCommandBody(
+          defMatch[0].length,
+          line,
+          defMatch[0],
+          (next) => {
+            let cursor = skipSpaces(cleaned, next);
+            while (cursor < cleaned.length && cleaned[cursor] !== '{' && cleaned[cursor] !== '\n') {
+              cursor++;
+            }
+            return cursor;
+          },
+          (content) => content
+        );
         continue;
       }
 
-      const line = lineOffset + lineNumberAt(cleaned, i);
       const nl = cleaned.indexOf('\n', i);
       const badLine = cleaned.slice(i, nl === -1 ? cleaned.length : nl).trim();
       errors.push(`Line ${line}: unrecognized directive "${badLine.slice(0, 48)}"`);
@@ -748,36 +705,38 @@
 
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
-      let normalReady = true;
-      if (normalLines.length > 0) {
-        const cleanedNormal = stripLatexComments(normalLines.join('\n'));
-        normalReady = braceBalanceStats(cleanedNormal).depth === 0 &&
-          parseDirectiveBlock(cleanedNormal, 0).errors.length === 0;
-      }
-      if (normalReady && /^\s*%/.test(line)) {
-        const uncommented = line.replace(/^\s*%+[ \t]?/, '');
-        if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
-          const collected = [uncommented];
-          let j = idx + 1;
-          let parsed = null;
-          while (j <= lines.length) {
-            const candidate = stripLatexComments(collected.join('\n'));
-            const attempt = parseDirectiveBlock(candidate, idx);
-            if (attempt.errors.length === 0 && attempt.macros.length === 1) {
-              parsed = attempt;
-              break;
+      if (/^\s*%/.test(line)) {
+        let normalReady = true;
+        if (normalLines.length > 0) {
+          const cleanedNormal = stripLatexComments(normalLines.join('\n'));
+          normalReady = braceBalanceDepth(cleanedNormal) === 0 &&
+            parseDirectiveBlock(cleanedNormal, 0).errors.length === 0;
+        }
+        if (normalReady) {
+          const uncommented = line.replace(/^\s*%+[ \t]?/, '');
+          if (COMMENTED_DIRECTIVE_RE.test(uncommented)) {
+            const collected = [uncommented];
+            let j = idx + 1;
+            let parsed = null;
+            while (j <= lines.length) {
+              const candidate = stripLatexComments(collected.join('\n'));
+              const attempt = parseDirectiveBlock(candidate, idx);
+              if (attempt.errors.length === 0 && attempt.macros.length === 1) {
+                parsed = attempt;
+                break;
+              }
+              if (j >= lines.length || !/^\s*%/.test(lines[j])) break;
+              const nextUncommented = lines[j].replace(/^\s*%+[ \t]?/, '');
+              if (COMMENTED_DIRECTIVE_RE.test(nextUncommented)) break;
+              collected.push(nextUncommented);
+              j++;
             }
-            if (j >= lines.length || !/^\s*%/.test(lines[j])) break;
-            const nextUncommented = lines[j].replace(/^\s*%+[ \t]?/, '');
-            if (COMMENTED_DIRECTIVE_RE.test(nextUncommented)) break;
-            collected.push(nextUncommented);
-            j++;
-          }
-          if (parsed) {
-            flushNormal();
-            macros.push({ ...parsed.macros[0], enabled: false });
-            idx = j - 1;
-            continue;
+            if (parsed) {
+              flushNormal();
+              macros.push({ ...parsed.macros[0], enabled: false });
+              idx = j - 1;
+              continue;
+            }
           }
         }
       }
@@ -853,7 +812,6 @@
   }
 
   globalThis.ELMMathFixerSettings = {
-    DEFAULT_SETTINGS,
     DEMO_MACROS,
     MAX_MACROS_COUNT,
     STORAGE_KEY,
@@ -868,8 +826,6 @@
     getMacroDiagnostics,
     validateMacros,
     normalizeMacroName,
-    countMacroArgs,
-    isBuiltinKatexCommand,
     parsePreambleToMacros,
     formatMacrosAsPreamble,
     onChange

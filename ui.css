@@ -11,7 +11,8 @@ markdown.elm-math-rescued-container,
   width: 100%;
 }
 
-.elm-math-rescued-block {
+.elm-math-rescued-block,
+.elm-math-full-block {
   align-self: stretch;
   box-sizing: border-box;
   display: block;
@@ -19,34 +20,10 @@ markdown.elm-math-rescued-container,
   width: 100%;
 }
 
-.elm-math-rescued-block .katex-display {
+.elm-math-rescued-block .katex-display,
+.elm-math-full-block .katex-display {
   text-align: center;
   width: 100%;
-}
-
-#elm-math-fixer-prompt-button {
-  align-items: center;
-  background: var(--elm-mf-accent, #2f6f59);
-  border: 1px solid var(--elm-mf-accent, #2f6f59);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-  color: #fff;
-  cursor: pointer;
-  display: inline-flex;
-  font: 600 14px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  gap: 6px;
-  min-height: 34px;
-  margin: 0 8px 0 0;
-  padding: 7px 11px;
-  position: static;
-  flex: 0 0 auto;
-  white-space: nowrap;
-  z-index: 100;
-}
-
-#elm-math-fixer-prompt-button:hover {
-  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 88%, black);
-  border-color: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 88%, black);
 }
 
 #elm-math-fixer-prompt-button.elm-mf-sidebar {
@@ -58,12 +35,19 @@ markdown.elm-math-rescued-container,
   box-shadow: none;
   box-sizing: border-box;
   color: var(--elm-mf-accent, #2f6f59);
+  cursor: pointer;
   display: flex;
+  flex: 0 0 auto;
+  font: 600 14px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  gap: 6px;
   justify-content: flex-start;
   margin: 0;
   max-width: 100%;
+  min-height: 34px;
+  padding: 7px 11px;
   position: static;
   text-align: left;
+  white-space: nowrap;
   width: fit-content;
   z-index: auto;
 }
@@ -77,28 +61,13 @@ markdown.elm-math-rescued-container,
   align-items: center;
   display: inline-flex;
   flex: 0 0 auto;
+  font-weight: 750;
   justify-content: center;
-}
-
-#elm-math-fixer-prompt-button.elm-mf-sidebar .elm-mf-launcher-label {
-  display: inline;
+  letter-spacing: 0;
 }
 
 #elm-math-fixer-prompt-button.elm-mf-hidden {
   display: none !important;
-}
-
-.elm-math-full-block {
-  align-self: stretch;
-  box-sizing: border-box;
-  display: block;
-  max-width: 100%;
-  width: 100%;
-}
-
-.elm-math-full-block .katex-display {
-  text-align: center;
-  width: 100%;
 }
 
 /* P2 guard (rare): wide display math inside tables/quotes scrolls sideways
@@ -241,52 +210,6 @@ blockquote .katex-display,
   font: 600 23px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
 }
 
-.elm-mf-launcher-icon {
-  display: none;
-  font-weight: 750;
-  letter-spacing: 0;
-}
-
-.elm-mf-launcher-label {
-  display: inline;
-}
-
-#elm-math-fixer-prompt-button.elm-mf-fallback {
-  margin: 0;
-  position: fixed;
-  right: 30px;
-  top: 22px;
-}
-
-#elm-math-fixer-prompt-button.elm-mf-compact {
-  background: transparent;
-  border-color: var(--elm-mf-accent, #2f6f59);
-  border-radius: 8px;
-  box-shadow: none;
-  color: var(--elm-mf-accent, #2f6f59);
-  height: 42px;
-  justify-content: center;
-  margin: 0 12px 0 0;
-  min-height: 42px;
-  padding: 0;
-  width: 42px;
-}
-
-#elm-math-fixer-prompt-button.elm-mf-compact:hover {
-  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 10%, transparent);
-  border-color: var(--elm-mf-accent, #2f6f59);
-  color: var(--elm-mf-accent, #2f6f59);
-}
-
-#elm-math-fixer-prompt-button.elm-mf-compact .elm-mf-launcher-icon {
-  display: inline;
-  font-size: 16px;
-}
-
-#elm-math-fixer-prompt-button.elm-mf-compact .elm-mf-launcher-label {
-  display: none;
-}
-
 #elm-math-fixer-dev-panel {
   background: #fff;
   border: 1px solid rgba(47, 111, 89, 0.22);
@@ -335,31 +258,6 @@ blockquote .katex-display,
   background: #eef6f2;
 }
 
-.elm-mf-devbody {
-  margin-bottom: 12px;
-  overflow-wrap: anywhere;
-}
-
-.elm-mf-devbody > .elm-mf-prompt-title {
-  margin-top: 12px;
-}
-
-.elm-mf-devtable {
-  border-collapse: collapse;
-  font-size: 12px;
-  margin: 8px 0;
-  table-layout: fixed;
-  width: 100%;
-}
-
-.elm-mf-devtable th,
-.elm-mf-devtable td {
-  border: 1px solid #d9e8e0;
-  padding: 5px;
-  text-align: left;
-  vertical-align: top;
-}
-
 .elm-mf-panel-title {
   align-items: center;
   display: flex;
@@ -398,28 +296,6 @@ blockquote .katex-display,
   color: #a61717;
 }
 
-.elm-mf-prompt {
-  border-top: 1px solid #e7ecef;
-  display: grid;
-  gap: 6px;
-  padding: 10px 0;
-}
-
-.elm-mf-prompt:first-of-type {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.elm-mf-prompt-title {
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.elm-mf-prompt-desc {
-  color: #52616b;
-  font-size: 13px;
-}
-
 .elm-mf-actions {
   display: flex;
   flex-wrap: wrap;
@@ -442,35 +318,6 @@ blockquote .katex-display,
 }
 
 @media (max-width: 1120px) {
-  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) {
-    background: transparent;
-    border-color: var(--elm-mf-accent, #2f6f59);
-    border-radius: 8px;
-    box-shadow: none;
-    color: var(--elm-mf-accent, #2f6f59);
-    height: 42px;
-    justify-content: center;
-    margin: 0 12px 0 0;
-    min-height: 42px;
-    padding: 0;
-    width: 42px;
-  }
-
-  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar):hover {
-    background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 10%, transparent);
-    border-color: var(--elm-mf-accent, #2f6f59);
-    color: var(--elm-mf-accent, #2f6f59);
-  }
-
-  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) .elm-mf-launcher-icon {
-    display: inline;
-    font-size: 16px;
-  }
-
-  #elm-math-fixer-prompt-button:not(.elm-mf-sidebar) .elm-mf-launcher-label {
-    display: none;
-  }
-
   #elm-math-fixer-toggle {
     border: 1px solid var(--elm-mf-accent, #2f6f59);
     border-radius: 8px;
@@ -825,7 +672,8 @@ blockquote .katex-display,
 }
 
 .elm-mf-btn-primary,
-.elm-mf-btn-secondary {
+.elm-mf-btn-secondary,
+.elm-mf-link-btn {
   border-radius: 7px;
   cursor: pointer;
   font-family: inherit;
@@ -846,7 +694,8 @@ blockquote .katex-display,
   background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 88%, black);
 }
 
-.elm-mf-btn-secondary {
+.elm-mf-btn-secondary,
+.elm-mf-link-btn {
   background: #ffffff;
   border: 1px solid #cad8d1;
   color: #324149;
@@ -948,31 +797,43 @@ blockquote .katex-display,
   text-align: center;
 }
 
-.elm-mf-macro-table-wrap {
+.elm-mf-macros-body {
   overflow-x: auto;
 }
 
-.elm-mf-macro-table {
+.elm-mf-macro-table,
+.elm-mf-dev-msgtable {
   border-collapse: collapse;
   width: 100%;
 }
 
 .elm-mf-macro-table th,
-.elm-mf-macro-table td {
+.elm-mf-macro-table td,
+.elm-mf-dev-msgtable th,
+.elm-mf-dev-msgtable td {
   border-bottom: 1px solid #e4ece8;
-  padding: 8px 6px;
   text-align: left;
   vertical-align: middle;
+}
+
+.elm-mf-macro-table th,
+.elm-mf-macro-table td {
+  padding: 8px 6px;
+}
+
+.elm-mf-macro-table th,
+.elm-mf-dev-msgtable th {
+  font-weight: 650;
+  text-transform: uppercase;
 }
 
 .elm-mf-macro-table th {
   color: #4a5a63;
   font-size: 12.5px;
-  font-weight: 650;
-  text-transform: uppercase;
 }
 
-.elm-mf-col-on {
+.elm-mf-col-on,
+.elm-mf-col-del {
   text-align: center !important;
   width: 36px;
 }
@@ -989,11 +850,6 @@ blockquote .katex-display,
   min-width: 140px;
 }
 
-.elm-mf-col-del {
-  text-align: center !important;
-  width: 36px;
-}
-
 .elm-mf-input {
   border: 1px solid #ccd9d2;
   border-radius: 6px;
@@ -1004,7 +860,8 @@ blockquote .katex-display,
   width: 100%;
 }
 
-.elm-mf-input:focus {
+.elm-mf-input:focus,
+.elm-mf-macro-source:focus {
   border-color: var(--elm-mf-accent, #2f6f59);
   outline: 2px solid color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 22%, transparent);
 }
@@ -1084,11 +941,6 @@ blockquote .katex-display,
   width: 100%;
 }
 
-.elm-mf-macro-source:focus {
-  border-color: var(--elm-mf-accent, #2f6f59);
-  outline: 2px solid color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 22%, transparent);
-}
-
 .elm-mf-macro-source-status {
   display: grid;
   gap: 4px;
@@ -1160,19 +1012,9 @@ blockquote .katex-display,
 
 .elm-mf-link-btn {
   align-items: center;
-  background: #ffffff;
-  border: 1px solid #cad8d1;
-  border-radius: 7px;
   box-sizing: border-box;
   color: #2f6f59;
-  cursor: pointer;
   display: inline-flex;
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.2;
-  min-height: 36px;
-  padding: 8px 15px;
   text-decoration: none;
 }
 
@@ -1205,11 +1047,11 @@ blockquote .katex-display,
   gap: 16px;
   margin-bottom: 0;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .elm-mf-dev-dashboard > *,
-.elm-mf-dev-dashboard .elm-mf-card,
-.elm-mf-dev-details {
+.elm-mf-dev-dashboard .elm-mf-card {
   min-width: 0;
 }
 
@@ -1415,24 +1257,17 @@ blockquote .katex-display,
 }
 
 .elm-mf-dev-msgtable {
-  border-collapse: collapse;
   font-size: 13px;
-  width: 100%;
 }
 
 .elm-mf-dev-msgtable th,
 .elm-mf-dev-msgtable td {
-  border-bottom: 1px solid #e4ece8;
   padding: 8px 10px;
-  text-align: left;
-  vertical-align: middle;
 }
 
 .elm-mf-dev-msgtable th {
   color: #4b5563;
   font-size: 12px;
-  font-weight: 650;
-  text-transform: uppercase;
 }
 
 .elm-mf-dev-col-num {

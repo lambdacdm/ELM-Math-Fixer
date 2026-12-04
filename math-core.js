@@ -8,27 +8,41 @@
     'split', 'subarray', 'Vmatrix', 'vmatrix'
   ]);
   const MULTILINE_IMPLYING_COMMANDS = new Set(['substack']);
+  const CONTAINER_SELECTOR = 'markdown, .markdown, .markdown-container, .response-ai, .message-content';
+  const HIDDEN_BACKUP_SELECTOR = '.elm-math-full-original, .elm-math-hidden-original, .elm-math-split-original, .elm-math-local-original, .elm-math-native-brace-original, .elm-math-code-original';
+  const FULL_EXCLUDE_SELECTOR = '.elm-math-full-original, .elm-math-full-rendered, .elm-math-full-block, .elm-math-full-hidden, .elm-math-full-doc';
+  const FAST_RENDERED_SELECTOR = '.elm-math-rescued-code-rendered, .elm-math-rescued-wrapper, .elm-math-rescued-block, .elm-math-local-rendered, .elm-math-native-brace-repair';
+  const MATH_SEGMENT_PATTERN_SOURCE = '\\$\\$[\\s\\S]*?\\$\\$|\\\\\\[(?:\\\\[\\s\\S]|[^\\\\])*?\\\\\\]|\\\\\\((?:\\\\[\\s\\S]|[^\\\\])*?\\\\\\)|\\$(?!\\$)(?:\\\\.|[^$\\\\\\r\\n])+?\\$';
+  const RAW_MATH_SEGMENT_SOURCE = '\\$\\$[\\s\\S]*?\\$\\$|\\\\\\([\\s\\S]*?\\\\\\)|\\\\\\[[\\s\\S]*?\\\\\\]|\\$(?!\\$)[^$\\r\\n]+?\\$';
+  const MD_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
   const ROW_BREAK_DIMEN_RE = /^\[[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[ \t]*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu)[ \t]*\]/;
-  const KNOWN_LATEX_COMMAND_CACHE = new Map();
   const VALIDATION_CACHE_LIMIT = 500;
-  const VALIDATION_CACHE = new Map();
-  const SEGMENT_VALIDATION_CACHE = new Map();
 
-  function getCachedSegmentValidation(key) {
-    if (!SEGMENT_VALIDATION_CACHE.has(key)) return undefined;
-    const cached = SEGMENT_VALIDATION_CACHE.get(key);
-    SEGMENT_VALIDATION_CACHE.delete(key);
-    SEGMENT_VALIDATION_CACHE.set(key, cached);
-    return cached;
+  function createLruCache(limit) {
+    const map = new Map();
+    return {
+      get(key) {
+        if (!map.has(key)) return undefined;
+        const cached = map.get(key);
+        map.delete(key);
+        map.set(key, cached);
+        return cached;
+      },
+      set(key, value) {
+        map.set(key, value);
+        if (map.size > limit) {
+          map.delete(map.keys().next().value);
+        }
+      },
+      get size() {
+        return map.size;
+      }
+    };
   }
 
-  function setCachedSegmentValidation(key, result) {
-    SEGMENT_VALIDATION_CACHE.set(key, result);
-    if (SEGMENT_VALIDATION_CACHE.size > VALIDATION_CACHE_LIMIT) {
-      const firstKey = SEGMENT_VALIDATION_CACHE.keys().next().value;
-      SEGMENT_VALIDATION_CACHE.delete(firstKey);
-    }
-  }
+  const KNOWN_LATEX_COMMAND_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
+  const VALIDATION_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
+  const SEGMENT_VALIDATION_CACHE = createLruCache(VALIDATION_CACHE_LIMIT);
 
   function getUserMacros() {
     try {
@@ -97,25 +111,19 @@
   function isKnownLatexCommand(command) {
     if (Object.prototype.hasOwnProperty.call(getUserMacros(), '\\' + command)) return true;
     if (!globalThis.katex?.renderToString) return false;
-    if (KNOWN_LATEX_COMMAND_CACHE.has(command)) {
-      const cached = KNOWN_LATEX_COMMAND_CACHE.get(command);
-      KNOWN_LATEX_COMMAND_CACHE.delete(command);
-      KNOWN_LATEX_COMMAND_CACHE.set(command, cached);
-      return cached;
-    }
+    const cached = KNOWN_LATEX_COMMAND_CACHE.get(command);
+    if (cached !== undefined) return cached;
     const result = validateLatex(`\\${command}`, { strict: 'ignore' });
     const known = result.ok ||
       Boolean(result.error && !String(result.error.message).includes('Undefined control sequence'));
     KNOWN_LATEX_COMMAND_CACHE.set(command, known);
-    if (KNOWN_LATEX_COMMAND_CACHE.size > VALIDATION_CACHE_LIMIT) {
-      const firstKey = KNOWN_LATEX_COMMAND_CACHE.keys().next().value;
-      KNOWN_LATEX_COMMAND_CACHE.delete(firstKey);
-    }
     return known;
   }
 
-  function isInsideMultilineEnvironmentAt(source, position) {
-    const pattern = /\\(begin|end)\{([^{}]+)\}/g;
+  function isInsideMultilineEnvironmentAt(source, position, unescapedOnly = false) {
+    const pattern = unescapedOnly
+      ? /(?<!\\)\\(begin|end)\{([^{}]+)\}/g
+      : /\\(begin|end)\{([^{}]+)\}/g;
     const stack = [];
     let match;
     while ((match = pattern.exec(source)) !== null && match.index < position) {
@@ -127,6 +135,10 @@
       }
     }
     return stack.some(isMultilineMathEnvironment);
+  }
+
+  function isInsideIntervals(intervals, offset) {
+    return intervals.some(([start, end]) => offset >= start && offset < end);
   }
 
   function normalizePairedEscapedSetBraces(source) {
@@ -143,7 +155,7 @@
       const count = i - start;
       const next = source[i];
       if (count === 2 && (next === '{' || next === '}')) {
-        if (!isInsideMultilineEnvironmentAt(source, start)) {
+        if (!isInsideMultilineEnvironmentAt(source, start, false)) {
           if (next === '{') {
             openStack.push(start);
           } else if (openStack.length > 0) {
@@ -163,29 +175,14 @@
     return out;
   }
 
-  function isInsideUnescapedMultilineAt(source, position) {
-    const pattern = /(?<!\\)\\(begin|end)\{([^{}]+)\}/g;
-    const stack = [];
-    let match;
-    while ((match = pattern.exec(source)) !== null && match.index < position) {
-      const [, command, name] = match;
-      if (command === 'begin') stack.push(name);
-      else {
-        const index = stack.lastIndexOf(name);
-        if (index !== -1) stack.splice(index, 1);
-      }
-    }
-    return stack.some(isMultilineMathEnvironment);
-  }
-
   function normalizeLatexBackslashes(source) {
     const impliedIntervals = collectMultilineImpliedIntervals(source);
     const commands = source.replace(
       /(?<!\\)\\{2}(?=([A-Za-z]+))/g,
       (slashes, command, offset) => {
         if (
-          isInsideUnescapedMultilineAt(source, offset) ||
-          impliedIntervals.some(([start, end]) => offset >= start && offset < end)
+          isInsideMultilineEnvironmentAt(source, offset, true) ||
+          isInsideIntervals(impliedIntervals, offset)
         ) {
           return slashes;
         }
@@ -219,18 +216,9 @@
       cursor = start + length;
     });
     candidate += source.slice(cursor);
-    let displayMode = Boolean(options.displayMode);
-    let validationSource = candidate;
-    if (/^\$\$[\s\S]+\$\$$/.test(candidate) || /^\\\[[\s\S]+\\\]$/.test(candidate)) {
-      displayMode = true;
-      validationSource = candidate.slice(2, -2);
-    } else if (/^\\\([\s\S]+\\\)$/.test(candidate)) {
-      displayMode = false;
-      validationSource = candidate.slice(2, -2);
-    } else if (/^\$(?!\$)[^$\r\n]+\$$/.test(candidate)) {
-      displayMode = false;
-      validationSource = candidate.slice(1, -1);
-    }
+    const parsed = parseDelimitedMath(candidate);
+    let displayMode = parsed ? parsed.displayMode : Boolean(options.displayMode);
+    const validationSource = parsed ? parsed.body : candidate;
     if (/\\begin\{(?:align|alignat|flalign|gather|multline|equation)\*?\}/.test(validationSource)) {
       displayMode = true;
     }
@@ -275,11 +263,7 @@
         if (run[0].length === 2 && ROW_BREAK_DIMEN_RE.test(segment.slice(run.index + 2))) {
           continue;
         }
-        const position = offset + run.index;
-        const insideImplied = impliedIntervals.some(
-          ([start, end]) => position >= start && position < end
-        );
-        if (!insideImplied) return true;
+        if (!isInsideIntervals(impliedIntervals, offset + run.index)) return true;
       }
       return false;
     };
@@ -360,8 +344,8 @@
         if (slashes.length === 2) {
           if (
             ROW_BREAK_DIMEN_RE.test(text.slice(offset + 2)) ||
-            isInsideUnescapedMultilineAt(text, offset) ||
-            impliedIntervals.some(([start, end]) => offset >= start && offset < end)
+            isInsideMultilineEnvironmentAt(text, offset, true) ||
+            isInsideIntervals(impliedIntervals, offset)
           ) {
             return match;
           }
@@ -376,18 +360,15 @@
   }
 
   function normalizeMathDelimiterWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
     return text.replace(pattern, (segment) => {
-      const length = segment.startsWith('$$') ? 2 : 1;
-      if (segment.startsWith('\\[') || segment.startsWith('\\(')) {
-        return `${segment.slice(0, 2)}${safeTrimMathBody(segment.slice(2, -2))}${segment.slice(-2)}`;
-      }
+      const length = segment.startsWith('$') && !segment.startsWith('$$') ? 1 : 2;
       return `${segment.slice(0, length)}${safeTrimMathBody(segment.slice(length, -length))}${segment.slice(-length)}`;
     });
   }
 
   function protectMathBoundaryWhitespace(text) {
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
     const characters = text.split('');
     let match;
     while ((match = pattern.exec(text)) !== null) {
@@ -420,15 +401,11 @@
     const { allowUndefinedCommands = false } = options;
     const macroRev = getMacroRevision();
     const cacheKey = `${macroRev}\u0000${text}\u0000${allowUndefinedCommands ? '1' : '0'}`;
-    if (VALIDATION_CACHE.has(cacheKey)) {
-      const cached = VALIDATION_CACHE.get(cacheKey);
-      VALIDATION_CACHE.delete(cacheKey);
-      VALIDATION_CACHE.set(cacheKey, cached);
-      return cached;
-    }
+    const cachedResult = VALIDATION_CACHE.get(cacheKey);
+    if (cachedResult !== undefined) return cachedResult;
 
     const result = (() => {
-      const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+      const pattern = new RegExp(MATH_SEGMENT_PATTERN_SOURCE, 'g');
       const ranges = [];
       let found = false;
       let match;
@@ -442,18 +419,18 @@
         if (!body.trim()) return false;
         const following = text[match.index + segment.length] || '';
         if (singleDollar && /^\d/.test(body.trim()) && /^\d/.test(following)) return false;
-      const normalized = getMathSegmentDetails(normalizeMathBackslashes(segment)).body;
-      if (hasUnresolvedDoubledBackslash(normalized)) return false;
-      const segmentCacheKey =
-        `${macroRev}\u0000${displayMode ? 'd' : 'i'}\u0000${allowUndefinedCommands ? 'u' : 's'}\u0000${normalized}`;
-      const cachedValidation = getCachedSegmentValidation(segmentCacheKey);
-      const validation = cachedValidation !== undefined
-        ? { ok: cachedValidation }
-        : allowUndefinedCommands
-          ? validateWithLiteralUnknownCommands(normalized, { displayMode })
-          : validateLatex(normalized, { displayMode });
-      if (cachedValidation === undefined) setCachedSegmentValidation(segmentCacheKey, validation.ok);
-      if (!validation.ok) return false;
+        const normalized = getMathSegmentDetails(normalizeMathBackslashes(segment)).body;
+        if (hasUnresolvedDoubledBackslash(normalized)) return false;
+        const segmentCacheKey =
+          `${macroRev}\u0000${displayMode ? 'd' : 'i'}\u0000${allowUndefinedCommands ? 'u' : 's'}\u0000${normalized}`;
+        const cachedValidation = SEGMENT_VALIDATION_CACHE.get(segmentCacheKey);
+        const validation = cachedValidation !== undefined
+          ? { ok: cachedValidation }
+          : allowUndefinedCommands
+            ? validateWithLiteralUnknownCommands(normalized, { displayMode })
+            : validateLatex(normalized, { displayMode });
+        if (cachedValidation === undefined) SEGMENT_VALIDATION_CACHE.set(segmentCacheKey, validation.ok);
+        if (!validation.ok) return false;
         ranges.push({ start: match.index, end: match.index + segment.length });
         found = true;
       }
@@ -470,11 +447,126 @@
     })();
 
     VALIDATION_CACHE.set(cacheKey, result);
-    if (VALIDATION_CACHE.size > VALIDATION_CACHE_LIMIT) {
-      const firstKey = VALIDATION_CACHE.keys().next().value;
-      VALIDATION_CACHE.delete(firstKey);
-    }
     return result;
+  }
+
+  function isConnectedSafe(node) {
+    try {
+      return Boolean(node && node.isConnected);
+    } catch {
+      return false;
+    }
+  }
+
+  function getTextExcluding(el, selector, options = {}) {
+    if (!el) return '';
+    const { rethrow = false, fallbackOnError } = options;
+    try {
+      if (
+        selector &&
+        typeof el.cloneNode === 'function' &&
+        typeof el.querySelector === 'function' &&
+        el.querySelector(selector)
+      ) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll?.(selector).forEach((node) => node.remove());
+        return clone.textContent || '';
+      }
+      return el.textContent || '';
+    } catch (error) {
+      if (rethrow) throw error;
+      return fallbackOnError !== undefined ? fallbackOnError : (el.textContent || '');
+    }
+  }
+
+  function getPreviewText(el, selector = HIDDEN_BACKUP_SELECTOR, maxLen = 16) {
+    return String(getTextExcluding(el, selector, { fallbackOnError: '' }))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+  }
+
+  function stripMarkdownSyntax(text, options = {}) {
+    const { stripBoundaryEmphasis = false } = options;
+    const lines = String(text || '').split(/\r?\n/).map((line) => {
+      let s = line.replace(/^\s*(?:>\s?)+/, '');
+      if (/^\s*#{1,6}\s+/.test(s)) {
+        s = s.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '');
+      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(s)) {
+        s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
+      } else if (/^\s*([*_-])\1{2,}\s*$/.test(s) || /^\s*={3,}\s*$/.test(s)) {
+        s = '';
+      } else if (/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(s)) {
+        s = '';
+      }
+      if (/^\s*\|.*\|\s*$/.test(s)) {
+        s = s.replace(/\|/g, ' ');
+      }
+      return s;
+    });
+    let s = lines.join('\n');
+    s = s.replace(/!\[([^\]]*)\]\([^)\n]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1');
+    s = s.replace(/<(https?:\/\/[^<>\s]+)>/g, '$1');
+    s = s.replace(/`+/g, '');
+    s = s.replace(/\*\*(.+?)\*\*/g, '$1');
+    s = s.replace(/__(.+?)__/g, '$1');
+    s = s.replace(/~~(.+?)~~/g, '$1');
+    s = s.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '$1');
+    s = s.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '$1');
+    s = s.replace(/(?<!\\)\*\*/g, '');
+    s = s.replace(/(?<!\\)~~/g, '');
+    if (stripBoundaryEmphasis) {
+      s = s.replace(/(^|\s)__(?=\S)/g, '$1').replace(/(?<=\S)__(?=$|[\s.,;:!?，。；：！？）)])/g, '');
+      s = s.replace(/^\s*\*(?=\S)/, '').replace(/(?<=\S)\*\s*$/, '');
+    }
+    return s.replace(MD_ESCAPE_RE, '$1');
+  }
+
+  function parseDelimitedMath(text) {
+    const s = String(text ?? '');
+    if (/^\$\$[\s\S]+\$\$$/.test(s) || /^\\\[[\s\S]+\\\]$/.test(s)) {
+      return { body: s.slice(2, -2), displayMode: true, singleDollar: false };
+    }
+    if (/^\\\([\s\S]+\\\)$/.test(s)) {
+      return { body: s.slice(2, -2), displayMode: false, singleDollar: false };
+    }
+    if (/^\$(?!\$)[^$\r\n]+\$$/.test(s)) {
+      return { body: s.slice(1, -1), displayMode: false, singleDollar: true };
+    }
+    return null;
+  }
+
+  function isBenignKatexError(node) {
+    const message = String(node?.getAttribute?.('title') || node?.textContent || '');
+    return /Undefined control sequence/.test(message);
+  }
+
+  function renderMathInto(el) {
+    el.normalize();
+    const doc = el.ownerDocument || globalThis.document;
+    const showText = (globalThis.NodeFilter && globalThis.NodeFilter.SHOW_TEXT) || 4;
+    const walker = doc.createTreeWalker(el, showText);
+    const textNodes = [];
+    let node;
+    while ((node = walker.nextNode())) textNodes.push(node);
+    textNodes.forEach((textNode) => {
+      const normalized = protectMathBoundaryWhitespace(
+        normalizeEscapedLatexText(textNode.textContent || '')
+      );
+      if (normalized !== textNode.textContent) textNode.textContent = normalized;
+    });
+    const macros = getUserMacros();
+    globalThis.renderMathInElement(el, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '\\[', right: '\\]', display: true },
+        { left: '\\(', right: '\\)', display: false },
+        { left: '$', right: '$', display: false }
+      ],
+      throwOnError: false,
+      macros: { ...macros },
+      maxExpand: 100
+    });
   }
 
   function getCacheStats() {
@@ -487,6 +579,21 @@
   }
 
   globalThis.ELMMathFixerCore = {
+    CONTAINER_SELECTOR,
+    HIDDEN_BACKUP_SELECTOR,
+    FULL_EXCLUDE_SELECTOR,
+    FAST_RENDERED_SELECTOR,
+    MATH_SEGMENT_PATTERN_SOURCE,
+    RAW_MATH_SEGMENT_SOURCE,
+    MD_ESCAPE_RE,
+    getUserMacros,
+    isConnectedSafe,
+    getTextExcluding,
+    getPreviewText,
+    stripMarkdownSyntax,
+    parseDelimitedMath,
+    isBenignKatexError,
+    renderMathInto,
     validateWithLiteralUnknownCommands,
     normalizePairedEscapedSetBraces,
     normalizeMathBackslashes,
@@ -494,7 +601,6 @@
     normalizeCodeBlockLatexLayer,
     unwrapEscapedLatexLayer,
     normalizeMathDelimiterWhitespace,
-    protectMathBoundaryWhitespace,
     isEscapedAt,
     getMathSegmentDetails,
     isSafeMixedTextMath,

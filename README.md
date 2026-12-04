@@ -13,7 +13,7 @@ ELM Math Fixer is a small Chrome extension that improves KaTeX math rendering on
 
 For best results, use the included Math Rendering Fix prompt alongside the extension, although it is not required.
 
-Extension version: 1.4.9.
+Extension version: 1.4.10.
 
 Bundled KaTeX version: [0.19.1](https://github.com/KaTeX/KaTeX).
 
@@ -53,7 +53,7 @@ No setup is needed — the extension works automatically after you refresh ELM.
 
 ## Privacy
 
-This extension runs only on `https://elm.edina.ac.uk/`, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics execute strictly inside your browser; your preferences (Fixer state, Copy Tools settings, and custom LaTeX macros) are saved only in your browser's local `localStorage` for `https://elm.edina.ac.uk/`. In Full mode it additionally reads the first-party chat history described above; the raw text and diagnostic metrics stay in memory only, are cleared when you switch chats, and are never transmitted anywhere.
+This extension runs only on `https://elm.edina.ac.uk/`, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics execute strictly inside your browser; your preferences (Fixer state, Copy Tools settings, and custom LaTeX macros) are saved only in your browser's local `localStorage` for `https://elm.edina.ac.uk/`. When Fixer is on, it additionally reads the first-party chat history described above to upgrade repairs; the raw text and diagnostic metrics stay in memory only, are cleared when you switch chats, and are never transmitted anywhere.
 
 </details>
 
@@ -68,7 +68,7 @@ ELM Math Fixer 是一个小型 Chrome 扩展，用于改善爱丁堡大学 [ELM 
 
 为获得最佳效果，建议将插件与内置的 Math Rendering Fix 提示词配合使用，但这不是必需的。
 
-插件版本：1.4.9。
+插件版本：1.4.10。
 
 内置 KaTeX 版本：[0.19.1](https://github.com/KaTeX/KaTeX)。
 
@@ -108,6 +108,6 @@ Fixer 开关提供 **开 / 关** 切换（默认开启）。流式输出或首�
 
 ## 隐私
 
-这个插件只在 `https://elm.edina.ac.uk/` 上运行，不索取额外浏览器权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据。所有公式修复与本地诊断均在你的浏览器内完成；开关状态、Copy Tools 偏好与自定义 LaTeX 宏仅保存在你当前浏览器针对 `https://elm.edina.ac.uk/` 的本地 `localStorage` 中。原文重建模式会额外读取上文所述的第一方聊天记录；原文与诊断统计只存内存、切换聊天即清空，不会传到任何地方。
+这个插件只在 `https://elm.edina.ac.uk/` 上运行，不索取额外浏览器权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据。所有公式修复与本地诊断均在你的浏览器内完成；开关状态、Copy Tools 偏好与自定义 LaTeX 宏仅保存在你当前浏览器针对 `https://elm.edina.ac.uk/` 的本地 `localStorage` 中。开启 Fixer 时，插件会额外读取上文所述的第一方聊天记录以升级为按原文重建；原文与诊断统计只存内存、切换聊天即清空，不会传到任何地方。
 
 </details>

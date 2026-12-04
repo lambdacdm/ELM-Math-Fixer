@@ -36,12 +36,36 @@ jobs:
 
       - name: Create package zip
         run: |
+          set -euo pipefail
           ZIP_NAME="ELM-Math-Fixer-v${{ steps.version.outputs.version }}.zip"
-          zip -r "$ZIP_NAME" \
-            manifest.json settings.js math-core.js raw-source.js math-repair.js \
-            full-math.js full-doc.js content.js runtime.js \
-            prompts.js ui.css README.md LICENSE THIRD_PARTY_NOTICES.md \
-            icons/ katex/
+          rm -f "$ZIP_NAME"
+          mapfile -t MANIFEST_FILES < <(jq -r '[.content_scripts[].js[], .content_scripts[].css[], .icons[]] | unique[]' manifest.json)
+          zip "$ZIP_NAME" \
+            manifest.json README.md LICENSE THIRD_PARTY_NOTICES.md \
+            "${MANIFEST_FILES[@]}" katex/fonts/*.woff2
+          unzip -Z1 "$ZIP_NAME" | node -e "
+            const fs = require('fs');
+            const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+            const entries = fs.readFileSync(0, 'utf8').trim().split('\n').filter(Boolean);
+            const seen = new Set(entries);
+            if (seen.size !== entries.length) throw new Error('Duplicate entries in ZIP');
+            const required = [
+              'manifest.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+              ...manifest.content_scripts.flatMap((c) => [...c.js, ...c.css]),
+              ...Object.values(manifest.icons || {})
+            ];
+            for (const req of required) {
+              if (!seen.has(req)) throw new Error('ZIP missing ' + req);
+            }
+            const woff2 = entries.filter((e) => /^katex\/fonts\/.*\.woff2$/.test(e));
+            if (woff2.length < 20) throw new Error('ZIP missing woff2 fonts: ' + woff2.length);
+            for (const e of entries) {
+              if (/\.(woff|ttf|mjs)$/.test(e) || /^katex\/(katex\.js|katex\.css|katex-swap|README\.md|contrib\/(mhchem|copy-tex|render-a11y|mathtex|auto-render\.js))/.test(e) || /^(tests|\.git)\//.test(e) || e === 'package.json' || e === 'package-lock.json') {
+                throw new Error('ZIP contains excluded file: ' + e);
+              }
+            }
+            console.log('Verified release ZIP entries:', entries.length);
+          "
           echo "zip_name=$ZIP_NAME" >> $GITHUB_OUTPUT
         id: package
 

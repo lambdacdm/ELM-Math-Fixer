@@ -12,6 +12,7 @@
   // blocks incl. their Copy buttons) is never rebuilt — only math ranges are
   // replaced, code text is corrected in place.
 
+  const CORE = globalThis.ELMMathFixerCore;
   const MIN_ANCHOR_COMPACT = 12;
   const MAX_FULL_MATH_LENGTH = 50000;
   const FULL_ORIGINAL_CLASS = 'elm-math-full-original';
@@ -22,43 +23,11 @@
   const CODE_FENCE_FIXABLE_LANGS = new Set(['', 'none', 'latex', 'tex']);
 
   function isEscapedAtLocal(text, index) {
-    let count = 0;
-    for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) count++;
-    return count % 2 === 1;
+    return CORE.isEscapedAt(text, index);
   }
 
   function stripMarkdownForAnchor(text) {
-    const lines = String(text || '').split(/\r?\n/).map((line) => {
-      let s = line.replace(/^\s*(?:>\s?)+/, '');
-      if (/^\s*#{1,6}\s+/.test(s)) {
-        s = s.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '');
-      } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(s)) {
-        s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '');
-      } else if (/^\s*([*_-])\1{2,}\s*$/.test(s) || /^\s*={3,}\s*$/.test(s)) {
-        s = '';
-      } else if (/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(s)) {
-        s = '';
-      }
-      if (/^\s*\|.*\|\s*$/.test(s)) {
-        s = s.replace(/\|/g, ' ');
-      }
-      return s;
-    });
-    let s = lines.join('\n');
-    s = s.replace(/!\[([^\]]*)\]\([^)\n]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1');
-    s = s.replace(/<(https?:\/\/[^<>\s]+)>/g, '$1');
-    s = s.replace(/`+/g, '');
-    s = s.replace(/\*\*(.+?)\*\*/g, '$1');
-    s = s.replace(/__(.+?)__/g, '$1');
-    s = s.replace(/~~(.+?)~~/g, '$1');
-    s = s.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '$1');
-    s = s.replace(/(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])/g, '$1');
-    s = s.replace(/(?<!\\)\*\*/g, '');
-    s = s.replace(/(?<!\\)~~/g, '');
-    s = s.replace(/(^|\s)__(?=\S)/g, '$1').replace(/(?<=\S)__(?=$|[\s.,;:!?，。；：！？）)])/g, '');
-    s = s.replace(/^\s*\*(?=\S)/, '').replace(/(?<=\S)\*\s*$/, '');
-    s = s.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
-    return s;
+    return CORE.stripMarkdownSyntax(text, { stripBoundaryEmphasis: true });
   }
 
   function compactProse(text) {
@@ -80,10 +49,10 @@
 
   // ---- raw splitting (pure, node-testable) ----
 
-  function countQuotePrefix(line) {
+  function scanQuotePrefix(line, maxQuotes = Infinity) {
     let idx = 0;
     let count = 0;
-    while (idx < line.length) {
+    while (count < maxQuotes && idx < line.length) {
       let ws = idx;
       while (ws < line.length && (line[ws] === ' ' || line[ws] === '\t')) ws++;
       if (line[ws] === '>') {
@@ -94,24 +63,15 @@
       }
       break;
     }
-    return count;
+    return { count, nextIndex: idx };
+  }
+
+  function countQuotePrefix(line) {
+    return scanQuotePrefix(line).count;
   }
 
   function stripQuotePrefix(line, maxQuotes) {
-    let idx = 0;
-    let stripped = 0;
-    while (stripped < maxQuotes && idx < line.length) {
-      let ws = idx;
-      while (ws < line.length && (line[ws] === ' ' || line[ws] === '\t')) ws++;
-      if (line[ws] === '>') {
-        stripped++;
-        idx = ws + 1;
-        if (idx < line.length && (line[idx] === ' ' || line[idx] === '\t')) idx++;
-        continue;
-      }
-      break;
-    }
-    return line.slice(idx);
+    return line.slice(scanQuotePrefix(line, maxQuotes).nextIndex);
   }
 
   function matchOpeningFence(line) {
@@ -206,7 +166,6 @@
         kind: 'fence',
         lang: openFence.lang,
         body: bodyLines.join('\n'),
-        full: raw.slice(fenceStart, fenceEnd),
         start: fenceStart,
         end: fenceEnd
       });
@@ -285,15 +244,9 @@
     let recentPara = '';
     const appendOut = (chunk) => {
       out.push(chunk);
-      const breakIdx = chunk.lastIndexOf('\n');
-      if (breakIdx !== -1 && chunk.includes('\n\n')) {
-        recentPara = chunk.slice(chunk.lastIndexOf('\n\n') + 2);
-      } else {
-        recentPara += chunk;
-        if (recentPara.includes('\n\n')) {
-          recentPara = recentPara.slice(recentPara.lastIndexOf('\n\n') + 2);
-        }
-      }
+      recentPara += chunk;
+      const paraBreak = recentPara.lastIndexOf('\n\n');
+      if (paraBreak !== -1) recentPara = recentPara.slice(paraBreak + 2);
     };
     let i = 0;
     while (i < str.length) {
@@ -376,7 +329,7 @@
   function scanMathInText(text, baseOffset) {
     const base = baseOffset || 0;
     const masked = maskInlineCode(text);
-    const pattern = /\$\$[\s\S]*?\$\$|\\\[(?:\\[\s\S]|[^\\])*?\\\]|\\\((?:\\[\s\S]|[^\\])*?\\\)|\$(?!\$)(?:\\.|[^$\\\r\n])+?\$/g;
+    const pattern = new RegExp(CORE.MATH_SEGMENT_PATTERN_SOURCE, 'g');
     const items = [];
     let cursor = 0;
     let match;
@@ -540,7 +493,7 @@
   // Second-tier split: a gap holding several maths is re-split by its short
   // raw prose (searched only inside the gap span, so even short keys are
   // safe). Returns sub-gaps or null (keep the combined fallback).
-  function splitGapByShortProse(model, compacted, gap) {
+  function splitGapByShortProse(compacted, gap) {
     const { items } = gap;
     const internos = [];
     for (let idx = gap.fromItem + 1; idx < gap.toItem; idx++) {
@@ -657,18 +610,19 @@
     }
   }
 
+  function boundaryElement(boundary) {
+    const node = boundary?.node || boundary?.before || boundary?.after || null;
+    return node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+  }
+
   function gapBoundaries(model, gapStart, gapEnd) {
     if (!(gapEnd > gapStart)) return null;
     const startBoundary = boundaryFor(model, gapStart, false);
     const endBoundary = boundaryFor(model, gapEnd, true);
     if (!boundaryConnected(startBoundary) || !boundaryConnected(endBoundary)) return null;
     try {
-      const startCell = startBoundary.node
-        ? startBoundary.node.parentElement?.closest?.('td, th')
-        : (startBoundary.before || startBoundary.after)?.closest?.('td, th');
-      const endCell = endBoundary.node
-        ? endBoundary.node.parentElement?.closest?.('td, th')
-        : (endBoundary.before || endBoundary.after)?.closest?.('td, th');
+      const startCell = boundaryElement(startBoundary)?.closest?.('td, th');
+      const endCell = boundaryElement(endBoundary)?.closest?.('td, th');
       if ((startCell || endCell) && startCell !== endCell) return null;
     } catch {
       return null;
@@ -685,13 +639,9 @@
 
   function rangeTouchesCode(doc, startBoundary, endBoundary) {
     try {
-      const startEl = startBoundary.node
-        ? startBoundary.node.parentElement
-        : (startBoundary.before || startBoundary.after);
-      const endEl = endBoundary.node
-        ? endBoundary.node.parentElement
-        : (endBoundary.before || endBoundary.after);
-      if (startEl?.closest?.('pre, code') || endEl?.closest?.('pre, code')) return true;
+      if (boundaryElement(startBoundary)?.closest?.('pre, code') || boundaryElement(endBoundary)?.closest?.('pre, code')) {
+        return true;
+      }
       const probe = tempRangeFor(doc, startBoundary, endBoundary).cloneContents();
       if (probe.querySelector?.('pre, code')) return true;
     } catch {
@@ -703,9 +653,7 @@
   const CROSS_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div';
 
   function boundaryBlockElement(boundary) {
-    const node = boundary?.node || boundary?.before || boundary?.after || null;
-    const el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
-    return el?.closest?.(CROSS_BLOCK_SELECTOR) || null;
+    return boundaryElement(boundary)?.closest?.(CROSS_BLOCK_SELECTOR) || null;
   }
 
   function isBlockElementNode(node) {
@@ -826,46 +774,33 @@
   }
 
 
-  function isBenignFullError(node) {
-    const message = String(node.getAttribute?.('title') || node.textContent || '');
-    return /Undefined control sequence/.test(message);
-  }
-
   function hasAcceptableFullResult(root) {
     const errors = Array.from(root.querySelectorAll('.katex-error'));
-    if (errors.some((node) => !isBenignFullError(node))) return false;
+    if (errors.some((node) => !CORE.isBenignKatexError(node))) return false;
     if (root.querySelector('.katex')) return true;
     return errors.length > 0;
   }
 
-  function renderMathIntoNode(el) {
-    el.normalize();
-    const core = globalThis.ELMMathFixerCore;
-    if (core) {
-      const showText = (globalThis.NodeFilter && globalThis.NodeFilter.SHOW_TEXT) || 4;
-    const walker = el.ownerDocument.createTreeWalker(el, showText);
-      const textNodes = [];
-      let node;
-      while ((node = walker.nextNode())) textNodes.push(node);
-      textNodes.forEach((textNode) => {
-        const normalized = core.protectMathBoundaryWhitespace(
-          core.normalizeEscapedLatexText(textNode.textContent || '')
-        );
-        if (normalized !== textNode.textContent) textNode.textContent = normalized;
-      });
+  function isCandidateMathAllowed(combined) {
+    if (!combined || combined.length > MAX_FULL_MATH_LENGTH) return false;
+    if (CORE?.isSafeMixedTextMath && !CORE.isSafeMixedTextMath(combined, { allowUndefinedCommands: true })) {
+      return false;
     }
-    const macros = globalThis.ELMMathFixerSettings?.getActiveMacroMap?.() || {};
-    globalThis.renderMathInElement(el, {
-      delimiters: [
-        { left: '$$', right: '$$', display: true },
-        { left: '\\[', right: '\\]', display: true },
-        { left: '\\(', right: '\\)', display: false },
-        { left: '$', right: '$', display: false }
-      ],
-      throwOnError: false,
-      macros: { ...macros },
-      maxExpand: 100
-    });
+    return true;
+  }
+
+  function renderAndVerifyMathNode(rendered, rollback) {
+    try {
+      CORE.renderMathInto(rendered);
+    } catch {
+      rollback();
+      return false;
+    }
+    if (!hasAcceptableFullResult(rendered)) {
+      rollback();
+      return false;
+    }
+    return true;
   }
 
   function hideEmptiedBlocks(container) {
@@ -881,14 +816,7 @@
 
   function renderGapMath(container, model, startBoundary, endBoundary, mathItems, cacheKey) {
     const combined = mathItems.map((item) => item.text).join('\n');
-    if (!combined || combined.length > MAX_FULL_MATH_LENGTH) return false;
-    const core = globalThis.ELMMathFixerCore;
-    if (
-      core?.isSafeMixedTextMath &&
-      !core.isSafeMixedTextMath(combined, { allowUndefinedCommands: true })
-    ) {
-      return false;
-    }
+    if (!isCandidateMathAllowed(combined)) return false;
     const doc = model.doc;
     const holder = extractRangeToHolder(doc, startBoundary, endBoundary);
     if (!holder) return false;
@@ -904,36 +832,20 @@
     rendered.dataset.fullGen = cacheKey;
     rendered.textContent = combined;
     holder.after(rendered);
-    try {
-      renderMathIntoNode(rendered);
-    } catch {
-      rendered.remove();
-      restoreHolderNode(holder);
-      return false;
-    }
-    if (!hasAcceptableFullResult(rendered)) {
-      rendered.remove();
-      restoreHolderNode(holder);
+    if (!renderAndVerifyMathNode(rendered, () => { rendered.remove(); restoreHolderNode(holder); })) {
       return false;
     }
     hideEmptiedBlocks(container);
     return true;
   }
 
-  function renderWholeContainerFallback(container, model, mathItems, cacheKey, items) {
+  function renderWholeContainerFallback(container, mathItems, cacheKey, items) {
     // Never swallow prose or code blocks: this fallback is only for pure-math
     // messages with no non-whitespace prose; anything else yields to fast.
     if (Array.isArray(items) && hasNonEmptyProse(items)) return 'no-anchors';
     if (container.querySelector('pre, code')) return 'no-anchors';
     const combined = mathItems.map((item) => item.text).join('\n');
-    if (!combined || combined.length > MAX_FULL_MATH_LENGTH) return 'no-anchors';
-    const core = globalThis.ELMMathFixerCore;
-    if (
-      core?.isSafeMixedTextMath &&
-      !core.isSafeMixedTextMath(combined, { allowUndefinedCommands: true })
-    ) {
-      return 'no-anchors';
-    }
+    if (!isCandidateMathAllowed(combined)) return 'no-anchors';
     const doc = container.ownerDocument;
     const holder = doc.createElement('span');
     holder.className = FULL_ORIGINAL_CLASS;
@@ -946,20 +858,12 @@
     rendered.dataset.fullGen = cacheKey;
     rendered.textContent = combined;
     container.append(holder, rendered);
-    try {
-      renderMathIntoNode(rendered);
-    } catch {
+    const ok = renderAndVerifyMathNode(rendered, () => {
       rendered.remove();
       while (holder.firstChild) container.appendChild(holder.firstChild);
       holder.remove();
-      return 'no-anchors';
-    }
-    if (!hasAcceptableFullResult(rendered)) {
-      rendered.remove();
-      while (holder.firstChild) container.appendChild(holder.firstChild);
-      holder.remove();
-      return 'no-anchors';
-    }
+    });
+    if (!ok) return 'no-anchors';
     container.dataset.fullGen = cacheKey;
     container.dataset.fullEngine = 'gaps';
     return 'rendered';
@@ -1040,7 +944,7 @@
     return matches;
   }
 
-  function fixCodeBlocks(container, matches) {
+  function fixCodeBlocks(matches) {
     let fixed = 0;
     (matches || []).forEach(({ pre, fence }) => {
       if (!CODE_FENCE_FIXABLE_LANGS.has(fence.lang)) return;
@@ -1056,27 +960,7 @@
     return fixed;
   }
 
-  function restoreContainerFull(container) {
-    if (!container) return;
-    container.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
-    container.querySelectorAll(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc`).forEach((el) => el.remove());
-    container.querySelectorAll(`.${FULL_HIDDEN_CLASS}`).forEach((el) => {
-      el.style.display = el.dataset.elmMathOriginalDisplay || '';
-      delete el.dataset.elmMathOriginalDisplay;
-      el.classList.remove(FULL_HIDDEN_CLASS);
-    });
-    container.querySelectorAll('[data-full-code-original]').forEach((el) => {
-      el.textContent = el.dataset.fullCodeOriginal;
-      delete el.dataset.fullCodeOriginal;
-      delete el.dataset.fullCodeFixed;
-    });
-    delete container.dataset.fullGen;
-    delete container.dataset.fullEngine;
-    container.normalize?.();
-  }
-
-  function restoreAllFull(root) {
-    const scope = root || (typeof document !== 'undefined' ? document : null);
+  function restoreFullSubtree(scope, rootIsContainer) {
     if (!scope) return;
     scope.querySelectorAll(`.${FULL_ORIGINAL_CLASS}`).forEach(restoreHolderNode);
     scope.querySelectorAll(`.${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc`).forEach((el) => el.remove());
@@ -1090,11 +974,25 @@
       delete el.dataset.fullCodeOriginal;
       delete el.dataset.fullCodeFixed;
     });
-    scope.querySelectorAll('[data-full-gen], [data-full-engine]').forEach((el) => {
-      if (el.dataset && 'fullGen' in el.dataset) delete el.dataset.fullGen;
-      if (el.dataset && 'fullEngine' in el.dataset) delete el.dataset.fullEngine;
-    });
+    if (rootIsContainer) {
+      delete scope.dataset.fullGen;
+      delete scope.dataset.fullEngine;
+    } else {
+      scope.querySelectorAll('[data-full-gen], [data-full-engine]').forEach((el) => {
+        if (el.dataset && 'fullGen' in el.dataset) delete el.dataset.fullGen;
+        if (el.dataset && 'fullEngine' in el.dataset) delete el.dataset.fullEngine;
+      });
+    }
     scope.normalize?.();
+  }
+
+  function restoreContainerFull(container) {
+    restoreFullSubtree(container, true);
+  }
+
+  function restoreAllFull(root) {
+    const scope = root || (typeof document !== 'undefined' ? document : null);
+    restoreFullSubtree(scope, false);
   }
 
   function processContainerFull(container, raw, cacheKey) {
@@ -1115,9 +1013,14 @@
       return 'no-math';
     }
     const codeMatches = matchCodeBlocks(container, fences, items);
-    const codeFixed = fixCodeBlocks(container, codeMatches);
+    const codeFixed = fixCodeBlocks(codeMatches);
     const model = buildDomModel(container);
     if (!model.virtual.trim()) return 'no-anchors';
+    if (mathItems.length === 0) {
+      container.dataset.fullGen = key;
+      container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
+      return codeFixed > 0 ? 'rendered' : 'no-math';
+    }
     const anchors = computeAnchors(items);
     const compacted = compactWithMap(model.virtual);
     const located = locateAnchors(anchors, compacted);
@@ -1136,17 +1039,12 @@
     const monotonic = filterMonotonicAnchors(good);
     good.length = 0;
     good.push(...monotonic);
-    if (good.length === 0 && mathItems.length > 0) {
+    if (good.length === 0) {
       if (hasNonEmptyProse(items)) {
         if (codeFixed > 0) restoreContainerFull(container);
         return 'no-anchors';
       }
-      return renderWholeContainerFallback(container, model, mathItems, key, items);
-    }
-    if (good.length === 0) {
-      container.dataset.fullGen = key;
-      container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
-      return codeFixed > 0 ? 'rendered' : 'no-math';
+      return renderWholeContainerFallback(container, mathItems, key, items);
     }
     const mathBetween = (fromItem, toItem) =>
       items.filter((item, itemIndex) => item.kind === 'math' && itemIndex > fromItem && itemIndex < toItem);
@@ -1198,7 +1096,7 @@
         renderOneGap(gap);
         continue;
       }
-      const subGaps = splitGapByShortProse(model, compacted, gap);
+      const subGaps = splitGapByShortProse(compacted, gap);
       if (!subGaps) {
         renderOneGap(gap);
         continue;
@@ -1206,11 +1104,6 @@
       for (let j = subGaps.length - 1; j >= 0; j--) renderOneGap(subGaps[j]);
     }
     if (needsNormalize) container.normalize?.();
-    if (mathItems.length === 0) {
-      container.dataset.fullGen = key;
-      container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
-      return codeFixed > 0 ? 'rendered' : 'no-math';
-    }
     if (renderedAny) {
       container.dataset.fullGen = key;
       container.dataset.fullEngine = skippedMathGap ? 'gaps-partial' : 'gaps';
@@ -1229,18 +1122,9 @@
     restoreAllFull,
     MIN_ANCHOR_COMPACT,
     _debug: {
-      stripMarkdownForAnchor,
       hasNonEmptyProse,
-      buildDomModel,
-      compactWithMap,
-      locateAnchors,
-      gapBoundaries,
-      rangeTouchesCode,
-      renderGapMath,
-      splitGapByShortProse,
       matchCodeBlocks,
-      filterMonotonicAnchors,
-      hasAcceptableFullResult
+      filterMonotonicAnchors
     }
   };
 })();
