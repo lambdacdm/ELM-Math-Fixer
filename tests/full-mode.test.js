@@ -143,7 +143,7 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
     assert(hit.codeText === '\\frac{a}{b}' && (hit.codeClass || '').includes('language-latex'),
       `fence not rebuilt as ELM-native code: ${hit.codeText} / ${hit.codeClass}`);
     assert(hit.leftoverHeads === 0, 'original split heads leaked outside the holder');
-    assert(hit.mode === 'full' && hit.degraded === 'false', `mode/degraded wrong: ${hit.mode}/${hit.degraded}`);
+    assert(hit.mode === 'auto' && hit.degraded === 'false', `mode/degraded wrong: ${hit.mode}/${hit.degraded}`);
     assert(hit.switchRole === 'switch' && hit.ariaChecked === 'true' && hit.enabledAttr === 'true',
       `single switch not active: ${hit.switchRole}/${hit.ariaChecked}/${hit.enabledAttr}`);
 
@@ -1786,7 +1786,7 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
     });
     assert(wsMeta.open, 'workspace should open on clicking fx Math Fixer');
     assert(wsMeta.beforePrompts, 'fx Math Fixer button should sit above Prompts');
-    assert(wsMeta.activeTab === 'macros', `expected LaTeX Macros as default tab, got ${wsMeta.activeTab}`);
+    assert(wsMeta.activeTab === 'general', `expected General as default tab, got ${wsMeta.activeTab}`);
     assert(wsMeta.scrollbarGutter === 'stable both-edges', `expected scrollbar-gutter: stable both-edges, got ${wsMeta.scrollbarGutter}`);
     assert(wsMeta.launcherBg === 'rgba(0, 0, 0, 0)', `Math Fixer sidebar button should not keep green active fill, got ${wsMeta.launcherBg}`);
     assert(wsMeta.badge === `v${manifest.version}`, `expected badge v${manifest.version}, got ${wsMeta.badge}`);
@@ -1795,7 +1795,7 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
       `workspace disclaimer line missing third-party/privacy wording: ${wsMeta.disclaimer}`
     );
     assert(
-      JSON.stringify(wsMeta.tabs) === JSON.stringify(['LaTeX Macros', 'Copy Tools', 'Prompts', 'Developer', 'About']),
+      JSON.stringify(wsMeta.tabs) === JSON.stringify(['General', 'LaTeX Macros', 'Prompts', 'Developer', 'About']),
       `unexpected workspace tabs: ${JSON.stringify(wsMeta.tabs)}`
     );
     assert(wsMeta.top >= 50 && wsMeta.left >= 230, `workspace geometry did not align below header & right of sidebar: ${JSON.stringify(wsMeta)}`);
@@ -1805,7 +1805,30 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
     const stillOpenOnReclick = await wsPage.evaluate(() => document.querySelector('#elm-math-fixer-workspace')?.hidden === false);
     assert(stillOpenOnReclick, 'clicking fx Math Fixer again should remain on the Math Fixer workspace');
 
-    // LaTeX Macros tab is already active by default
+    // General tab is active by default and merges Math Repair (Auto/Lite/Raw + Switch/Mode bar) & Copy Tools.
+    const generalMeta = await wsPage.evaluate(() => {
+      const ws = document.querySelector('#elm-math-fixer-workspace');
+      const guides = Array.from(ws?.querySelectorAll('.elm-mf-mode-guide-item') || []).map((el) => ({
+        mode: el.dataset.mode,
+        active: el.classList.contains('is-active'),
+        text: el.textContent || ''
+      }));
+      const controls = Array.from(ws?.querySelectorAll('[data-setting="topBarControl"]') || []).map((el) => el.dataset.value);
+      const copyControls = ws?.querySelectorAll('[data-setting="userCopyButton"], [data-setting="selectionCopyTex"]').length || 0;
+      return { guides, controls, copyControls };
+    });
+    assert(
+      generalMeta.guides.length === 3 &&
+      generalMeta.guides.find((g) => g.mode === 'auto')?.active === true &&
+      generalMeta.guides.some((g) => g.mode === 'lite' && g.text.includes('Lightweight fix directly on the page')) &&
+      generalMeta.guides.some((g) => g.mode === 'raw' && g.text.includes('Re-renders replies from the original Markdown text')) &&
+      JSON.stringify(generalMeta.controls) === JSON.stringify(['switch', 'bar']) &&
+      generalMeta.copyControls === 2,
+      `General tab did not render expected Math Repair & Copy Tools cards: ${JSON.stringify(generalMeta)}`
+    );
+
+    // Switch to LaTeX Macros tab
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="macros"]');
     const demoChips = await wsPage.evaluate(() =>
       Array.from(document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-demo-chip')).map((c) => c.dataset.demoMacro)
     );
@@ -1915,8 +1938,8 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
       `Developer JSON report missing active repairs/perf/memory/context stats: ${JSON.stringify(devCopiedJson?.context)} / ${JSON.stringify(devCopiedJson?.repairs)}`
     );
 
-    // Switch to Copy Tools tab -> Always show user copy + Always active selection copy with \(\)
-    await wsPage.click('#elm-math-fixer-workspace [data-tab="copy"]');
+    // Switch to General tab -> Always show user copy + Always active selection copy with \(\)
+    await wsPage.click('#elm-math-fixer-workspace [data-tab="general"]');
     await wsPage.click('#elm-math-fixer-workspace [data-setting="userCopyMode"][data-value="always"]');
     await wsPage.click('#elm-math-fixer-workspace [data-setting="selectionCopyMode"][data-value="always"]');
     await wsPage.click('#elm-math-fixer-workspace [data-setting="selectionCopyDelimiters"][data-value="paren"]');
@@ -2667,6 +2690,319 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
         `25c empty chat switch must clear RAW cache and scan report: ${JSON.stringify(emptyState)}`);
 
       await spaPage.close();
+    }
+
+    // Case 26: Issue 1 — "Open full view" from Alt+click clears left sidebar even with
+    // compact (<56px) header or when Prompts button is absent.
+    {
+      const compactHeaderHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+        body { margin: 0; font-family: system-ui, sans-serif; }
+        header { display: flex; justify-content: flex-end; align-items: center; height: 54px; padding: 0 16px; border-bottom: 1px solid #ddd; }
+        aside { position: fixed; top: 54px; left: 0; width: 240px; bottom: 0; border-right: 1px solid #ddd; background: #fff; }
+        nav { display: flex; flex-direction: column; padding-top: 2px; }
+        .nav-item { display: flex; align-items: center; height: 36px; padding: 0 20px; border: 0; background: transparent; text-align: left; }
+        main { margin-left: 240px; padding: 24px; }
+      </style></head><body>
+        <header><button id="chat-icon">Chat</button></header>
+        <aside><nav>
+          <button class="nav-item" id="compact-prompts"><span>Prompts</span></button>
+          <button class="nav-item" id="compact-model-guide"><span>Model Guide</span></button>
+        </nav></aside>
+        <main><div class="markdown"><p>Sidebar clearance check $\\alpha + \\beta$.</p></div></main>
+      </body></html>`;
+      const compactPage = await setupPage(browser, {
+        viewport: { width: 1280, height: 800 },
+        url: 'https://elm.edina.ac.uk/c/test-sidebar-compact',
+        html: compactHeaderHtml,
+        initScripts: [() => {
+          localStorage.setItem('elmMathFixerEnabled', 'true');
+          localStorage.removeItem('elmMathFixerSettings');
+        }],
+        json: { chatId: 'chat-sb-compact', reply: [] }
+      });
+      await compactPage.waitForFunction(
+        () => document.querySelector('#elm-math-fixer-prompt-button.elm-mf-sidebar') !== null,
+        null,
+        { timeout: 5000 }
+      );
+      await compactPage.locator('#elm-math-fixer-toggle').click({ modifiers: ['Alt'] });
+      await compactPage.waitForSelector('#elm-math-fixer-dev-panel:not([hidden])');
+      await compactPage.click('#elm-math-fixer-dev-panel .elm-mf-dev-openfull');
+      const compactBounds = await compactPage.evaluate(() => {
+        const ws = document.querySelector('#elm-math-fixer-workspace');
+        const btnTop = document.querySelector('#elm-math-fixer-prompt-button')?.getBoundingClientRect().top ?? 0;
+        const activeTab = ws?.querySelector('.elm-mf-ws-tab.is-active')?.dataset.tab || '';
+        return {
+          btnTop,
+          wsHidden: ws?.hidden === true,
+          wsLeft: Number.parseInt(ws?.style.left || '0', 10),
+          activeTab
+        };
+      });
+      assert(
+        compactBounds.btnTop > 32 &&
+        compactBounds.btnTop < 70 &&
+        !compactBounds.wsHidden &&
+        compactBounds.activeTab === 'developer' &&
+        compactBounds.wsLeft >= 220,
+        `compact-header Open full view covered left sidebar: ${JSON.stringify(compactBounds)}`
+      );
+      await compactPage.close();
+
+      const noPromptsSidebarHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+        body { margin: 0; font-family: system-ui, sans-serif; }
+        header { display: flex; justify-content: flex-end; align-items: center; height: 54px; padding: 0 16px; border-bottom: 1px solid #ddd; }
+        aside { position: fixed; top: 54px; left: 0; width: 240px; bottom: 0; border-right: 1px solid #ddd; background: #fff; }
+        nav { display: flex; flex-direction: column; padding-top: 8px; }
+        .nav-item { display: flex; align-items: center; height: 40px; padding: 0 20px; border: 0; background: transparent; text-align: left; }
+        main { margin-left: 240px; padding: 24px; }
+      </style></head><body>
+        <header><button id="chat-icon">Chat</button></header>
+        <aside><nav>
+          <button class="nav-item" id="history-only"><span>History</span></button>
+        </nav></aside>
+        <main><div class="markdown"><p>Fallback sidebar check $\\gamma + \\delta$.</p></div></main>
+      </body></html>`;
+      const noPromptsPage = await setupPage(browser, {
+        viewport: { width: 1280, height: 800 },
+        url: 'https://elm.edina.ac.uk/c/test-sidebar-fallback',
+        html: noPromptsSidebarHtml,
+        initScripts: [() => {
+          localStorage.setItem('elmMathFixerEnabled', 'true');
+          localStorage.removeItem('elmMathFixerSettings');
+        }],
+        json: { chatId: 'chat-sb-fallback', reply: [] }
+      });
+      await noPromptsPage.waitForSelector('#elm-math-fixer-toggle');
+      await noPromptsPage.locator('#elm-math-fixer-toggle').click({ modifiers: ['Alt'] });
+      await noPromptsPage.waitForSelector('#elm-math-fixer-dev-panel:not([hidden])');
+      await noPromptsPage.click('#elm-math-fixer-dev-panel .elm-mf-dev-openfull');
+      const fallbackBounds = await noPromptsPage.evaluate(() => {
+        const ws = document.querySelector('#elm-math-fixer-workspace');
+        const activeTab = ws?.querySelector('.elm-mf-ws-tab.is-active')?.dataset.tab || '';
+        return {
+          hasSidebarBtn: Boolean(document.querySelector('#elm-math-fixer-prompt-button.elm-mf-sidebar')),
+          wsHidden: ws?.hidden === true,
+          wsLeft: Number.parseInt(ws?.style.left || '0', 10),
+          activeTab
+        };
+      });
+      assert(
+        !fallbackBounds.hasSidebarBtn &&
+        !fallbackBounds.wsHidden &&
+        fallbackBounds.activeTab === 'developer' &&
+        fallbackBounds.wsLeft >= 220,
+        `fallback visible-sidebar Open full view covered left sidebar: ${JSON.stringify(fallbackBounds)}`
+      );
+      await noPromptsPage.close();
+    }
+
+    // Case 27: Issue 2 — Off | Lite | Raw | Auto modes, Mode bar selector, strict Lite & Raw behaviors,
+    // streaming quiet gate in Raw mode, and Reset to defaults.
+    {
+      let modeFetchCount = 0;
+      const modePairedRaw1 = '已配对甲乙丙丁戊己庚辛公式 $L_n(z_1)$ 渲染测试文本结尾。';
+      const modePairedRaw3 = '流式甲乙丙丁戊己庚辛新增公式 $\\sigma_3 + \\tau_4$ 完成测试文本。';
+      const modeHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+        body { margin: 0; font-family: system-ui, sans-serif; }
+        header { display: flex; justify-content: flex-end; align-items: center; height: 56px; padding: 0 20px; border-bottom: 1px solid #ddd; }
+        aside { position: fixed; top: 56px; left: 0; width: 240px; bottom: 0; border-right: 1px solid #ddd; background: #fff; }
+        nav { display: flex; flex-direction: column; }
+        .nav-item { display: flex; align-items: center; height: 48px; padding: 0 20px; border: 0; background: transparent; text-align: left; }
+        main { margin-left: 240px; padding: 24px; }
+      </style></head><body>
+        <header><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></header>
+        <aside><nav>
+          <button class="nav-item" id="mode-prompts"><span>Prompts</span></button>
+          <button class="nav-item" id="mode-model-guide"><span>Model Guide</span></button>
+        </nav></aside>
+        <main id="mode-main">
+          <section class="markdown" id="mode-paired"><p>已配对甲乙丙丁戊己庚辛公式 $L<em>n(z</em>1)$ 渲染测试文本结尾。</p></section>
+          <section class="markdown" id="mode-unpaired"><p>未配对回复包含修复公式 $x_1 + y_2$ 测试。</p></section>
+        </main>
+      </body></html>`;
+      const modePage = await setupPage(
+        browser,
+        (route) => {
+          modeFetchCount++;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              chatId: 'chat-mode-27',
+              reply: [
+                { id: 'm1', prompt: modePairedRaw1, replyType: 'ai' },
+                { id: 'm3', prompt: modePairedRaw3, replyType: 'ai' }
+              ]
+            })
+          });
+        },
+        {
+          viewport: { width: 1280, height: 800 },
+          url: 'https://elm.edina.ac.uk/c/test-modes-27',
+          html: modeHtml,
+          initScripts: [() => {
+            localStorage.setItem('elmMathFixerEnabled', 'true');
+            localStorage.removeItem('elmMathFixerSettings');
+          }]
+        }
+      );
+
+      await modePage.waitForFunction(
+        () =>
+          document.querySelectorAll('#mode-paired .elm-math-full-doc').length === 1 &&
+          document.querySelectorAll('#mode-unpaired .katex').length >= 1,
+        null,
+        { timeout: 6000 }
+      );
+
+      // Switch top-bar control to Mode bar via General tab
+      await modePage.click('#elm-math-fixer-prompt-button');
+      await modePage.click('#elm-math-fixer-workspace [data-setting="topBarControl"][data-value="bar"]');
+      await modePage.click('#elm-math-fixer-workspace .elm-mf-ws-back');
+
+      const barCheck = await modePage.evaluate(() => {
+        const toggle = document.querySelector('#elm-math-fixer-toggle');
+        const modes = Array.from(toggle?.querySelectorAll('.elm-mf-mode') || []).map((b) => ({
+          mode: b.dataset.mode,
+          label: b.textContent.trim(),
+          checked: b.getAttribute('aria-checked')
+        }));
+        return {
+          style: toggle?.dataset.controlStyle,
+          role: toggle?.getAttribute('role'),
+          modes
+        };
+      });
+      assert(
+        barCheck.style === 'bar' &&
+        barCheck.role === 'radiogroup' &&
+        JSON.stringify(barCheck.modes.map((m) => m.mode)) === JSON.stringify(['off', 'lite', 'raw', 'auto']) &&
+        barCheck.modes.find((m) => m.mode === 'auto')?.checked === 'true',
+        `Mode bar control did not render expected 4-way selector: ${JSON.stringify(barCheck)}`
+      );
+
+      // Alt+click a Mode bar pill opens diagnostics without changing mode
+      await modePage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]').click({ modifiers: ['Alt'] });
+      await modePage.waitForSelector('#elm-math-fixer-dev-panel:not([hidden])');
+      assert(
+        await modePage.evaluate(() => globalThis.ELMMathFixerUI.getFixerMode() === 'auto'),
+        'Alt+click on Mode bar button must not change active mode'
+      );
+      await modePage.locator('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]').click({ modifiers: ['Alt'] });
+      await modePage.waitForSelector('#elm-math-fixer-dev-panel', { state: 'hidden' });
+
+      // Click Lite in Mode bar -> zero full-doc wrappers, Lite renders both, and zero raw fetches
+      const fetchesBeforeLite = modeFetchCount;
+      await modePage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]');
+      await modePage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerUI.getFixerMode() === 'lite' &&
+          document.querySelectorAll('.elm-math-full-doc').length === 0 &&
+          document.querySelectorAll('#mode-paired .katex').length >= 1 &&
+          document.querySelectorAll('#mode-unpaired .katex').length >= 1,
+        null,
+        { timeout: 5000 }
+      );
+      await modePage.evaluate(() => {
+        const extra = document.createElement('p');
+        extra.id = 'lite-extra';
+        extra.textContent = 'Lite extra $\\mu_1 + \\nu_2$.';
+        document.querySelector('#mode-unpaired').appendChild(extra);
+      });
+      await modePage.waitForFunction(
+        () => document.querySelectorAll('#lite-extra .katex').length >= 1,
+        null,
+        { timeout: 5000 }
+      );
+      assert(
+        modeFetchCount === fetchesBeforeLite,
+        `Lite mode must make zero raw fetches, jumped ${fetchesBeforeLite} -> ${modeFetchCount}`
+      );
+      await modePage.evaluate(() => document.querySelector('#lite-extra')?.remove());
+
+      // Click Raw in Mode bar -> paired keeps full-doc, unpaired stays untouched (no Lite fallback)
+      await modePage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="raw"]');
+      await modePage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerUI.getFixerMode() === 'raw' &&
+          document.querySelectorAll('#mode-paired .elm-math-full-doc').length === 1 &&
+          document.querySelectorAll('#mode-unpaired .elm-math-full-doc').length === 0 &&
+          document.querySelectorAll('#mode-unpaired .katex').length === 0,
+        null,
+        { timeout: 5000 }
+      );
+
+      // In strict Raw mode, active streaming waits for quiet without Lite preview before full-doc render
+      await modePage.evaluate(() => {
+        const main = document.querySelector('#mode-main');
+        const c3 = document.createElement('section');
+        c3.className = 'markdown';
+        c3.id = 'mode-streaming';
+        c3.innerHTML = '<p id="ms-p">流式甲乙丙丁戊己庚辛</p>';
+        main.appendChild(c3);
+        const p = c3.querySelector('#ms-p');
+        p.appendChild(document.createTextNode(' 新增'));
+        p.appendChild(document.createTextNode('公式 '));
+        p.appendChild(document.createTextNode('$\\sigma_3 '));
+        p.appendChild(document.createTextNode('+ \\tau_4$ '));
+        p.appendChild(document.createTextNode('完成测试文本。'));
+      });
+      await modePage.evaluate(() => globalThis.ELMMathFixerRuntime.scan([document.querySelector('#mode-streaming')], false));
+      const streamingRawState = await modePage.evaluate(() => ({
+        quiet: globalThis.ELMMathFixerRuntime.isMathQuiet(),
+        katexBeforeQuiet: document.querySelectorAll('#mode-streaming .katex').length,
+        rescuedBeforeQuiet: document.querySelectorAll('#mode-streaming .elm-math-fixer').length
+      }));
+      assert(
+        !streamingRawState.quiet && streamingRawState.katexBeforeQuiet === 0 && streamingRawState.rescuedBeforeQuiet === 0,
+        `Strict Raw mode must not run Lite preview during streaming: ${JSON.stringify(streamingRawState)}`
+      );
+      await modePage.waitForFunction(
+        () => document.querySelectorAll('#mode-streaming .elm-math-full-doc').length === 1,
+        null,
+        { timeout: 5000 }
+      );
+      await modePage.evaluate(() => document.querySelector('#mode-streaming')?.remove());
+
+      // Click Off -> restores original DOM
+      await modePage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="off"]');
+      await modePage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerUI.getFixerMode() === 'off' &&
+          document.querySelectorAll('#mode-main .elm-math-full-doc, #mode-main .katex').length === 0,
+        null,
+        { timeout: 5000 }
+      );
+
+      // Click Auto -> paired full-doc + unpaired Lite fallback
+      await modePage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="auto"]');
+      await modePage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerUI.getFixerMode() === 'auto' &&
+          document.querySelectorAll('#mode-paired .elm-math-full-doc').length === 1 &&
+          document.querySelectorAll('#mode-unpaired .katex').length >= 1,
+        null,
+        { timeout: 5000 }
+      );
+
+      // Reset to defaults restores Auto + Switch
+      await modePage.click('#elm-math-fixer-toggle .elm-mf-mode[data-mode="lite"]');
+      await modePage.waitForFunction(() => globalThis.ELMMathFixerUI.getFixerMode() === 'lite', null, { timeout: 5000 });
+      await modePage.click('#elm-math-fixer-prompt-button');
+      await modePage.click('#elm-math-fixer-workspace [data-tab="general"]');
+      await modePage.click('#elm-math-fixer-workspace .elm-mf-ws-footer .elm-mf-btn-secondary');
+      await modePage.waitForFunction(
+        () =>
+          globalThis.ELMMathFixerSettings.getSettings().repairMode === 'auto' &&
+          globalThis.ELMMathFixerSettings.getSettings().topBarControl === 'switch' &&
+          document.querySelector('#elm-math-fixer-toggle')?.getAttribute('role') === 'switch' &&
+          document.querySelectorAll('#mode-paired .elm-math-full-doc').length === 1,
+        null,
+        { timeout: 5000 }
+      );
+
+      await modePage.close();
     }
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');

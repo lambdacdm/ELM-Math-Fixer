@@ -6,6 +6,8 @@
   const MAX_MACROS_COUNT = 200;
 
   const DEFAULT_SETTINGS = Object.freeze({
+    repairMode: 'auto',
+    topBarControl: 'switch',
     userCopyButton: true,
     userCopyMode: 'follow',
     selectionCopyTex: true,
@@ -13,6 +15,14 @@
     selectionCopyDelimiters: 'dollar',
     macros: []
   });
+
+  function sanitizeRepairMode(value) {
+    const str = String(value || '').toLowerCase();
+    if (str === 'lite' || str === 'fast') return 'lite';
+    if (str === 'raw') return 'raw';
+    if (str === 'auto' || str === 'full') return 'auto';
+    return DEFAULT_SETTINGS.repairMode;
+  }
 
   const DEMO_MACROS = Object.freeze([
     Object.freeze({ name: '\\R', expansion: '\\mathbb{R}' }),
@@ -413,6 +423,8 @@
       ? obj.macros.slice(0, MAX_MACROS_COUNT).map(sanitizeMacroEntry)
       : [];
     return {
+      repairMode: sanitizeRepairMode(obj.repairMode),
+      topBarControl: obj.topBarControl === 'bar' ? 'bar' : DEFAULT_SETTINGS.topBarControl,
       userCopyButton: typeof obj.userCopyButton === 'boolean' ? obj.userCopyButton : DEFAULT_SETTINGS.userCopyButton,
       userCopyMode: obj.userCopyMode === 'always' ? 'always' : DEFAULT_SETTINGS.userCopyMode,
       selectionCopyTex: typeof obj.selectionCopyTex === 'boolean' ? obj.selectionCopyTex : DEFAULT_SETTINGS.selectionCopyTex,
@@ -492,6 +504,8 @@
 
   function cloneGeneralSettings(settings) {
     return {
+      repairMode: settings.repairMode,
+      topBarControl: settings.topBarControl,
       userCopyButton: settings.userCopyButton,
       userCopyMode: settings.userCopyMode,
       selectionCopyTex: settings.selectionCopyTex,
@@ -548,6 +562,8 @@
 
   function resetGeneralSettings() {
     return updateSettings({
+      repairMode: DEFAULT_SETTINGS.repairMode,
+      topBarControl: DEFAULT_SETTINGS.topBarControl,
       userCopyButton: DEFAULT_SETTINGS.userCopyButton,
       userCopyMode: DEFAULT_SETTINGS.userCopyMode,
       selectionCopyTex: DEFAULT_SETTINGS.selectionCopyTex,
@@ -915,11 +931,13 @@
       }
       const next = sanitizeSettings(readRawStorage());
       const prevSig = cachedActiveSignature;
+      const prevRepairMode = cachedSettings?.repairMode;
       if (cachedSettings && JSON.stringify(cachedSettings) === JSON.stringify(next)) return;
       cachedSettings = next;
       recomputeDiagnostics(next, true);
       const macrosChanged = cachedActiveSignature !== prevSig;
-      notifyListeners({ macrosChanged, fromStorage: true });
+      const repairModeChanged = prevRepairMode !== next.repairMode;
+      notifyListeners({ macrosChanged, repairModeChanged, fromStorage: true });
     });
   }
 

@@ -211,6 +211,97 @@ blockquote .katex-display,
   font: 600 23px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
 }
 
+#elm-math-fixer-toggle[data-control-style="bar"] {
+  background: transparent;
+  border: 1px solid var(--elm-mf-accent, #2f6f59);
+  border-radius: 999px;
+  cursor: default;
+  gap: 0;
+  height: auto;
+  margin: 0 18px 0 0;
+  min-height: 32px;
+  padding: 2px;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: #1f2933;
+  cursor: pointer;
+  font: 600 13px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  margin: 0;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode:hover {
+  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 12%, transparent);
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode[data-selected="true"] {
+  background: var(--elm-mf-accent, #2f6f59);
+  color: #fff;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--elm-mf-accent, #2f6f59) 88%, black);
+  color: #fff;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode[data-mode="off"][data-selected="true"] {
+  background: var(--elm-mf-off-thumb, #6b766f);
+  color: #fff;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode-label {
+  white-space: nowrap;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-mode[data-selected="true"][data-degraded="true"] .elm-mf-mode-label::after {
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+  display: inline-block;
+  height: 6px;
+  margin-left: 5px;
+  opacity: 0.9;
+  vertical-align: middle;
+  width: 6px;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"] .elm-mf-power-icon {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: none;
+  height: 100%;
+  line-height: 1;
+  padding: 0;
+  width: 100%;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"].elm-mf-compact {
+  border-radius: 8px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0;
+  width: 42px;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"].elm-mf-compact .elm-mf-mode {
+  display: none;
+}
+
+#elm-math-fixer-toggle[data-control-style="bar"].elm-mf-compact .elm-mf-power-icon {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+}
+
 #elm-math-fixer-dev-panel {
   background: #fff;
   border: 1px solid rgba(47, 111, 89, 0.22);
@@ -1377,6 +1468,67 @@ blockquote .katex-display,
   .elm-mf-dev-kpi-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.elm-mf-mode-guide {
+  display: grid;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.elm-mf-mode-guide-item {
+  background: #f3f7f5;
+  border: 1px solid #e0ebe5;
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 9px 12px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.elm-mf-mode-guide-item:hover {
+  border-color: #b7d2c4;
+}
+
+.elm-mf-mode-guide-item.is-active {
+  background: #eaf4ef;
+  border-color: var(--elm-mf-accent, #2f6f59);
+}
+
+.elm-mf-mode-guide-head {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.elm-mf-mode-guide-title {
+  color: #111827;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.elm-mf-mode-badge {
+  background: #dfeee7;
+  border-radius: 999px;
+  color: var(--elm-mf-accent, #2f6f59);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 8px;
+}
+
+.elm-mf-mode-guide-desc {
+  color: #374151;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.elm-mf-setting-note {
+  border-top: 1px solid #e8efeb;
+  color: #52606d;
+  font-size: 13px;
+  margin: 2px 0 0;
+  padding-top: 10px;
 }
 
 @media (max-width: 720px) {

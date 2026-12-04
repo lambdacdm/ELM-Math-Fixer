@@ -13,7 +13,7 @@ ELM Math Fixer is a small Chrome extension that improves KaTeX math rendering on
 
 For best results, use the included Math Rendering Fix prompt alongside the extension, although it is not required.
 
-Extension version: 1.4.12.
+Extension version: 1.4.13.
 
 Bundled KaTeX version: [0.19.1](https://github.com/KaTeX/KaTeX).
 
@@ -32,9 +32,9 @@ Repairs run only when the DOM matches a known failure pattern. Each repair uses 
 
 In short: if a formula ends up split, unrendered, or shown as plain text, the extension repairs it automatically.
 
-It also adds a **Math Fixer** entry at the top of ELM's left Tools sidebar that opens an in-page settings workspace where you can customize user-prompt/selection LaTeX copy behavior, define custom KaTeX macros (via table or `\newcommand` source), copy recommended prompts, and inspect local diagnostics (also reachable via `Alt+click` on the top-bar Fixer switch).
+It also adds a **Math Fixer** entry at the top of ELM's left Tools sidebar that opens an in-page settings workspace starting on **General** (repair mode, top-bar control style, and copy tools), alongside **LaTeX Macros** (table or `\newcommand` source), **Prompts**, and local **Developer** diagnostics (also reachable via `Alt+click` on the top-bar Fixer control).
 
-The Fixer switch lets you toggle repairs **On** or **Off** (default **On**). While streaming or loading raw history, it applies fast local repairs immediately for zero wait, and once the message settles it automatically upgrades to a raw-anchored rebuild using the page's own first-party chat history (read in memory only, never leaving your browser; falling back to fast repairs whenever raw text is unavailable).
+The default top-bar switch toggles repairs **On** or **Off** (or switch to **Mode bar** in **General** for direct `Off | Lite | Raw | Auto` selection). In **Auto** mode (default), it repairs formulas right away with **Lite** while a reply streams, switches to **Raw** once finished using the page's own first-party chat history (read in memory only, never leaving your browser), and lets **Lite** step in to fix anything **Raw** cannot safely handle; you can also choose **Lite** (on-page only) or strict **Raw** mode directly.
 
 ## How to Use
 
@@ -53,7 +53,7 @@ No setup is needed — the extension works automatically after you refresh ELM.
 
 ## Privacy
 
-This extension runs only on `https://elm.edina.ac.uk/`, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics execute strictly inside your browser; your preferences (Fixer state, Copy Tools settings, and custom LaTeX macros) are saved only in your browser's local `localStorage` for `https://elm.edina.ac.uk/`. When Fixer is on, it additionally reads the first-party chat history described above to upgrade repairs; the raw text and diagnostic metrics stay in memory only, are cleared when you switch chats, and are never transmitted anywhere.
+This extension runs only on `https://elm.edina.ac.uk/`, requests no extra permissions, makes zero external network requests, and does not collect, transmit, sell, or share any user data. All math rendering repairs and local diagnostics execute strictly inside your browser; your preferences (Fixer state, General settings including repair mode, top-bar control style, and copy tools, plus custom LaTeX macros) are saved only in your browser's local `localStorage` for `https://elm.edina.ac.uk/`. When **Auto** or **Raw** mode is active, it reads the first-party chat history described above in memory only, clears it when you switch chats, and never transmits it anywhere (**Lite** mode does not read chat history).
 
 </details>
 
@@ -68,7 +68,7 @@ ELM Math Fixer 是一个小型 Chrome 扩展，用于改善爱丁堡大学 [ELM 
 
 为获得最佳效果，建议将插件与内置的 Math Rendering Fix 提示词配合使用，但这不是必需的。
 
-插件版本：1.4.12。
+插件版本：1.4.13。
 
 内置 KaTeX 版本：[0.19.1](https://github.com/KaTeX/KaTeX)。
 
@@ -87,9 +87,9 @@ ELM 平台看起来会先解析 Markdown，再交给 KaTeX，因此公式可能�
 
 简而言之：公式被拆散、显示不出来或变成普通文字的情况，插件都会自动修复。
 
-同时插件在 ELM 左侧工具栏顶部提供 **Math Fixer** 入口，可打开内嵌设置工作区，本地配置提问复制按钮与划词复制 LaTeX 行为、自定义 KaTeX 宏（支持表格与 `\newcommand` 源码视图）、复制推荐提示词并查看本地诊断面板（顶部 Fixer 开关上的 `Alt+click` 悬浮诊断弹窗也会保留）。
+同时插件在 ELM 左侧工具栏顶部提供 **Math Fixer** 入口，打开内嵌设置工作区：首页 **General** 集中提供修复模式、顶栏控件形态及原 Copy Tools 复制选项配置，并保留 **LaTeX Macros**（表格与 `\newcommand` 源码视图）、**Prompts** 与本地 **Developer** 诊断面板（顶部 Fixer 控件上的 `Alt+click` 悬浮诊断弹窗同样保留）。
 
-Fixer 开关提供 **开 / 关** 切换（默认开启）。流式输出或首次加载时先立刻执行快速启发式修复，做到零等待；待页面稳定并拿到第一方聊天记录原文后，自动升级为按原文整块重建（只读内存、不离开浏览器；配不上原文时自动保留快速修复结果）。
+顶栏默认为简洁的 **开 / 关** 滑块开关，也可在 **General** 中切换为 `Off | Lite | Raw | Auto` 四档 **Mode bar**。默认 **Auto** 会在回复流式输出时先用 **Lite** 实时修复，结束后切换为基于第一方聊天记录原文的 **Raw** 重建（只读内存、不离开浏览器），并在 **Raw** 无法安全处理时由 **Lite** 做最终修补；你也可以按需固定使用 **Lite**（仅页面内修复）或严格 **Raw** 模式。
 
 ## 如何使用
 
@@ -108,6 +108,6 @@ Fixer 开关提供 **开 / 关** 切换（默认开启）。流式输出或首�
 
 ## 隐私
 
-这个插件只在 `https://elm.edina.ac.uk/` 上运行，不索取额外浏览器权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据。所有公式修复与本地诊断均在你的浏览器内完成；开关状态、Copy Tools 偏好与自定义 LaTeX 宏仅保存在你当前浏览器针对 `https://elm.edina.ac.uk/` 的本地 `localStorage` 中。开启 Fixer 时，插件会额外读取上文所述的第一方聊天记录以升级为按原文重建；原文与诊断统计只存内存、切换聊天即清空，不会传到任何地方。
+这个插件只在 `https://elm.edina.ac.uk/` 上运行，不索取额外浏览器权限、不发起任何外部网络请求，也不会收集、传输、出售或分享任何用户数据。所有公式修复与本地诊断均在你的浏览器内完成；开关状态、General 设置（修复模式、顶栏控件样式与复制工具偏好）及自定义 LaTeX 宏仅保存在你当前浏览器针对 `https://elm.edina.ac.uk/` 的本地 `localStorage` 中。处于 **Auto** 或 **Raw** 模式时，插件会读取上文所述的第一方聊天记录用于按原文渲染，原文与诊断统计只存内存、切换聊天即清空，不会传到任何地方（**Lite** 模式不会读取聊天记录）。
 
 </details>

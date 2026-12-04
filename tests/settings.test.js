@@ -49,6 +49,8 @@ function loadSettingsEnv() {
 
   // 1. Defaults & DEMO_MACROS
   const initial = S.getSettings();
+  assert(initial.repairMode === 'auto', `default repairMode should be auto, got ${initial.repairMode}`);
+  assert(initial.topBarControl === 'switch', `default topBarControl should be switch, got ${initial.topBarControl}`);
   assert(initial.userCopyButton === true, 'default userCopyButton should be true');
   assert(initial.userCopyMode === 'follow', 'default userCopyMode should be follow');
   assert(initial.selectionCopyTex === true, 'default selectionCopyTex should be true');
@@ -63,15 +65,28 @@ function loadSettingsEnv() {
     'DEMO_MACROS must be \\R, \\Q, \\Z, \\C'
   );
 
-  // 2. Settings updates, persistence & reset
+  // 2. Settings updates, repairMode/topBarControl sanitization, persistence & reset
   S.updateSettings({
+    repairMode: 'lite',
+    topBarControl: 'bar',
     userCopyButton: false,
     userCopyMode: 'always',
     selectionCopyDelimiters: 'paren'
   });
   const stored = JSON.parse(storage.getItem(S.STORAGE_KEY));
-  assert(stored.userCopyButton === false && stored.userCopyMode === 'always' && stored.selectionCopyDelimiters === 'paren',
-    'settings updates should persist to localStorage');
+  assert(
+    stored.repairMode === 'lite' &&
+    stored.topBarControl === 'bar' &&
+    stored.userCopyButton === false &&
+    stored.userCopyMode === 'always' &&
+    stored.selectionCopyDelimiters === 'paren',
+    'settings updates should persist to localStorage'
+  );
+  assert(S.updateSettings({ repairMode: 'fast' }).repairMode === 'lite', 'legacy repairMode fast should map to lite');
+  assert(S.updateSettings({ repairMode: 'full' }).repairMode === 'auto', 'legacy repairMode full should map to auto');
+  assert(S.updateSettings({ repairMode: 'bogus', topBarControl: 'bogus' }).repairMode === 'auto' &&
+    S.getSettings().topBarControl === 'switch', 'invalid repairMode/topBarControl should fall back to defaults');
+  S.updateSettings({ repairMode: 'raw', topBarControl: 'bar' });
 
   // 3. Macro additions, revision tracking, and KaTeX validation
   const rev0 = S.getMacroRevision();
@@ -122,8 +137,13 @@ function loadSettingsEnv() {
   // 5. General reset preserves macros, full reset clears all
   S.resetGeneralSettings();
   const afterGenReset = S.getSettings();
-  assert(afterGenReset.userCopyButton === true && afterGenReset.selectionCopyDelimiters === 'dollar',
-    'resetGeneralSettings should restore defaults');
+  assert(
+    afterGenReset.repairMode === 'auto' &&
+    afterGenReset.topBarControl === 'switch' &&
+    afterGenReset.userCopyButton === true &&
+    afterGenReset.selectionCopyDelimiters === 'dollar',
+    'resetGeneralSettings should restore defaults'
+  );
   assert(afterGenReset.macros.length === 7, 'resetGeneralSettings must preserve macros');
 
   S.resetSettings();

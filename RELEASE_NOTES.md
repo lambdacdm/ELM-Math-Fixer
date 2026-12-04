@@ -1,17 +1,19 @@
-# ELM Math Fixer v1.4.12
+# ELM Math Fixer v1.4.13
 
-## What's New since v1.4.11
+## What's New since v1.4.12
 
-### Long-Page Startup & Interaction Performance
-- **Viewport-first time-sliced Full-Doc rendering**: Messages visible in the viewport render first, and Full-mode document rebuilds on threads with 5+ containers yield to the main thread in short chunks (`8ms` / max 3 containers) to eliminate initial page-load freezes.
-- **Fetch-first cold startup & streaming accuracy**: On real ELM pages, cold startup fetches `/api/chat-history` immediately (deferring Fast fallback for `200ms`), tracks streaming mutations per container rather than globally so chunked SPA mounts don't stall Full-mode upgrades for 1.5s, and suppresses redundant settle re-fetches when a fresh fetch already covers settled containers.
-- **Lightweight UI & hot-path passes**: Scopes top-bar/sidebar/user-copy scans via live tag/class collections, `TreeWalker` pruning, lazy overlay hit-testing, cached `getBoundingClientRect` / `WeakSet` tracking, an expanded 2048-entry oracle LRU, early-stamp guards before foreign checks, and O(1) clean-container teardown skips.
+### General Settings, Repair Modes & Top-Bar Control
+- **New `General` workspace tab (merged with Copy Tools)**: Opens by default in the Math Fixer workspace (`General`, `LaTeX Macros`, `Prompts`, `Developer`, `About`), housing repair mode selection with user-friendly descriptions, top-bar control style, User Prompt Copy Button, Selection LaTeX Copy (`copy-tex`), and `Reset to defaults`.
+- **`Off | Lite | Raw | Auto` repair modes**:
+  - **`Auto` (Default)**: Repairs formulas immediately with `Lite` while a reply streams, switches to `Raw` once finished, and lets `Lite` step in for anything `Raw` cannot safely handle.
+  - **`Lite`**: Lightweight on-page DOM repair without reading chat history, keeping ELM's original layout untouched.
+  - **`Raw`**: Strictly renders from original Markdown text after streaming finishes, leaving messages untouched if original text cannot be safely used (no `Lite` preview or fallback).
+- **Selectable top-bar control (`Switch` vs `Mode bar`)**: Keep the default `Fixer` slider switch or switch to a 4-way `Off | Lite | Raw | Auto` pill bar directly in the ELM top bar (collapsing cleanly in compact viewports; `Alt+click` opens quick diagnostics on both styles).
+- **Unified Developer diagnostics wording**: Updated engine badges, scan kinds, and Pairing Health labels in the Developer dashboard to match `Off | Lite | Raw | Auto`.
 
-### Correctness & Regression Fixes
-- **Same-URL SPA chat switching**: Detects full container swaps on `https://elm.edina.ac.uk/elm`, resets runtime/degraded/streaming state, forces a fresh raw fetch on the first scan, and clears caches cleanly on empty chats.
-- **Trailing search-results & DOM integrity hardening**: Safely falls back trailing search-results containers to `fast-foreign` instead of hiding footers via gap mode, selects the last matching search footer while preserving a preceding `<hr>`, verifies live DOM presence before accepting `fullGen` stamps, and exempts `Cleared selected documents` notices from user copy buttons and degraded flags.
-- **Fast repair & UI fixes**: Bridges Angular `<!-- -->` comment nodes and `<strong>`/`<b>` splits in `math-repair.js`, fixes streaming Setext `.elm-math-hidden-original` duplication and deferred `restoreLocalMathChain` normalization, fixes CJK Markdown link fingerprinting in `raw-source.js`, recovers accent color after initial `:hover`, and fixes `diagFullDocCache` and built-in macro override preview invalidation.
+### UI & Layout Fixes
+- **Left-sidebar clearance on `Alt+click` -> `Open full view`**: Lowered sidebar anchor top-bound filtering (`70px` -> `32px`, excluding headers) so compact headers no longer block sidebar detection, and added visible left-sidebar fallback detection plus post-mount repositioning so full-view diagnostics never covers ELM's left sidebar.
 
 ## Install
 
-See [README](https://github.com/lambdacdm/ELM-Math-Fixer) for installation instructions. The packaged zip is attached below as `ELM-Math-Fixer-v1.4.12.zip`.
+See [README](https://github.com/lambdacdm/ELM-Math-Fixer) for installation instructions. The packaged zip is attached below as `ELM-Math-Fixer-v1.4.13.zip`.

@@ -20,6 +20,7 @@
     createCopyActionButton,
     createCardShell,
     findSidebarRoot,
+    findVisibleLeftSidebar,
     findSidebarLabel,
     childUnderAncestor,
     isVisible,
@@ -27,10 +28,11 @@
     applyFontStyles,
     getSettings,
     getExtensionVersion,
-    refreshOpenDevViews
+    refreshOpenDevViews,
+    ensurePromptLauncher
   } = INTERNAL.utils;
 
-  let workspaceActiveTab = 'macros';
+  let workspaceActiveTab = 'general';
   let macroViewMode = 'table';
   let workspaceOpenedUrl = '';
   let macroDrafts = null;
@@ -128,14 +130,17 @@
     }
 
     let left = 0;
-    const button = document.getElementById(PROMPT_BUTTON_ID);
-    if (button && button.classList.contains('elm-mf-sidebar') && isVisible(button)) {
-      const sidebarEl = findSidebarRoot(button);
-      if (sidebarEl && isVisible(sidebarEl)) {
-        const sRect = sidebarEl.getBoundingClientRect();
-        if (sRect.width > 0 && sRect.right > 0 && sRect.right < window.innerWidth * 0.55) {
-          left = Math.round(sRect.right);
-        }
+    let sidebarEl = typeof findVisibleLeftSidebar === 'function' ? findVisibleLeftSidebar() : null;
+    if (!sidebarEl) {
+      const button = document.getElementById(PROMPT_BUTTON_ID);
+      if (button && button.classList.contains('elm-mf-sidebar') && isVisible(button)) {
+        sidebarEl = findSidebarRoot(button);
+      }
+    }
+    if (sidebarEl && isVisible(sidebarEl)) {
+      const sRect = sidebarEl.getBoundingClientRect();
+      if (sRect.width > 0 && sRect.right > 0 && sRect.right < window.innerWidth * 0.55) {
+        left = Math.round(sRect.right);
       }
     }
     return { top, left };
@@ -311,6 +316,7 @@
     const toolsText = ((toolsBtn?.textContent || '') + ' ' + (toolsBtn?.getAttribute?.('aria-label') || '')).trim();
     if (toolsBtn && /\b(?:close|open|toggle)\s+tools\b/i.test(toolsText)) {
       setTimeout(() => positionWorkspace(), 80);
+      setTimeout(() => positionWorkspace(), 260);
       return;
     }
 
@@ -423,17 +429,98 @@
     return card;
   }
 
-  function renderWorkspaceCopyToolsTab(panel) {
+  const REPAIR_MODE_GUIDE_OPTIONS = [
+    {
+      value: 'auto',
+      label: 'Auto',
+      badge: 'Default',
+      desc: "Best for everyday use. Repairs formulas right away with Lite while a reply streams, switches to Raw once finished, and lets Lite step in to fix anything Raw can't safely handle."
+    },
+    {
+      value: 'lite',
+      label: 'Lite',
+      desc: "Lightweight fix directly on the page without reading chat history. Instant and keeps ELM's original layout untouched."
+    },
+    {
+      value: 'raw',
+      label: 'Raw',
+      desc: "Re-renders replies from the original Markdown text instead of patching the page. Waits until streaming finishes, and leaves a message as-is if its original text can't be safely used."
+    }
+  ];
+
+  function renderWorkspaceGeneralTab(panel) {
     panel.replaceChildren();
     const SETTINGS = globalThis.ELMMathFixerSettings;
     const s = getSettings();
 
     const cards = devEl('div', 'elm-mf-ws-stack');
-    const updateAndRefresh = (patch) => {
+    const updateAndRefresh = (patch, rerenderMath = false) => {
       SETTINGS?.updateSettings?.(patch);
-      notifySettingsChanged(false);
-      renderWorkspaceCopyToolsTab(panel);
+      notifySettingsChanged(rerenderMath);
+      renderWorkspaceGeneralTab(panel);
     };
+
+    const repairCard = devEl('section', 'elm-mf-card');
+    const repairHead = devEl('div', 'elm-mf-card-head');
+    const repairTitleWrap = devEl('div');
+    repairTitleWrap.appendChild(devEl('h2', 'elm-mf-card-title', 'Math Repair'));
+    repairTitleWrap.appendChild(devEl('p', 'elm-mf-card-desc',
+      'Choose how ELM Math Fixer repairs math formulas and how it appears in the top bar.'));
+    repairHead.appendChild(repairTitleWrap);
+    repairCard.appendChild(repairHead);
+
+    const activeRepairMode = s.repairMode === 'lite' || s.repairMode === 'raw' ? s.repairMode : 'auto';
+    const modeRow = devEl('div', 'elm-mf-setting-row');
+    modeRow.append(
+      devEl('span', 'elm-mf-setting-label', 'Repair mode'),
+      createSegmentedControl(
+        'repairMode',
+        REPAIR_MODE_GUIDE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })),
+        activeRepairMode,
+        false,
+        (value) => updateAndRefresh({ repairMode: value }, true)
+      )
+    );
+    repairCard.appendChild(modeRow);
+
+    const modeGuide = devEl('div', 'elm-mf-mode-guide');
+    REPAIR_MODE_GUIDE_OPTIONS.forEach((opt) => {
+      const item = devEl('div', 'elm-mf-mode-guide-item');
+      item.dataset.mode = opt.value;
+      const isSelected = activeRepairMode === opt.value;
+      item.classList.toggle('is-active', isSelected);
+      item.addEventListener('click', () => {
+        if (activeRepairMode === opt.value) return;
+        updateAndRefresh({ repairMode: opt.value }, true);
+      });
+      const itemHead = devEl('div', 'elm-mf-mode-guide-head');
+      itemHead.appendChild(devEl('span', 'elm-mf-mode-guide-title', opt.label));
+      if (opt.badge) itemHead.appendChild(devEl('span', 'elm-mf-mode-badge', opt.badge));
+      item.appendChild(itemHead);
+      item.appendChild(devEl('p', 'elm-mf-mode-guide-desc', opt.desc));
+      modeGuide.appendChild(item);
+    });
+    repairCard.appendChild(modeGuide);
+
+    const controlStyle = s.topBarControl === 'bar' ? 'bar' : 'switch';
+    const controlRow = devEl('div', 'elm-mf-setting-row');
+    controlRow.append(
+      devEl('span', 'elm-mf-setting-label', 'Top-bar control'),
+      createSegmentedControl(
+        'topBarControl',
+        [
+          { value: 'switch', label: 'Switch' },
+          { value: 'bar', label: 'Mode bar' }
+        ],
+        controlStyle,
+        false,
+        (value) => updateAndRefresh({ topBarControl: value }, false)
+      )
+    );
+    repairCard.appendChild(controlRow);
+    repairCard.appendChild(devEl('p', 'elm-mf-setting-note',
+      'Mode bar shows Off | Lite | Raw | Auto directly in the top bar. Alt+click either control to open quick diagnostics.'));
+    cards.appendChild(repairCard);
 
     cards.appendChild(createToggleCard({
       title: 'User Prompt Copy Button',
@@ -496,8 +583,8 @@
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', () => {
       SETTINGS?.resetGeneralSettings?.();
-      notifySettingsChanged(false);
-      renderWorkspaceCopyToolsTab(panel);
+      notifySettingsChanged(true);
+      renderWorkspaceGeneralTab(panel);
     });
     footer.appendChild(resetBtn);
     cards.appendChild(footer);
@@ -1159,8 +1246,8 @@
     });
     const tabPanel = el.querySelector('.elm-mf-ws-tabpanel');
     if (!tabPanel) return;
-    if (workspaceActiveTab === 'macros') renderWorkspaceMacrosTab(tabPanel);
-    else if (workspaceActiveTab === 'copy') renderWorkspaceCopyToolsTab(tabPanel);
+    if (workspaceActiveTab === 'general') renderWorkspaceGeneralTab(tabPanel);
+    else if (workspaceActiveTab === 'macros') renderWorkspaceMacrosTab(tabPanel);
     else if (workspaceActiveTab === 'prompts') renderWorkspacePromptsTab(tabPanel);
     else if (workspaceActiveTab === 'developer') {
       INTERNAL.diagnostics.renderWorkspaceDeveloperTab?.(tabPanel, () => workspaceActiveTab === 'developer');
@@ -1218,7 +1305,7 @@
     titleRow.appendChild(devEl('span', 'elm-mf-ws-version', 'v' + getExtensionVersion()));
     header.appendChild(titleRow);
     header.appendChild(devEl('p', 'elm-mf-ws-subtitle',
-      'Configure custom LaTeX macros, copy tools, recommended prompts, diagnostics, and extension info locally in your browser.'));
+      'Configure repair mode, top-bar control, custom LaTeX macros, copy tools, recommended prompts, diagnostics, and extension info locally in your browser.'));
     header.appendChild(devEl('p', 'elm-mf-ws-disclaimer',
       'Independent third-party extension, not affiliated with ELM, EDINA, or the University of Edinburgh. No user data is collected.'));
     inner.appendChild(header);
@@ -1226,8 +1313,8 @@
     const tabList = devEl('div', 'elm-mf-ws-tabs');
     tabList.setAttribute('role', 'tablist');
     [
+      { id: 'general', label: 'General' },
       { id: 'macros', label: 'LaTeX Macros' },
-      { id: 'copy', label: 'Copy Tools' },
       { id: 'prompts', label: 'Prompts' },
       { id: 'developer', label: 'Developer' },
       { id: 'about', label: 'About' }
@@ -1268,6 +1355,9 @@
     }
 
     if (!workspace || !workspace.isConnected) workspace = buildWorkspace();
+    if (!document.getElementById(PROMPT_BUTTON_ID)) {
+      ensurePromptLauncher?.();
+    }
     // Sample underlying ELM surface & Back link BEFORE showing the overlay
     // (when closed, elementsFromPoint hits the live ELM pane directly).
     const wasHidden = workspace.hidden;
@@ -1287,6 +1377,12 @@
     setWorkspaceGlobalListeners(true);
     renderWorkspaceActiveTab(workspace);
     updateWorkspaceLauncherState();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const ws = document.getElementById(WORKSPACE_ID);
+        if (ws && !ws.hidden) positionWorkspace(ws);
+      });
+    }
   }
 
   function attachWorkspaceLauncher(button) {
@@ -1302,7 +1398,7 @@
   Object.assign(INTERNAL.workspace, {
     openTab(tabId) {
       flushTableMacroDrafts();
-      workspaceActiveTab = tabId;
+      workspaceActiveTab = tabId === 'copy' ? 'general' : tabId;
       toggleWorkspace(true);
     },
     closeIfUrlChanged() {
@@ -1335,6 +1431,13 @@
         }
       }
     },
+    refreshGeneralTabIfOpen() {
+      const workspace = document.getElementById(WORKSPACE_ID);
+      if (workspace && !workspace.hidden && workspaceActiveTab === 'general') {
+        const panel = workspace.querySelector('.elm-mf-ws-tabpanel');
+        if (panel) renderWorkspaceGeneralTab(panel);
+      }
+    },
     attachLauncher: attachWorkspaceLauncher
   });
 
@@ -1346,7 +1449,7 @@
 
   globalThis.ELMMathFixerSettings?.onChange?.((_, meta) => {
     if (!meta?.fromStorage) return;
-    notifySettingsChanged(meta.macrosChanged);
+    notifySettingsChanged(Boolean(meta.macrosChanged || meta.repairModeChanged));
     const workspace = document.getElementById(WORKSPACE_ID);
     if (workspace && !workspace.hidden) {
       if (!(workspaceActiveTab === 'macros' && macroDraftsDirty)) {

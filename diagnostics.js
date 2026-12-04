@@ -64,11 +64,35 @@
   };
 
   const DEV_ENGINES = {
-    'fast-foreign': 'fast (foreign chrome)',
-    'fast-no-anchors': 'fast (no anchors)',
-    'fast-gaps-noop': 'fast (gaps skipped)',
-    'fast-fallback': 'fast (gap threw)'
+    'fast-foreign': 'Lite (foreign chrome)',
+    'fast-no-anchors': 'Lite (no anchors)',
+    'fast-gaps-noop': 'Lite (gaps skipped)',
+    'fast-fallback': 'Lite (gap threw)',
+    'raw-skipped-foreign': 'Skipped (foreign)',
+    'raw-no-anchors': 'Skipped (no anchors)',
+    'raw-gaps-noop': 'Skipped (gaps)',
+    'raw-fallback-skipped': 'Skipped (gap threw)',
+    'raw-unpaired': 'Skipped (unpaired)'
   };
+
+  const DEV_SCAN_KINDS = {
+    'full': 'raw',
+    'lite': 'lite',
+    'fast': 'lite',
+    'streaming-fast': 'streaming (lite)',
+    'full-no-cache': 'lite fallback (no cache)',
+    'full-fetch-failed': 'lite fallback (fetch failed)',
+    'full-ensure-failed': 'lite fallback',
+    'raw-no-cache': 'raw (no cache)',
+    'raw-fetch-failed': 'raw (fetch failed)',
+    'raw-ensure-failed': 'raw unavailable',
+    'off-restore': 'off'
+  };
+
+  function formatScanKindLabel(kind) {
+    if (!kind) return null;
+    return DEV_SCAN_KINDS[kind] || kind;
+  }
 
   // ---- Developer Diagnostics ----
 
@@ -431,11 +455,13 @@
 
     return {
       enabled: typeof UI?.isFixerEnabled === 'function' ? UI.isFixerEnabled() : true,
-      mode: typeof UI?.getFixerMode === 'function' ? UI.getFixerMode() : 'full',
+      mode: typeof UI?.getFixerMode === 'function' ? UI.getFixerMode() : 'auto',
       version,
       katexVersion,
       context,
       settings: {
+        repairMode: s.repairMode,
+        topBarControl: s.topBarControl,
         userCopyButton: s.userCopyButton,
         userCopyMode: s.userCopyMode,
         selectionCopyTex: s.selectionCopyTex,
@@ -582,12 +608,17 @@
 
   function formatEngineBadge(engine) {
     if (!engine) return createDevPill('-', 'muted');
-    if (engine === 'doc') return createDevPill('full-doc', 'ok');
-    if (engine === 'gaps' || engine === 'gaps-no-op') return createDevPill(engine === 'gaps' ? 'gaps' : 'gaps (no-op)', 'ok');
-    if (engine === 'gaps-partial') return createDevPill('gaps + fast', 'warn');
+    if (engine === 'doc') return createDevPill('Raw (doc)', 'ok');
+    if (engine === 'gaps') return createDevPill('Raw (gaps)', 'ok');
+    if (engine === 'gaps-no-op') return createDevPill('Raw (no math)', 'ok');
+    if (engine === 'gaps-partial') return createDevPill('Raw + Lite', 'warn');
+    if (engine === 'system-notice') return createDevPill('System notice', 'muted');
     if (engine.startsWith('fast')) {
-      const text = engine === 'fast' ? 'fast' : (DEV_ENGINES[engine] || engine);
+      const text = engine === 'fast' ? 'Lite' : (DEV_ENGINES[engine] || engine);
       return createDevPill(text, 'warn');
+    }
+    if (engine.startsWith('raw-')) {
+      return createDevPill(DEV_ENGINES[engine] || engine, 'warn');
     }
     return createDevPill(DEV_ENGINES[engine] || engine, 'muted');
   }
@@ -753,29 +784,36 @@
           ? ['Moderate', 'muted']
           : ['Slow', 'warn'];
     const speedVal = lastMs !== null ? formatMs(lastMs) : 'n/a';
-    const speedSub = `${perf?.lastKind || 'idle'} · fetch ${perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'} · ${perf?.scans || 0} scans`;
+    const speedSub = `${formatScanKindLabel(perf?.lastKind) || 'idle'} · fetch ${perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'} · ${perf?.scans || 0} scans`;
     kpiGrid.appendChild(createDevKpiCard('Render Speed', speedVal, speedSub, speedPill[0], speedPill[1]));
 
     const pairedCount = pairingDecisions.filter((d) => d.paired).length;
-    const pairingPill = scan?.degraded === true
-      ? ['Fallback', 'warn']
-      : pairingDecisions.length > 0 && pairedCount === pairingDecisions.length
-        ? ['Aligned', 'ok']
-        : pairingDecisions.length > 0
-          ? ['Partial', 'warn']
-          : ['No data', 'muted'];
-    const pairingVal = pairingDecisions.length > 0
-      ? `${pairedCount} / ${pairingDecisions.length}`
-      : dom.fullDocContainers > 0
-        ? `${dom.fullDocContainers} full-doc`
-        : 'n/a';
-    const pairingSub = scan?.degraded === true
-      ? 'Fallback heuristics used on >=1 reply'
-      : scan?.degraded === null
-        ? 'Streaming fast preview (waiting for settle)'
-        : pairingDecisions.length > 0
-          ? `${pairedCount} replies matched to raw Markdown`
-          : 'Open a chat and run a scan to inspect pairing';
+    const isLiteMode = report.mode === 'lite';
+    const pairingPill = isLiteMode
+      ? ['Lite mode', 'muted']
+      : scan?.degraded === true
+        ? [report.mode === 'raw' ? 'Partial skip' : 'Fallback', 'warn']
+        : pairingDecisions.length > 0 && pairedCount === pairingDecisions.length
+          ? ['Aligned', 'ok']
+          : pairingDecisions.length > 0
+            ? ['Partial', 'warn']
+            : ['No data', 'muted'];
+    const pairingVal = isLiteMode
+      ? 'Not used'
+      : pairingDecisions.length > 0
+        ? `${pairedCount} / ${pairingDecisions.length}`
+        : dom.fullDocContainers > 0
+          ? `${dom.fullDocContainers} raw-doc`
+          : 'n/a';
+    const pairingSub = isLiteMode
+      ? 'Lite mode runs on-page without raw chat pairing'
+      : scan?.degraded === true
+        ? (report.mode === 'raw' ? 'Raw skipped >=1 reply (strict mode)' : 'Lite fallback used on >=1 reply')
+        : scan?.degraded === null
+          ? 'Streaming Lite preview (waiting for settle)'
+          : pairingDecisions.length > 0
+            ? `${pairedCount} replies matched to raw Markdown`
+            : 'Open a chat and run a scan to inspect pairing';
     kpiGrid.appendChild(createDevKpiCard('Pairing Health', pairingVal, pairingSub, pairingPill[0], pairingPill[1]));
 
     const cachePill = mem && mem.rawCacheReplies > 0
@@ -796,6 +834,7 @@
     );
     const runtimeKv = devEl('div', 'elm-mf-dev-kv');
     appendDevKvRow(runtimeKv, 'Fixer', createDevPill(report.enabled ? 'On' : 'Off', report.enabled ? 'ok' : 'muted'));
+    appendDevKvRow(runtimeKv, 'Repair control', `${report.settings.repairMode || 'auto'} (${report.settings.topBarControl === 'bar' ? 'mode bar' : 'switch'})`);
     appendDevKvRow(runtimeKv, 'Version', `${report.version ? 'v' + report.version : 'n/a'} · KaTeX ${report.katexVersion || 'n/a'}`);
     appendDevKvRow(
       runtimeKv,
@@ -824,7 +863,7 @@
       perfMemKv,
       'Last render',
       perf && perf.lastRenderMs !== null
-        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${perf.lastKind})` : ''}`
+        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${formatScanKindLabel(perf.lastKind)})` : ''}`
         : 'n/a'
     );
     appendDevKvRow(
@@ -842,7 +881,7 @@
     appendDevKvRow(
       perfMemKv,
       'Visible math DOM',
-      `${dom.katexNodes} KaTeX (${dom.fullDocContainers} full-doc, ${dom.remainingErrors || 0} errors)`
+      `${dom.katexNodes} KaTeX (${dom.fullDocContainers} raw-doc, ${dom.remainingErrors || 0} errors)`
     );
     appendDevKvRow(
       perfMemKv,
@@ -881,7 +920,7 @@
     const msgSummaryLeft = devEl('span', 'elm-mf-dev-summary-title', 'Message breakdown');
     const msgBadges = devEl('span', 'elm-mf-dev-summary-badges');
     msgBadges.appendChild(createDevPill(`${mergedRows.length} messages`, 'muted'));
-    if (scan?.degraded === true) msgBadges.appendChild(createDevPill('Fallback used', 'warn'));
+    if (scan?.degraded === true) msgBadges.appendChild(createDevPill(report.mode === 'raw' ? 'Partial skip' : 'Lite fallback', 'warn'));
     msgSummary.append(msgSummaryLeft, msgBadges);
     msgDetails.appendChild(msgSummary);
 
@@ -970,7 +1009,7 @@
     if (!scan) {
       appendDevKvRow(scanKv, 'Last scan', 'none recorded yet');
     } else {
-      appendDevKvRow(scanKv, 'Scan kind', scan.kind || 'n/a');
+      appendDevKvRow(scanKv, 'Scan kind', formatScanKindLabel(scan.kind) || 'n/a');
       appendDevKvRow(scanKv, 'Container jobs', scan.jobs);
       const timingParts = [];
       if (scan.renderMs !== null && scan.renderMs !== undefined) timingParts.push(`render ${formatMs(scan.renderMs)}`);
@@ -992,7 +1031,7 @@
     panel.replaceChildren();
     const topbar = devEl('div', 'elm-mf-dev-topbar');
     topbar.appendChild(devEl('div', 'elm-mf-help',
-      'In-memory diagnostics (same live data as Alt+click on the top-bar Fixer switch). JSON includes chat identifiers and short previews; review before sharing.'));
+      'In-memory diagnostics (same live data as Alt+click on the top-bar Fixer control). JSON includes chat identifiers and short previews; review before sharing.'));
     const body = devEl('div', 'elm-mf-devbody elm-mf-dev-dashboard');
     const actions = buildDiagnosticsActions(() => {
       const workspace = document.getElementById(WORKSPACE_ID);

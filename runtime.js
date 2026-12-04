@@ -126,13 +126,32 @@
     queuedSettleRawForce = false;
   }
 
+  function normalizeRuntimeMode(rawMode) {
+    const m = String(rawMode || '').toLowerCase();
+    if (m === 'lite' || m === 'fast') return 'lite';
+    if (m === 'raw') return 'raw';
+    if (m === 'auto' || m === 'full') return 'auto';
+    if (m === 'off') return 'off';
+    return 'auto';
+  }
+
+  function getCurrentRuntimeMode() {
+    return typeof UI.getFixerMode === 'function'
+      ? normalizeRuntimeMode(UI.getFixerMode())
+      : (UI.isFixerEnabled() ? 'lite' : 'off');
+  }
+
+  function isRawMode(mode) {
+    return mode === 'auto' || mode === 'raw';
+  }
+
   function scan(roots = [document], refreshUi = true, options = {}) {
     return runUnobserved(() => {
       const urlChanged = handleUrlChangeIfNeeded();
       const spaSwitched = !urlChanged && detectSpaChatSwitch();
       const effectiveRoots = (urlChanged || spaSwitched) ? [document] : roots;
       if (refreshUi || urlChanged || spaSwitched) UI.ensurePromptLauncher();
-      const mode = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
+      const mode = getCurrentRuntimeMode();
       if (mode === 'off') {
         clearQuietUpgradeTimer();
         clearColdFastTimer();
@@ -155,11 +174,26 @@
 
       const jobs = collectScanJobs(effectiveRoots);
       log('matched scan jobs:', jobs.length);
-      if (mode === 'full' && FULL && RAW) {
-        return scanFullJobs(jobs, options);
+      if (isRawMode(mode) && FULL && RAW) {
+        return scanFullJobs(jobs, options, mode);
       }
-      runFastBatch(jobs, { mode, kind: 'fast', degraded: mode === 'full', recordEmptyPerf: false });
-      if (mode === 'full') {
+      if (mode === 'lite') {
+        clearQuietUpgradeTimer();
+        clearColdFastTimer();
+        runFastBatch(jobs, {
+          mode: 'lite',
+          kind: 'lite',
+          degraded: false,
+          restoreFull: true,
+          markDegraded: false,
+          recordEmptyPerf: jobs.length > 0,
+          syncAndRefresh: true
+        });
+        return;
+      }
+      const rawFallbackMode = isRawMode(mode);
+      runFastBatch(jobs, { mode, kind: 'fast', degraded: rawFallbackMode, restoreFull: true, recordEmptyPerf: false });
+      if (rawFallbackMode) {
         jobs.forEach(({ container }) => markContainerDegraded(container, true));
         syncPageDegradedState(true);
       }
@@ -326,8 +360,7 @@
     quietUpgradeTimer = setTimeout(() => {
       quietUpgradeTimer = null;
       clearPendingSettleState();
-      const enabled = typeof UI.isFixerEnabled === 'function' ? UI.isFixerEnabled() : true;
-      if (!enabled) return;
+      if (!isRawMode(getCurrentRuntimeMode())) return;
       if (!isMathQuiet()) {
         scheduleQuietFullUpgrade();
         return;
@@ -349,6 +382,15 @@
     }
   }
 
+  function restoreCleanOnly(container) {
+    restoreFullBeforeFast(container);
+    try {
+      MATH_REPAIR.restoreContainerRescuedMath?.(container);
+    } catch {
+      // Best-effort restore.
+    }
+  }
+
   function fallbackContainer(container, affectedRoots = null, degradedFlag = undefined) {
     restoreFullBeforeFast(container);
     processContainer(container, affectedRoots);
@@ -358,7 +400,7 @@
   function runFastBatch(jobs, opts = {}) {
     const {
       kind = 'fast',
-      mode = 'full',
+      mode = 'auto',
       degraded = null,
       fetchMs = null,
       requireConnected = false,
@@ -366,13 +408,22 @@
       markDegraded = undefined,
       passAffectedRoots = true,
       recordEmptyPerf = true,
-      syncAndRefresh = false
+      syncAndRefresh = false,
+      skipRepair = false
     } = opts;
     const start = nowMs();
     jobs.forEach(({ container, roots: affectedRoots }) => {
       if (requireConnected && !container.isConnected) return;
       if (restoreFull) restoreFullBeforeFast(container);
-      processContainer(container, passAffectedRoots ? affectedRoots : null);
+      if (skipRepair) {
+        try {
+          MATH_REPAIR.restoreContainerRescuedMath?.(container);
+        } catch {
+          // Best-effort restore.
+        }
+      } else {
+        processContainer(container, passAffectedRoots ? affectedRoots : null);
+      }
       if (markDegraded !== undefined) markContainerDegraded(container, markDegraded);
     });
     const renderMs = roundMs(nowMs() - start);
@@ -384,11 +435,11 @@
     }
   }
 
-  function isContainerSettled(container, expectedRenderKey) {
+  function isContainerSettled(container, expectedRenderKey, scanMode = 'auto') {
     if (!container?.isConnected || dirtyContainers.has(container)) return false;
     return (
       (container.dataset?.fullGen === expectedRenderKey && Boolean(container.dataset?.fullEngine)) ||
-      settledContainerKey.get(container) === expectedRenderKey
+      settledContainerKey.get(container) === `${expectedRenderKey}|${scanMode}`
     );
   }
 
@@ -426,11 +477,11 @@
     }
   }
 
-  // Full mode: raw-anchored replacement wins wherever the raw reply pairs;
-  // containers without raw fall back to the fast heuristic pipeline. While
-  // streaming or cold-caching, run Fast immediately for zero wait and upgrade
-  // to Full once raw text arrives and the page is quiet.
-  function scanFullJobs(jobs, options = {}) {
+  // Full/Raw mode: raw-anchored replacement wins wherever raw pairs;
+  // in `auto` mode, containers without raw or during streaming/cold-fetch fall
+  // back to Lite heuristics. In strict `raw` mode, Lite never runs.
+  function scanFullJobs(jobs, options = {}, scanMode = 'auto') {
+    const allowLiteFallback = scanMode === 'auto';
     for (const c of trackedContainers) {
       if (!CORE.isConnectedSafe(c)) trackedContainers.delete(c);
     }
@@ -445,7 +496,9 @@
       return;
     }
     if (!isMathQuiet()) {
-      runFastBatch(jobs, { kind: 'streaming-fast', mode: 'full', degraded: null });
+      if (allowLiteFallback) {
+        runFastBatch(jobs, { kind: 'streaming-fast', mode: scanMode, degraded: null });
+      }
       scheduleQuietFullUpgrade();
       return;
     }
@@ -470,14 +523,15 @@
       Boolean(warmKey) &&
       perfStats.scans > 0 &&
       lastScanReport?.kind === 'full' &&
-      jobs.every(({ container }) => isContainerSettled(container, expectedRenderKey))
+      lastScanReport?.mode === scanMode &&
+      jobs.every(({ container }) => isContainerSettled(container, expectedRenderKey, scanMode))
     ) {
       syncPageDegradedState(false);
       return;
     }
     const hasWarmCache = Boolean(warmKey);
     const onElmPage = typeof RAW.isElmPage === 'function' ? RAW.isElmPage() : false;
-    if (!hasWarmCache && !onElmPage) {
+    if (allowLiteFallback && !hasWarmCache && !onElmPage) {
       jobs.forEach(({ container, roots: affectedRoots }) => {
         if (!container.isConnected) return;
         if (container.dataset?.fullGen || container.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
@@ -500,17 +554,24 @@
       ensure = null;
     }
     if (!ensure || typeof ensure.then !== 'function') {
-      runFastBatch(jobs, { kind: 'full-ensure-failed', mode: 'full', degraded: true, markDegraded: true });
-      syncPageDegradedState(true);
+      runFastBatch(jobs, {
+        kind: allowLiteFallback ? 'full-ensure-failed' : 'raw-ensure-failed',
+        mode: scanMode,
+        degraded: true,
+        restoreFull: !allowLiteFallback,
+        skipRepair: !allowLiteFallback,
+        markDegraded: true,
+        syncAndRefresh: true
+      });
       return;
     }
     clearColdFastTimer();
-    if (!hasWarmCache && onElmPage) {
+    if (allowLiteFallback && !hasWarmCache && onElmPage) {
       const token = ++coldFastToken;
       coldFastTimer = setTimeout(() => {
         coldFastTimer = null;
         if (token !== coldFastToken || activeScanEpoch !== scanEpoch || location.href !== scanUrl) return;
-        if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+        if (getCurrentRuntimeMode() !== scanMode) return;
         runUnobserved(() => {
           runViewportFastFallback(jobs);
         });
@@ -525,7 +586,7 @@
       const fetchMs = roundMs(nowMs() - fetchStart);
       const work = fullChain.then(async () => {
         if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-        if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+        if (getCurrentRuntimeMode() !== scanMode) return;
         let state = null;
         let setupAborted = false;
         let renderMsAccum = 0;
@@ -548,19 +609,20 @@
               if (liveContainers.length > 0) {
                 Promise.resolve().then(() => {
                   if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-                  if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+                  if (getCurrentRuntimeMode() !== scanMode) return;
                   scan(liveContainers, false, { rawForce: false });
                 });
               }
               return;
             }
             runFastBatch(jobs, {
-              kind: 'full-no-cache',
-              mode: 'full',
+              kind: allowLiteFallback ? 'full-no-cache' : 'raw-no-cache',
+              mode: scanMode,
               degraded: true,
               fetchMs,
               requireConnected: true,
               restoreFull: true,
+              skipRepair: !allowLiteFallback,
               markDegraded: true,
               syncAndRefresh: true
             });
@@ -625,13 +687,14 @@
 
         if (setupAborted || !state) return;
 
+        const settledTag = `${state.renderKey}|${scanMode}`;
         const processJobEntry = ({ job, origIdx }) => {
           const { container } = job;
           if (!container.isConnected) {
             degradedContainers.delete(container);
             return;
           }
-          const entry = { preview: previewText(container), paired: false, foreign: false, engine: 'fast' };
+          const entry = { preview: previewText(container), paired: false, foreign: false, engine: allowLiteFallback ? 'fast' : 'raw-skipped' };
           let entryDegraded = false;
           const raw = state.rawFor(container);
           const renderKey = state.renderKey;
@@ -654,12 +717,18 @@
               : (FULLDOC?.hasForeignContent?.(container) ? { mode: 'block', reason: 'foreign' } : { mode: 'none' });
             if (foreignPolicy.mode === 'block') {
               dirtyContainers.delete(container);
-              if (settledContainerKey.get(container) !== renderKey) state.anyWorkDone = true;
-              settledContainerKey.set(container, renderKey);
+              if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
+              settledContainerKey.set(container, settledTag);
               entry.foreign = true;
               if (foreignPolicy.reason) entry.foreignReason = foreignPolicy.reason;
-              entry.engine = 'fast-foreign';
-              fallbackContainer(container, null, false);
+              if (allowLiteFallback) {
+                entry.engine = 'fast-foreign';
+                fallbackContainer(container, null, false);
+              } else {
+                entry.engine = 'raw-skipped-foreign';
+                restoreCleanOnly(container);
+                markContainerDegraded(container, false);
+              }
               state.decisions[origIdx] = entry;
               return;
             }
@@ -680,12 +749,18 @@
             }
             if (!done && foreignPolicy.mode === 'trailing') {
               dirtyContainers.delete(container);
-              if (settledContainerKey.get(container) !== renderKey) state.anyWorkDone = true;
-              settledContainerKey.set(container, renderKey);
+              if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
+              settledContainerKey.set(container, settledTag);
               entry.foreign = true;
               entry.foreignReason = 'search-results-trailing-fallback';
-              entry.engine = 'fast-foreign';
-              fallbackContainer(container, null, false);
+              if (allowLiteFallback) {
+                entry.engine = 'fast-foreign';
+                fallbackContainer(container, null, false);
+              } else {
+                entry.engine = 'raw-skipped-foreign';
+                restoreCleanOnly(container);
+                markContainerDegraded(container, false);
+              }
               done = true;
             }
             if (!done) {
@@ -703,7 +778,7 @@
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
                   state.anyWorkDone = true;
-                  processContainer(container, null);
+                  if (allowLiteFallback) processContainer(container, null);
                   entry.engine = 'gaps-partial';
                 } else if (status === 'no-math') {
                   dirtyContainers.delete(container);
@@ -713,34 +788,53 @@
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
                   state.anyWorkDone = true;
-                  fallbackContainer(container);
-                  entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
+                  if (allowLiteFallback) {
+                    fallbackContainer(container);
+                    entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
+                  } else {
+                    restoreCleanOnly(container);
+                    entry.engine = status === 'no-anchors' ? 'raw-no-anchors' : 'raw-gaps-noop';
+                  }
                   entryDegraded = true;
                   state.degraded = true;
                 }
               } catch (error) {
-                warn('full-mode repair failed, falling back to fast:', error);
+                warn('full-mode repair failed, falling back:', error);
                 dirtyContainers.delete(container);
                 settledContainerKey.delete(container);
                 state.anyWorkDone = true;
-                fallbackContainer(container);
-                entry.engine = 'fast-fallback';
+                if (allowLiteFallback) {
+                  fallbackContainer(container);
+                  entry.engine = 'fast-fallback';
+                } else {
+                  restoreCleanOnly(container);
+                  entry.engine = 'raw-fallback-skipped';
+                }
                 entryDegraded = true;
                 state.degraded = true;
               }
             }
           } else if (UI.isSystemNoticeContainer?.(container)) {
             dirtyContainers.delete(container);
-            if (settledContainerKey.get(container) !== renderKey) state.anyWorkDone = true;
-            settledContainerKey.set(container, renderKey);
-            fallbackContainer(container, null, false);
+            if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
+            settledContainerKey.set(container, settledTag);
+            if (allowLiteFallback) fallbackContainer(container, null, false);
+            else {
+              restoreCleanOnly(container);
+              markContainerDegraded(container, false);
+            }
             entry.engine = 'system-notice';
             entryDegraded = false;
           } else {
             dirtyContainers.delete(container);
             settledContainerKey.delete(container);
             state.anyWorkDone = true;
-            fallbackContainer(container);
+            if (allowLiteFallback) {
+              fallbackContainer(container);
+            } else {
+              restoreCleanOnly(container);
+              entry.engine = 'raw-unpaired';
+            }
             entryDegraded = true;
             state.degraded = true;
           }
@@ -752,14 +846,14 @@
         if (sliceMode && renderMsAccum >= 6) {
           await new Promise((resolve) => setTimeout(resolve, 0));
           if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-          if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+          if (getCurrentRuntimeMode() !== scanMode) return;
         }
         let cursor = 0;
         while (cursor < state.orderEntries.length) {
           if (cursor > 0) {
             await new Promise((resolve) => setTimeout(resolve, 0));
             if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-            if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+            if (getCurrentRuntimeMode() !== scanMode) return;
           }
           runUnobserved(() => {
             const chunkStart = nowMs();
@@ -781,7 +875,7 @@
         }
 
         if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-        if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+        if (getCurrentRuntimeMode() !== scanMode) return;
         runUnobserved(() => {
           const renderMs = roundMs(renderMsAccum);
           const pageDegraded = syncPageDegradedState(state.degraded);
@@ -792,6 +886,7 @@
             perfStats.scans === 0 ||
             !lastScanReport ||
             lastScanReport.kind !== 'full' ||
+            lastScanReport.mode !== scanMode ||
             lastFullDegraded !== pageDegraded ||
             lastScanReport.degraded !== pageDegraded;
           if (shouldRecordAndRefresh) {
@@ -799,7 +894,7 @@
             recordPerfTiming('full', renderMs, fetchMs);
             recordScanReport({
               kind: 'full',
-              mode: 'full',
+              mode: scanMode,
               jobs: jobs.length,
               degraded: pageDegraded,
               renderMs,
@@ -815,17 +910,18 @@
     }).catch((error) => {
       clearColdFastTimer();
       if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
-      if (typeof UI.getFixerMode === 'function' && UI.getFixerMode() !== 'full') return;
+      if (getCurrentRuntimeMode() !== scanMode) return;
       const fetchMs = roundMs(nowMs() - fetchStart);
-      warn('raw fetch failed, falling back to fast:', error);
+      warn('raw fetch failed, falling back:', error);
       runUnobserved(() => {
         runFastBatch(jobs, {
-          kind: 'full-fetch-failed',
-          mode: 'full',
+          kind: allowLiteFallback ? 'full-fetch-failed' : 'raw-fetch-failed',
+          mode: scanMode,
           degraded: true,
           fetchMs,
           requireConnected: true,
           restoreFull: true,
+          skipRepair: !allowLiteFallback,
           markDegraded: true,
           passAffectedRoots: false,
           syncAndRefresh: true
@@ -1243,7 +1339,8 @@
   }
 
   function canSkipForceSettleFetch(settleTargets) {
-    if (!RAW || !isMathQuiet() || pendingChatSwitchForceRaw || degradedContainers.size > 0) return false;
+    const mode = getCurrentRuntimeMode();
+    if (!isRawMode(mode) || !RAW || !isMathQuiet() || pendingChatSwitchForceRaw || degradedContainers.size > 0) return false;
     let warmKey = null;
     try {
       warmKey = RAW.getCacheKey?.() || null;
@@ -1257,7 +1354,7 @@
     const expectedRenderKey = macroRev > 0 ? `${warmKey}:m${macroRev}` : warmKey;
     const targetJobs = collectScanJobs(settleTargets);
     if (targetJobs.length === 0) return false;
-    return targetJobs.every(({ container }) => isContainerSettled(container, expectedRenderKey));
+    return targetJobs.every(({ container }) => isContainerSettled(container, expectedRenderKey, mode));
   }
 
   function scheduleDebouncedScan() {
@@ -1269,9 +1366,7 @@
         // Ensure SPA container swaps rescan the whole document cleanly.
         pendingFullScan = true;
       }
-      const modeBeforeScan = typeof UI.getFixerMode === 'function'
-        ? UI.getFixerMode()
-        : (UI.isFixerEnabled() ? 'fast' : 'off');
+      const modeBeforeScan = getCurrentRuntimeMode();
       const roots = pendingFullScan ? [document] : Array.from(pendingScanRoots);
       if (modeBeforeScan !== 'off') {
         const shouldSettle = pendingSettleScan || !pendingFullScan;
@@ -1305,8 +1400,8 @@
       }
       scan(roots, refreshUi);
 
-      const modeAfterScan = typeof UI.getFixerMode === 'function' ? UI.getFixerMode() : (UI.isFixerEnabled() ? 'fast' : 'off');
-      if ((modeAfterScan === 'full' && !isMathQuiet() && quietUpgradeTimer !== null) || modeAfterScan === 'off') {
+      const modeAfterScan = getCurrentRuntimeMode();
+      if ((isRawMode(modeAfterScan) && !isMathQuiet() && quietUpgradeTimer !== null) || modeAfterScan === 'off') {
         clearPendingSettleState();
       } else if (pendingSettleFullDoc || pendingSettleRoots.size > 0) {
         clearSettleTimer();

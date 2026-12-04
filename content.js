@@ -271,13 +271,52 @@
     }
   }
 
+  const MODE_BAR_ITEMS = [
+    { mode: 'off', label: 'Off', title: 'Restore original page' },
+    { mode: 'lite', label: 'Lite', title: 'Lightweight DOM repair only' },
+    { mode: 'raw', label: 'Raw', title: 'Render from raw Markdown only' },
+    { mode: 'auto', label: 'Auto', title: 'Lite during streaming -> Raw when finished -> Lite fallback' }
+  ];
+
+  function normalizeSelectedRepairMode(mode) {
+    if (mode === 'lite' || mode === 'fast') return 'lite';
+    if (mode === 'raw') return 'raw';
+    return 'auto';
+  }
+
+  function getActiveRepairMode() {
+    return normalizeSelectedRepairMode(getSettings().repairMode);
+  }
+
+  function getTopBarControlStyle() {
+    return getSettings().topBarControl === 'bar' ? 'bar' : 'switch';
+  }
+
   function getFixerMode() {
-    return isFixerEnabled() ? 'full' : 'off';
+    return isFixerEnabled() ? getActiveRepairMode() : 'off';
+  }
+
+  function persistRepairModeSetting(mode) {
+    const settingsMod = globalThis.ELMMathFixerSettings;
+    const normalized = normalizeSelectedRepairMode(mode);
+    try {
+      const current = settingsMod?.getSettings?.();
+      if (current && current.repairMode === normalized) return;
+      settingsMod?.updateSettings?.({ repairMode: normalized });
+    } catch {
+      // Settings persistence is best-effort.
+    }
   }
 
   function setFixerMode(mode) {
-    if (mode === 'off') setFixerEnabled(false);
-    else if (mode === 'fast' || mode === 'full') setFixerEnabled(true);
+    if (mode === 'off') {
+      setFixerEnabled(false);
+      return;
+    }
+    if (mode === 'fast' || mode === 'lite' || mode === 'raw' || mode === 'auto' || mode === 'full') {
+      setFixerEnabled(true);
+      persistRepairModeSetting(mode);
+    }
   }
 
   function setFullDegraded(degraded) {
@@ -441,7 +480,7 @@
     const anchor = getLeftmostTopBarControl();
     if (!anchor) return;
     const font = getComputedStyle(anchor);
-    const labels = toggle.querySelectorAll('.elm-mf-switch-label');
+    const labels = toggle.querySelectorAll('.elm-mf-switch-label, .elm-mf-mode-label');
     if (labels.length === 0) return;
     labels.forEach((label) => applyFontStyles(label.style, font, { useDiff: true }));
   }
@@ -743,12 +782,13 @@
 
   function isValidSidebarLabelNode(node, text, maxLeft) {
     if (!node || !node.isConnected || node.id === PROMPT_BUTTON_ID) return false;
+    if (node.closest?.('header, [role="banner"], #elm-math-fixer-workspace, #elm-math-fixer-devpanel')) return false;
     if (node.childElementCount > 6) return false;
     if ((node.textContent || '').trim() !== text) return false;
     const rect = node.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 &&
       rect.left >= 0 && rect.left < maxLeft &&
-      rect.top >= 70 && rect.top < 620 && rect.height <= 72;
+      rect.top >= 32 && rect.top < 620 && rect.height <= 72;
   }
 
   function findSidebarLabel(text) {
@@ -779,6 +819,7 @@
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (node.id === PROMPT_BUTTON_ID) continue;
+      if (node.closest?.('header, [role="banner"], #elm-math-fixer-workspace, #elm-math-fixer-devpanel')) continue;
       if (node.childElementCount > 6) continue;
       if ((node.textContent || '').trim() !== text) continue;
       const rect = getControlRect(node);
@@ -786,7 +827,7 @@
         rect &&
         rect.width > 0 && rect.height > 0 &&
         rect.left >= 0 && rect.left < maxLeft &&
-        rect.top >= 70 && rect.top < 620 && rect.height <= 72
+        rect.top >= 32 && rect.top < 620 && rect.height <= 72
       ) {
         if (!best || node.children.length < best.children.length) best = node;
       }
@@ -837,6 +878,7 @@
     let best = null;
     let node;
     while ((node = walker.nextNode())) {
+      if (node.closest?.('header, [role="banner"]')) continue;
       if (node.childElementCount > 6) continue;
       if ((node.textContent || '').trim() !== text) continue;
       const rect = getControlRect(node);
@@ -844,7 +886,7 @@
         rect &&
         rect.width > 0 && rect.height > 0 &&
         rect.left >= 0 && rect.left < maxLeft &&
-        rect.top >= 70 && rect.top < 620 && rect.height <= 72
+        rect.top >= 32 && rect.top < 620 && rect.height <= 72
       ) {
         if (!best || node.children.length < best.children.length) best = node;
       }
@@ -1002,19 +1044,41 @@
 
   function updateFixerToggle(toggle) {
     const enabled = isFixerEnabled();
-    const mode = enabled ? 'full' : 'off';
+    const activeMode = getActiveRepairMode();
+    const controlStyle = getTopBarControlStyle();
+    const mode = enabled ? activeMode : 'off';
     const degraded = fullDegraded && enabled;
     const checked = enabled ? 'true' : 'false';
+
+    if (toggle.dataset.controlStyle !== controlStyle) toggle.dataset.controlStyle = controlStyle;
+    if (toggle.dataset.enabled !== checked) toggle.dataset.enabled = checked;
+    if (toggle.dataset.mode !== mode) toggle.dataset.mode = mode;
+    if (toggle.dataset.degraded !== String(degraded)) toggle.dataset.degraded = String(degraded);
+
+    if (controlStyle === 'bar') {
+      const title = enabled
+        ? `Math Fixer mode: ${activeMode.charAt(0).toUpperCase() + activeMode.slice(1)}. Click a mode or Alt+click for diagnostics.`
+        : 'Math Fixer is off. Select Lite, Raw, or Auto to repair formulas.';
+      if (toggle.title !== title) toggle.title = title;
+      toggle.querySelectorAll('.elm-mf-mode').forEach((btn) => {
+        const selected = btn.dataset.mode === mode;
+        const selectedStr = String(selected);
+        const btnDegraded = String(selected && degraded);
+        if (btn.dataset.selected !== selectedStr) btn.dataset.selected = selectedStr;
+        if (btn.getAttribute('aria-checked') !== selectedStr) btn.setAttribute('aria-checked', selectedStr);
+        if (btn.dataset.degraded !== btnDegraded) btn.dataset.degraded = btnDegraded;
+      });
+      return;
+    }
+
+    const modeTitle = activeMode.charAt(0).toUpperCase() + activeMode.slice(1);
     const label = enabled ? 'ELM Math Fixer on' : 'ELM Math Fixer off';
     const title = enabled
-      ? 'Math Fixer is on. Click to restore original page.'
+      ? `Math Fixer is on (${modeTitle}). Click to restore original page.`
       : 'Math Fixer is off. Click to fix math rendering.';
 
     if (toggle.getAttribute('aria-checked') !== checked) toggle.setAttribute('aria-checked', checked);
     if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
-    if (toggle.dataset.enabled !== checked) toggle.dataset.enabled = checked;
-    if (toggle.dataset.mode !== mode) toggle.dataset.mode = mode;
-    if (toggle.dataset.degraded !== String(degraded)) toggle.dataset.degraded = String(degraded);
     if (toggle.title !== title) toggle.title = title;
   }
 
@@ -1096,41 +1160,95 @@
     positionCompactFixerToggle(toggle);
   }
 
-  function ensureFixerToggle(promptButton) {
-    let toggle = document.getElementById(FIXER_TOGGLE_ID);
-    if (!toggle) {
-      toggle = document.createElement('button');
-      toggle.id = FIXER_TOGGLE_ID;
-      toggle.type = 'button';
-      toggle.setAttribute('role', 'switch');
+  function buildFixerToggleElement(controlStyle) {
+    const isBar = controlStyle === 'bar';
+    const toggle = document.createElement(isBar ? 'div' : 'button');
+    toggle.id = FIXER_TOGGLE_ID;
+    toggle.dataset.controlStyle = controlStyle;
 
-      const label = document.createElement('span');
-      label.className = 'elm-mf-switch-label';
-      label.textContent = 'Fixer';
-      const track = document.createElement('span');
-      track.className = 'elm-mf-switch-track';
-      track.setAttribute('aria-hidden', 'true');
-      const thumb = document.createElement('span');
-      thumb.className = 'elm-mf-switch-thumb';
+    if (isBar) {
+      toggle.setAttribute('role', 'radiogroup');
+      toggle.setAttribute('aria-label', 'ELM Math Fixer mode');
+      MODE_BAR_ITEMS.forEach((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'elm-mf-mode';
+        btn.setAttribute('role', 'radio');
+        btn.dataset.mode = item.mode;
+        btn.title = item.title;
+        const text = document.createElement('span');
+        text.className = 'elm-mf-mode-label';
+        text.textContent = item.label;
+        btn.appendChild(text);
+        btn.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.altKey) {
+            globalThis.ELMMathFixerUI.toggleDevPanel?.();
+            return;
+          }
+          switchFixerMode(item.mode);
+        });
+        toggle.appendChild(btn);
+      });
       const powerIcon = document.createElement('span');
       powerIcon.className = 'elm-mf-power-icon';
       powerIcon.setAttribute('aria-hidden', 'true');
       powerIcon.textContent = '\u23fb';
-      track.appendChild(thumb);
-      toggle.appendChild(label);
-      toggle.appendChild(track);
       toggle.appendChild(powerIcon);
 
       toggle.addEventListener('click', (event) => {
+        if (event.target?.closest?.('.elm-mf-mode')) return;
         event.preventDefault();
         event.stopPropagation();
-        // Alt+click opens diagnostics without toggling Fixer state.
         if (event.altKey) {
           globalThis.ELMMathFixerUI.toggleDevPanel?.();
           return;
         }
         toggleFixerEnabled(!isFixerEnabled());
       });
+      return toggle;
+    }
+
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    const label = document.createElement('span');
+    label.className = 'elm-mf-switch-label';
+    label.textContent = 'Fixer';
+    const track = document.createElement('span');
+    track.className = 'elm-mf-switch-track';
+    track.setAttribute('aria-hidden', 'true');
+    const thumb = document.createElement('span');
+    thumb.className = 'elm-mf-switch-thumb';
+    const powerIcon = document.createElement('span');
+    powerIcon.className = 'elm-mf-power-icon';
+    powerIcon.setAttribute('aria-hidden', 'true');
+    powerIcon.textContent = '\u23fb';
+    track.appendChild(thumb);
+    toggle.appendChild(label);
+    toggle.appendChild(track);
+    toggle.appendChild(powerIcon);
+
+    toggle.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Alt+click opens diagnostics without toggling Fixer state.
+      if (event.altKey) {
+        globalThis.ELMMathFixerUI.toggleDevPanel?.();
+        return;
+      }
+      toggleFixerEnabled(!isFixerEnabled());
+    });
+    return toggle;
+  }
+
+  function ensureFixerToggle(promptButton) {
+    const controlStyle = getTopBarControlStyle();
+    let toggle = document.getElementById(FIXER_TOGGLE_ID);
+    if (!toggle || toggle.dataset.controlStyle !== controlStyle) {
+      const replacement = buildFixerToggleElement(controlStyle);
+      if (toggle) toggle.replaceWith(replacement);
+      toggle = replacement;
     }
 
     updateFixerToggle(toggle);
@@ -1140,6 +1258,13 @@
   }
 
   function toggleFixerEnabled(enabled) {
+    switchFixerMode(enabled ? getActiveRepairMode() : 'off');
+  }
+
+  function switchFixerMode(targetMode) {
+    const prevMode = getFixerMode();
+    const nextMode = targetMode === 'off' ? 'off' : normalizeSelectedRepairMode(targetMode);
+    const enabled = nextMode !== 'off';
     const toggle = document.getElementById(FIXER_TOGGLE_ID);
     // Invalidate any in-flight scroll restores from a previous click so
     // rapid toggles cannot interleave rAF corrections out of order.
@@ -1147,11 +1272,12 @@
     MATH_REPAIR.cancelPendingRestores?.();
     const clickToken = ++toggleScrollToken;
     const toggleUrl = location.href;
-    const wasEnabled = isFixerEnabled();
+    const wasEnabled = prevMode !== 'off';
     const fromKey = wasEnabled ? 'on' : 'off';
     const toKey = enabled ? 'on' : 'off';
     let targetMemorySnapshot = null;
     if (
+      fromKey !== toKey &&
       isMemoryContextValid(toggleScrollMemory) &&
       matchesScrollerSnapshot(toggleScrollMemory[fromKey]) &&
       Array.isArray(toggleScrollMemory[toKey]) &&
@@ -1162,9 +1288,11 @@
       toggleScrollMemory = null;
     }
 
-    setFixerEnabled(enabled);
+    setFixerMode(nextMode);
     if (toggle) updateFixerToggle(toggle);
     refreshOpenDevViews();
+    INTERNAL.workspace.refreshGeneralTabIfOpen?.();
+    if (prevMode === nextMode) return;
     // Click-time scroller snapshot for the deferred-fire guard below.
     const clickSnap = snapshotClickScrollers();
     const scrollWatch = startUserScrollWatcher(clickToken);
@@ -1210,7 +1338,26 @@
     // gate, no UI change); the state flip above is already instant.
     const doApplyRepairs = () => {
       if (isStale()) return stopScrollWatch();
-      const runScan = () => globalThis.ELMMathFixerRuntime?.scan([document], true, { rawForce: 'auto' });
+      const runScan = () => {
+        const runtime = globalThis.ELMMathFixerRuntime;
+        if (wasEnabled && nextMode !== prevMode) {
+          const tearDown = () => {
+            try {
+              FULL_REPAIR?.restoreAllFull?.();
+            } catch {
+              // Best-effort full teardown on active mode switch.
+            }
+            try {
+              restoreAllRescuedMath({ preserveScroll: false });
+            } catch {
+              // Best-effort rescued restore on active mode switch.
+            }
+          };
+          if (typeof runtime?.runUnobserved === 'function') runtime.runUnobserved(tearDown);
+          else tearDown();
+        }
+        return runtime?.scan([document], true, { explicitRescan: true, rawForce: 'auto' });
+      };
       const runAndRefresh = () => {
         const res = runScan();
         if (res && typeof res.then === 'function') {
@@ -1378,6 +1525,8 @@
       // Fallback to defaults if settings module is unavailable.
     }
     return {
+      repairMode: 'auto',
+      topBarControl: 'switch',
       userCopyButton: true,
       userCopyMode: 'follow',
       selectionCopyTex: true,
@@ -1394,7 +1543,7 @@
     } catch {
       // Ignore unavailable runtime manifest in tests.
     }
-    return '1.4.12';
+    return '1.4.13';
   }
 
   function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
@@ -1838,6 +1987,28 @@
     return card;
   }
 
+  function findSidebarAncestor(node) {
+    if (!node || !node.parentElement || node.parentElement === document.body) return null;
+    const asideOrNav = node.closest?.('aside, nav, [role="navigation"]');
+    if (asideOrNav && isVisible(asideOrNav)) {
+      const r = asideOrNav.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 460 && r.left <= 60) return asideOrNav;
+    }
+    let root = node.parentElement;
+    let cur = node.parentElement;
+    for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 6; depth++) {
+      if (cur.closest?.(`#${WORKSPACE_ID}, #${DEV_PANEL_ID}`)) break;
+      const r = cur.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 460 && r.left <= 60) {
+        root = cur;
+        cur = cur.parentElement;
+      } else {
+        break;
+      }
+    }
+    return root;
+  }
+
   function findSidebarRoot(promptBtn) {
     if (
       !promptBtn ||
@@ -1847,23 +2018,47 @@
     ) {
       return null;
     }
-    const asideOrNav = promptBtn.closest?.('aside, nav');
-    if (asideOrNav && isVisible(asideOrNav)) {
-      const r = asideOrNav.getBoundingClientRect();
-      if (r.width > 0 && r.width <= 460 && r.left <= 60) return asideOrNav;
-    }
-    let root = promptBtn.parentElement;
-    let node = promptBtn.parentElement;
-    for (let depth = 0; node && node !== document.body && node !== document.documentElement && depth < 6; depth++) {
-      const r = node.getBoundingClientRect();
-      if (r.width > 0 && r.width <= 460 && r.left <= 60) {
-        root = node;
-        node = node.parentElement;
-      } else {
-        break;
+    return findSidebarAncestor(promptBtn);
+  }
+
+  function findVisibleLeftSidebar() {
+    const promptBtn = document.getElementById(PROMPT_BUTTON_ID);
+    const viaButton = findSidebarRoot(promptBtn);
+    if (viaButton && isVisible(viaButton)) return viaButton;
+
+    for (const labelText of ['Prompts', 'Chats', 'Tools']) {
+      const labelNode = findSidebarLabel(labelText);
+      const root = labelNode ? findSidebarAncestor(labelNode) : null;
+      if (root && isVisible(root)) {
+        const r = root.getBoundingClientRect();
+        if (r.width > 0 && r.right > 0 && r.right < window.innerWidth * 0.55) return root;
       }
     }
-    return root;
+
+    const minHeight = Math.min(200, (window.innerHeight || 900) * 0.3);
+    const candidates = document.querySelectorAll('aside, nav, [role="navigation"]');
+    let best = null;
+    let bestRight = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el || el.closest?.(`#${WORKSPACE_ID}, #${DEV_PANEL_ID}, header, [role="banner"]`)) continue;
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (
+        r.left <= 60 &&
+        r.width >= 120 &&
+        r.width <= 460 &&
+        r.right > 0 &&
+        r.right < window.innerWidth * 0.55 &&
+        r.height >= minHeight
+      ) {
+        if (!best || r.right > bestRight) {
+          best = el;
+          bestRight = r.right;
+        }
+      }
+    }
+    return best;
   }
 
   function refreshOpenDevViews() {
@@ -1979,6 +2174,7 @@
       createCopyActionButton,
       createCardShell,
       findSidebarRoot,
+      findVisibleLeftSidebar,
       findSidebarLabel,
       childUnderAncestor,
       isVisible,
@@ -1987,7 +2183,9 @@
       extractKatexTex,
       getSettings,
       getExtensionVersion,
-      refreshOpenDevViews
+      refreshOpenDevViews,
+      ensurePromptLauncher,
+      switchFixerMode
     },
     diagnostics: {},
     workspace: {}

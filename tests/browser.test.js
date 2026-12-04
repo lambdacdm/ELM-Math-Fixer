@@ -2293,7 +2293,7 @@ async function runAuditRegressions(browser) {
         { name: '\\usesIff', expansion: '\\iff', enabled: true }
       ]);
       // Close and reopen Macros table to load those macros fresh
-      document.querySelector('#elm-math-fixer-workspace [data-tab="copy"]')?.click();
+      document.querySelector('#elm-math-fixer-workspace [data-tab="general"]')?.click();
       document.querySelector('#elm-math-fixer-workspace [data-tab="macros"]')?.click();
       document.querySelector('#elm-math-fixer-workspace [data-macro-view="table"]')?.click();
       const rowsBefore = document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-macro-row');
