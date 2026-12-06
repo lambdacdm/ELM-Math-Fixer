@@ -1833,11 +1833,11 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
       Array.from(document.querySelectorAll('#elm-math-fixer-workspace .elm-mf-demo-chip')).map((c) => c.dataset.demoMacro)
     );
     assert(
-      JSON.stringify(demoChips) === JSON.stringify(['\\R', '\\Q', '\\Z', '\\C']),
-      `expected exactly 4 universal demo chips, got ${JSON.stringify(demoChips)}`
+      JSON.stringify(demoChips) === JSON.stringify(['\\Q', '\\C']),
+      `expected exactly 2 demo chips, got ${JSON.stringify(demoChips)}`
     );
 
-    // Click \R quick example chip
+    // Click \Q quick example chip
     await wsPage.locator('#elm-math-fixer-workspace .elm-mf-demo-chip').first().click();
     // Add \PL -> \mathrm{PL} via Table UI
     await wsPage.click('#elm-math-fixer-workspace .elm-mf-macros-actions .elm-mf-btn-primary');
@@ -2492,13 +2492,13 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
     const uc6SourceCheck = await wsPage.evaluate(() => {
       const ws = document.querySelector('#elm-math-fixer-workspace');
       const textarea = ws.querySelector('.elm-mf-macro-source');
-      const chipR = Array.from(ws.querySelectorAll('.elm-mf-demo-chip')).find((c) => c.dataset.demoMacro === '\\R');
-      textarea.value = '\\newcommand{\\R}{\\mathbb{R}}';
+      const chipQ = Array.from(ws.querySelectorAll('.elm-mf-demo-chip')).find((c) => c.dataset.demoMacro === '\\Q');
+      textarea.value = '\\newcommand{\\Q}{\\mathbb{Q}}';
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      const disabledWhenPresent = chipR.disabled;
+      const disabledWhenPresent = chipQ.disabled;
       textarea.value = '';
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      const enabledAfterDelete = !chipR.disabled;
+      const enabledAfterDelete = !chipQ.disabled;
 
       // >200 truncation warning on Apply, then restore previous macros
       const prevMacros = globalThis.ELMMathFixerSettings.getMacros();

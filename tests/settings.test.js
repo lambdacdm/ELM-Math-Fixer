@@ -58,11 +58,11 @@ function loadSettingsEnv() {
   assert(initial.selectionCopyDelimiters === 'dollar', 'default selectionCopyDelimiters should be dollar');
   assert(Array.isArray(initial.macros) && initial.macros.length === 0, 'default macros should be empty');
 
-  assert(S.DEMO_MACROS.length === 4, `expected exactly 4 demo macros, got ${S.DEMO_MACROS.length}`);
+  assert(S.DEMO_MACROS.length === 2, `expected exactly 2 demo macros, got ${S.DEMO_MACROS.length}`);
   assert(
     S.DEMO_MACROS.map((m) => `${m.name}=${m.expansion}`).join(',') ===
-      '\\R=\\mathbb{R},\\Q=\\mathbb{Q},\\Z=\\mathbb{Z},\\C=\\mathbb{C}',
-    'DEMO_MACROS must be \\R, \\Q, \\Z, \\C'
+      '\\Q=\\mathbb{Q},\\C=\\mathbb{C}',
+    'DEMO_MACROS must be \\Q, \\C'
   );
 
   // 2. Settings updates, repairMode/topBarControl sanitization, persistence & reset

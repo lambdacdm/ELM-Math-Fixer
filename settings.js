@@ -25,9 +25,7 @@
   }
 
   const DEMO_MACROS = Object.freeze([
-    Object.freeze({ name: '\\R', expansion: '\\mathbb{R}' }),
     Object.freeze({ name: '\\Q', expansion: '\\mathbb{Q}' }),
-    Object.freeze({ name: '\\Z', expansion: '\\mathbb{Z}' }),
     Object.freeze({ name: '\\C', expansion: '\\mathbb{C}' })
   ]);
 

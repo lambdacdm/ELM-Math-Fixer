@@ -804,7 +804,7 @@
     toolbar.appendChild(summaryEl);
     panel.appendChild(toolbar);
 
-    // Quick examples row: strictly \R, \Q, \Z, \C
+    // Quick examples row: strictly \Q, \C (KaTeX already builds in \R, \Z, \N)
     const demoBar = devEl('div', 'elm-mf-demo-bar');
     demoBar.appendChild(devEl('span', 'elm-mf-demo-label', 'Quick examples:'));
     const currentMacros = SETTINGS.getMacros();
@@ -875,7 +875,7 @@
 
     if (macroViewMode === 'source') {
       const hint = devEl('div', 'elm-mf-help',
-        'Supported syntax: \\newcommand{\\PL}{\\mathrm{PL}}, \\newcommand{\\abs}[1]{\\left|#1\\right|}, \\DeclareMathOperator{\\Spec}{Spec}, \\def\\R{\\mathbb{R}}, % comments.');
+        'Supported syntax: \\newcommand{\\PL}{\\mathrm{PL}}, \\newcommand{\\abs}[1]{\\left|#1\\right|}, \\DeclareMathOperator{\\Spec}{Spec}, \\def\\Q{\\mathbb{Q}}, % comments.');
       bodyContainer.appendChild(hint);
 
       const textarea = document.createElement('textarea');
