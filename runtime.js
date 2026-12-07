@@ -698,7 +698,7 @@
               // Keep collection order when position comparison is unavailable.
             }
             paired = typeof RAW.getRawForContainerBatch === 'function'
-              ? RAW.getRawForContainerBatch(ordered)
+              ? RAW.getRawForContainerBatch(ordered, { skipSticky: dirtyContainers })
               : null;
           } catch {
             paired = null;

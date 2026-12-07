@@ -570,6 +570,67 @@ phase1.then(async () => {
   raw.getRawForContainerBatch([stBox]);
   assert(raw.getPairingReport().decisions[0]?.reason === 'aligned', 'changed content must invalidate old sticky pairing');
 
+  // L1c: Strict prefix-preserving tail append keeps old containers sticky,
+  // while skipSticky (dirty container), clearCache(), and chat truncation invalidate sticky.
+  const INC_A = '增量粘性配对第一条消息甲乙丙丁戊己庚辛壬癸';
+  const INC_B = '增量粘性配对第二条消息子丑寅卯辰巳午未申酉';
+  const INC_C = '增量粘性配对第三条消息乾坤震巽坎离艮兑春夏';
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({ chatId: 'chat-inc', reply: [{ reply: INC_A, id: 'inc-1' }] })
+  });
+  raw.clearCache();
+  await raw.ensureRaw();
+  const incBoxA = box(INC_A);
+  raw.getRawForContainerBatch([incBoxA]);
+  assert(raw.getPairingReport().decisions[0]?.reason === 'aligned', 'L1c initial pairing should be aligned');
+
+  // Tail append preserves sticky on incBoxA and aligns new incBoxB.
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-inc',
+      reply: [
+        { reply: INC_A, id: 'inc-1' },
+        { reply: INC_B, id: 'inc-2' }
+      ]
+    })
+  });
+  await raw.ensureRaw({ force: true });
+  const incBoxB = box(INC_B);
+  const incBatch = raw.getRawForContainerBatch([incBoxA, incBoxB]);
+  assert(incBatch.get(incBoxA)?.raw === INC_A && incBatch.get(incBoxB)?.raw === INC_B, 'L1c tail append pairing mismatch');
+  const incDecisions = raw.getPairingReport().decisions;
+  assert(incDecisions[0]?.reason === 'sticky' && incDecisions[1]?.reason === 'aligned',
+    `L1c expected sticky + aligned on tail append, got ${JSON.stringify(incDecisions.map((d) => d.reason))}`);
+
+  // skipSticky (dirty/recycled container) forces fresh re-scoring even on prefix tail append.
+  incBoxA.textContent = INC_C;
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => ({
+      chatId: 'chat-inc',
+      reply: [
+        { reply: INC_A, id: 'inc-1' },
+        { reply: INC_B, id: 'inc-2' },
+        { reply: INC_C, id: 'inc-3' }
+      ]
+    })
+  });
+  await raw.ensureRaw({ force: true });
+  const dirtySet = new WeakSet([incBoxA]);
+  const dirtyBatch = raw.getRawForContainerBatch([incBoxA, incBoxB], { skipSticky: dirtySet });
+  assert(dirtyBatch.get(incBoxA)?.raw === INC_C && dirtyBatch.get(incBoxB)?.raw === INC_B,
+    'L1c skipSticky failed to re-pair recycled container');
+
+  // Explicit clearCache() must NOT resurrect pre-clear sticky entries on refetch of same chat.
+  raw.clearCache();
+  await raw.ensureRaw();
+  const afterClear = raw.getRawForContainerBatch([incBoxB]);
+  assert(afterClear.get(incBoxB)?.raw === INC_B, 'L1c refetch after clearCache pairing mismatch');
+  assert(raw.getPairingReport().decisions[0]?.reason === 'aligned',
+    'L1c explicit clearCache must not resurrect old sticky entries');
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

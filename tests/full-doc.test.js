@@ -68,7 +68,8 @@ check('images', '![alt](https://example.com/i.png) and ![x](javascript:alert(1))
 // 11. Lists (tight) and nested.
 check('lists', '- one $a$\n- two\n  - nested\n1. first\n2. second', (html) =>
   html.includes('<ul>') && html.includes('<ol>') && html.includes('<li>') &&
-  html.includes('nested') && html.includes('katex'));
+  html.includes('<li>two<ul><li>nested</li></ul></li>') &&
+  !html.includes('<pre>') && html.includes('katex'));
 
 // 12. GFM table with math inside cells and alignment.
 check('table', '| A | B |\n| :-- | --: |\n| $x_1$ | plain |', (html) =>
@@ -673,6 +674,75 @@ check(
   assert(
     !evilEmptyBreakout.includes('<a ') && !evilEmptyBreakout.includes('onfocus='),
     `empty-label T-token escaped inside href attribute: ${evilEmptyBreakout}`
+  );
+  passed++;
+}
+
+// 50. Nested list indentation regression: 2-space / 4-space / tab / wide-marker
+// multi-level lists, sibling horizontal rules, and deep-nesting recursion cap.
+{
+  const screenshotNested = [
+    '- **我最初的证明（障碍理论 / 对层数 $n$ 归纳）**：',
+    '  - 先按归纳假设把 $[\\varphi]$ 提升到 $U_{n-1}$ 的 cocycle $\\bar{\\alpha}$；',
+    '  - 为了能把 $\\bar{\\alpha}$ 继续提升到 $U_n$，拆出两个上同调障碍：',
+    '    1. 第一层障碍落在 $ H^1(\\Gamma, \\bar{A}/B) $ （用来对齐 intertwiner $ u_g $ 与 $ \\bar{\\alpha}(g) $ ）；',
+    '    2. 第二层障碍落在 $ H^2(\\Gamma, V_n) $ （用来消掉中心扩张的 2-cocycle 障碍 $ \\omega $ ）。',
+    '  - 两个障碍都因为中心标量 $z$ 而消失，从而完成归纳步。'
+  ].join('\n');
+  check('nested-3-level-math', screenshotNested, (html) =>
+    !html.includes('<pre>') &&
+    !html.includes('<code>') &&
+    !html.includes('$ H^1') &&
+    (html.match(/<ul>/g) || []).length === 2 &&
+    (html.match(/<ol>/g) || []).length === 1 &&
+    /<li>[^]*?<ul><li>[^]*?<li>[^]*?<ol><li>第一层障碍落在 /.test(html) &&
+    html.includes('katex')
+  );
+
+  check('nested-4-space', '- A\n    - B\n    - C\n        1. D\n        2. E\n    - F', (html) =>
+    html === '<ul><li>A<ul><li>B</li><li>C<ol><li>D</li><li>E</li></ol></li><li>F</li></ul></li></ul>'
+  );
+
+  check('nested-wide-ordered-2sp', '10. A\n  - B\n    - C\n    - D\n  - E', (html) =>
+    html === '<ol start="10"><li>A<ul><li>B<ul><li>C</li><li>D</li></ul></li><li>E</li></ul></li></ol>'
+  );
+
+  check('nested-wide-ordered-blank-2sp', '10. A\n\n  - B\n    - C\n  - E', (html) =>
+    html === '<ol start="10"><li><p>A</p><ul><li>B<ul><li>C</li></ul></li><li>E</li></ul></li></ol>'
+  );
+
+  check('nested-mixed-tabs-spaces', '- A\n\t- B\n\t  - C\n\t\t- D', (html) =>
+    html === '<ul><li>A<ul><li>B<ul><li>C<ul><li>D</li></ul></li></ul></li></ul></li></ul>'
+  );
+
+  check('nested-spaces-then-tab', '- A\n  - B\n    - C\n    \t- D', (html) =>
+    html === '<ul><li>A<ul><li>B<ul><li>C<ul><li>D</li></ul></li></ul></li></ul></li></ul>'
+  );
+
+  check('hr-after-list', '- A\n* * *\n- B', (html) =>
+    html === '<ul><li>A</li></ul><hr><ul><li>B</li></ul>'
+  );
+
+  check('hr-after-list-blank-line', '- A\n\n* * *\n\n- B', (html) =>
+    html === '<ul><li>A</li></ul><hr><ul><li>B</li></ul>'
+  );
+
+  check('dashed-hr-after-list-blank-line', '- A\n\n- - -\n\n- B', (html) =>
+    html === '<ul><li>A</li></ul><hr><ul><li>B</li></ul>'
+  );
+
+  const deepList = Array.from({ length: 1500 }, (_, i) => `${'  '.repeat(i)}- x${i}`).join('\n');
+  const deepListHtml = doc.renderDocHtml(deepList);
+  assert(
+    typeof deepListHtml === 'string' && deepListHtml.includes('x0') && deepListHtml.includes('x1499'),
+    'deeply nested list must not overflow stack and must preserve content'
+  );
+
+  const deepQuote = Array.from({ length: 500 }, (_, i) => `${'> '.repeat(i + 1)}q${i}`).join('\n');
+  const deepQuoteHtml = doc.renderDocHtml(deepQuote);
+  assert(
+    typeof deepQuoteHtml === 'string' && deepQuoteHtml.includes('q0') && deepQuoteHtml.includes('q499'),
+    'deeply nested blockquote must not overflow stack and must preserve content'
   );
   passed++;
 }

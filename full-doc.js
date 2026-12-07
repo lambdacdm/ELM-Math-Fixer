@@ -559,26 +559,32 @@
     return /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/.test(line);
   }
 
+  const MAX_BLOCK_DEPTH = 16;
+
   function isIndentedCodePrefix(line) {
     return /^(?: {4}|\t)/.test(line);
   }
 
   function leadingColumns(line) {
     const str = String(line || '');
+    if (!str) return 0;
+    const first = str.charCodeAt(0);
+    if (first !== 32 && first !== 9) return 0;
     let col = 0;
     let i = 0;
     while (i < str.length) {
-      if (str[i] === ' ') {
+      const ch = str.charCodeAt(i);
+      if (ch === 32) {
         col += 1;
         i += 1;
-      } else if (str[i] === '\t') {
+      } else if (ch === 9) {
         col += 4 - (col % 4);
         i += 1;
       } else {
         return col;
       }
     }
-    return 0;
+    return col;
   }
 
   function hasClosingBackticks(line, from, tickCount) {
@@ -667,7 +673,7 @@
     );
   }
 
-  function parseBlocks(lines, ctx) {
+  function parseBlocks(lines, ctx, depth = 0) {
     const fenceLineRe = compileMarkers(ctx?.markers).fenceLineRe;
     const blocks = [];
     let paragraph = [];
@@ -717,20 +723,20 @@
         i++;
         continue;
       }
-      if (/^ {0,3}>\s?/.test(line)) {
+      if (depth < MAX_BLOCK_DEPTH && /^ {0,3}>\s?/.test(line)) {
         flushParagraph();
         const quoted = [];
         while (i < lines.length && /^ {0,3}>\s?/.test(lines[i])) {
           quoted.push(lines[i].replace(/^ {0,3}>\s?/, ''));
           i++;
         }
-        blocks.push({ type: 'quote', children: parseBlocks(quoted, ctx) });
+        blocks.push({ type: 'quote', children: parseBlocks(quoted, ctx, depth + 1) });
         continue;
       }
-      const listMatch = line.match(/^( {0,3})([-*+]|\d+[.)])\s+(.*)$/);
+      const listMatch = depth < MAX_BLOCK_DEPTH ? line.match(/^( {0,3})([-*+]|\d+[.)])\s+(.*)$/) : null;
       if (listMatch && !/^( {0,3})\d+[.)]\s*$/.test(line)) {
         flushParagraph();
-        const { node, nextIndex } = parseList(lines, i, ctx);
+        const { node, nextIndex } = parseList(lines, i, ctx, depth);
         blocks.push(node);
         i = nextIndex;
         continue;
@@ -783,30 +789,63 @@
     return blocks;
   }
 
+  function expandRemainingLeadingIndent(rawLine, startIdx, startCol, initialSpaces) {
+    let extraCols = initialSpaces;
+    let col = startCol;
+    let i = startIdx;
+    while (i < rawLine.length) {
+      const ch = rawLine.charCodeAt(i);
+      if (ch === 32) {
+        extraCols += 1;
+        col += 1;
+        i += 1;
+      } else if (ch === 9) {
+        const tabEnd = col + (4 - (col % 4));
+        extraCols += tabEnd - col;
+        col = tabEnd;
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    return ' '.repeat(extraCols) + rawLine.slice(i);
+  }
+
   function dedentSubLine(rawLine, contentIndent) {
+    if (!rawLine) return '';
+    const first = rawLine.charCodeAt(0);
+    if (first !== 32 && first !== 9) return rawLine;
     if (!rawLine.trim()) return '';
+    if (contentIndent <= 0) return rawLine;
     let col = 0;
     let idx = 0;
     while (idx < rawLine.length && col < contentIndent) {
-      const ch = rawLine[idx];
-      if (ch === ' ') {
+      const ch = rawLine.charCodeAt(idx);
+      if (ch === 32) {
         col += 1;
         idx += 1;
-      } else if (ch === '\t') {
+      } else if (ch === 9) {
         const nextCol = col + (4 - (col % 4));
         idx += 1;
         if (nextCol > contentIndent) {
-          return ' '.repeat(nextCol - contentIndent) + rawLine.slice(idx);
+          return expandRemainingLeadingIndent(rawLine, idx, nextCol, nextCol - contentIndent);
         }
         col = nextCol;
       } else {
         break;
       }
     }
+    if (col % 4 !== 0) {
+      for (let k = idx; k < rawLine.length; k++) {
+        const ch = rawLine.charCodeAt(k);
+        if (ch === 9) return expandRemainingLeadingIndent(rawLine, idx, col, 0);
+        if (ch !== 32) break;
+      }
+    }
     return rawLine.slice(idx);
   }
 
-  function parseList(lines, start, ctx) {
+  function parseList(lines, start, ctx, depth = 0) {
     const markers = ctx?.markers || DEFAULT_MARKERS;
     const first = lines[start].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
     const ordered = /^\d/.test(first[2]);
@@ -814,6 +853,12 @@
     const baseIndent = leadingColumns(first[1]);
     const items = [];
     let currentContentIndent = baseIndent + first[2].length + 1;
+    const getSubDedent = (item, lineIndent, commit) => {
+      if (item.subDedent !== null) return item.subDedent;
+      const resolved = Math.max(1, Math.min(currentContentIndent, lineIndent));
+      if (commit) item.subDedent = resolved;
+      return resolved;
+    };
     let i = start;
     while (i < lines.length) {
       const line = lines[i];
@@ -824,10 +869,12 @@
         while (j < lines.length && !lines[j].trim()) j++;
         if (j >= lines.length) break;
         const nextLine = lines[j];
-        if (leadingColumns(nextLine) > baseIndent && items.length > 0) {
+        const nextIndent = leadingColumns(nextLine);
+        if (nextIndent > baseIndent && items.length > 0) {
           const item = items[items.length - 1];
           item.blank = true;
           if (item.subLines.length > 0) item.subLines.push('');
+          const subDedent = getSubDedent(item, nextIndent, true);
           i = j;
           while (i < lines.length) {
             if (!lines[i].trim()) {
@@ -841,28 +888,36 @@
               break;
             }
             if (leadingColumns(lines[i]) <= baseIndent) break;
-            item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
+            item.subLines.push(dedentSubLine(lines[i], subDedent));
             i++;
           }
           continue;
         }
-        const follower = nextLine.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
-        if (follower && leadingColumns(follower[1]) === baseIndent && ordered === /^\d/.test(follower[2])) {
-          if (items.length > 0) items[items.length - 1].blank = true;
-          i = j;
-          continue;
+        if (!(!isIndentedCodePrefix(nextLine) && isHrLine(nextLine))) {
+          const follower = nextLine.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          if (follower && leadingColumns(follower[1]) === baseIndent && ordered === /^\d/.test(follower[2])) {
+            if (items.length > 0) items[items.length - 1].blank = true;
+            i = j;
+            continue;
+          }
         }
+        break;
+      }
+      if (!isIndentedCodePrefix(line) && isHrLine(line) && leadingColumns(line) <= baseIndent) {
         break;
       }
       const match = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
       if (!match) {
-        if (leadingColumns(line) > baseIndent && items.length > 0) {
+        const lineIndent = leadingColumns(line);
+        if (lineIndent > baseIndent && items.length > 0) {
           const item = items[items.length - 1];
           const nextInList = i + 1 < lines.length ? lines[i + 1] : null;
-          const dedentedLine = dedentSubLine(line, currentContentIndent);
-          const dedentedNext = nextInList !== null ? dedentSubLine(nextInList, currentContentIndent) : '';
+          const subDedent = getSubDedent(item, lineIndent, false);
+          const dedentedLine = dedentSubLine(line, subDedent);
+          const dedentedNext = nextInList !== null ? dedentSubLine(nextInList, subDedent) : '';
           const isTableStart =
             nextInList !== null &&
+            nextInList.trim().length > 0 &&
             leadingColumns(nextInList) > baseIndent &&
             isTableHeaderPair(dedentedLine, dedentedNext);
           const isBlockLine =
@@ -873,6 +928,7 @@
             isMathTokenLine(line, markers) ||
             isTableStart;
           if (isBlockLine || item.subLines.length > 0) {
+            if (item.subDedent === null) item.subDedent = subDedent;
             item.subLines.push(dedentedLine);
           } else {
             item.lines.push(line.trim());
@@ -888,20 +944,21 @@
       if (indentCols > baseIndent) {
         if (items.length === 0) break;
         const item = items[items.length - 1];
+        const subDedent = getSubDedent(item, indentCols, true);
         while (i < lines.length) {
           if (!lines[i].trim()) break;
           if (leadingColumns(lines[i]) <= baseIndent) break;
-          item.subLines.push(dedentSubLine(lines[i], currentContentIndent));
+          item.subLines.push(dedentSubLine(lines[i], subDedent));
           i++;
         }
         continue;
       }
       if (ordered !== /^\d/.test(marker)) break;
       currentContentIndent = indentCols + marker.length + 1;
-      items.push({ lines: [text], blank: false, subLines: [] });
+      items.push({ lines: [text], blank: false, subLines: [], subDedent: null });
       i++;
     }
-    return { node: { type: 'list', ordered, start: startNum, items }, nextIndex: i };
+    return { node: { type: 'list', ordered, start: startNum, items, depth }, nextIndex: i };
   }
 
   // A display-math <div> must never sit inside <p>/<h1>-<h6> (invalid
@@ -989,7 +1046,9 @@
         const loose = block.items.some((item) => item.blank);
         const itemsHtml = block.items.map((item) => {
           const inline = renderInline(item.lines.join('\n'), ctx.mathByIndex, ctx.fenceByIndex, markers);
-          const sub = item.subLines && item.subLines.length > 0 ? renderBlocks(parseBlocks(item.subLines, ctx), ctx) : '';
+          const sub = item.subLines && item.subLines.length > 0
+            ? renderBlocks(parseBlocks(item.subLines, ctx, (block.depth || 0) + 1), ctx)
+            : '';
           const head = loose
             ? liftDisplayBlocks(inline, 'p')
             : (inline.includes('<div>') ? liftDisplayBlocks(inline, null) : inline);
@@ -1242,29 +1301,42 @@
     });
   }
 
+  const verifiedForeignPolicies = new WeakMap();
+
+  function markVerifiedPolicy(policy, container, raw) {
+    if (policy && typeof policy === 'object' && container) {
+      verifiedForeignPolicies.set(policy, {
+        container,
+        rawStr: typeof raw === 'string' ? raw : String(raw || ''),
+        childCount: container.childNodes ? container.childNodes.length : -1
+      });
+    }
+    return policy;
+  }
+
   function getDocForeignPolicy(container, raw) {
     let text = '';
     try {
       text = container.textContent || '';
     } catch {
-      return { mode: 'block', splitNode: null, reason: 'text-error' };
+      return markVerifiedPolicy({ mode: 'block', splitNode: null, reason: 'text-error' }, container, raw);
     }
     if (SEARCH_RESULTS_RE.test(text)) {
       const splitNode = findTrailingSearchSplit(container, raw);
       const inRaw = rawContainsSearchResults(raw, splitNode);
       if (splitNode && !inRaw) {
         const blockingBefore = getBlockingForeignReason(container, null, splitNode);
-        if (blockingBefore) return { mode: 'block', splitNode: null, reason: blockingBefore };
-        return { mode: 'trailing', splitNode, reason: 'search-results-trailing' };
+        if (blockingBefore) return markVerifiedPolicy({ mode: 'block', splitNode: null, reason: blockingBefore }, container, raw);
+        return markVerifiedPolicy({ mode: 'trailing', splitNode, reason: 'search-results-trailing' }, container, raw);
       }
       if (!inRaw) {
         const blocking = getBlockingForeignReason(container, text);
-        return { mode: 'block', splitNode: null, reason: blocking || 'search-results-unsplit' };
+        return markVerifiedPolicy({ mode: 'block', splitNode: null, reason: blocking || 'search-results-unsplit' }, container, raw);
       }
     }
     const blocking = getBlockingForeignReason(container, text);
-    if (blocking) return { mode: 'block', splitNode: null, reason: blocking };
-    return { mode: 'none', splitNode: null, reason: null };
+    if (blocking) return markVerifiedPolicy({ mode: 'block', splitNode: null, reason: blocking }, container, raw);
+    return markVerifiedPolicy({ mode: 'none', splitNode: null, reason: null }, container, raw);
   }
 
   function hasShortProseAlignment(items, compact, core) {
@@ -1549,10 +1621,37 @@
 
   const renderedDocMeta = new WeakMap();
 
+  function isFastStampForeignSafe(container, rawStr, meta, precomputedPolicy) {
+    if (precomputedPolicy && typeof precomputedPolicy === 'object') {
+      const verified = verifiedForeignPolicies.get(precomputedPolicy);
+      if (
+        verified &&
+        verified.container === container &&
+        verified.rawStr === rawStr &&
+        verified.childCount === (container.childNodes ? container.childNodes.length : -1)
+      ) {
+        if (meta.trailingCount === 0) return precomputedPolicy.mode === 'none';
+        return precomputedPolicy.mode === 'trailing' && precomputedPolicy.splitNode === meta.splitNode;
+      }
+    }
+    if (meta.trailingCount > 0) {
+      return !getBlockingForeignReason(container, null, meta.splitNode || null);
+    }
+    let containerText = '';
+    try {
+      containerText = container.textContent || '';
+    } catch {
+      return false;
+    }
+    if (getBlockingForeignReason(container, containerText, null)) return false;
+    return !SEARCH_RESULTS_RE.test(containerText) || rawContainsSearchResults(rawStr, null);
+  }
+
   function renderContainerDoc(container, raw, cacheKey, precomputedPolicy = null) {
     const key = cacheKey || 'full-doc';
     try {
       if (!container?.isConnected) return 'skipped';
+      const rawStr = String(raw || '');
       if (container.dataset.fullGen === key) {
         if (container.dataset.fullEngine === 'doc') {
           const existingDoc = container.querySelector(':scope > .elm-math-full-doc');
@@ -1560,7 +1659,9 @@
           if (
             existingDoc &&
             (!metaCheck || metaCheck.rendered === existingDoc) &&
-            !getBlockingForeignReason(container, null, metaCheck?.splitNode || null)
+            (metaCheck
+              ? isFastStampForeignSafe(container, rawStr, metaCheck, precomputedPolicy)
+              : !getBlockingForeignReason(container, null, null))
           ) {
             return 'stamped';
           }
@@ -1571,7 +1672,6 @@
           return 'fallback';
         }
       }
-      const rawStr = String(raw || '');
       const settings = globalThis.ELMMathFixerSettings;
       const canFastStamp = !settings || typeof settings.getActiveMacroMapReadonly === 'function';
       const macroRev = settings?.getMacroRevision?.() || 0;
@@ -1593,8 +1693,7 @@
         meta.holder.childNodes.length === meta.holderChildCount &&
         meta.rendered.childNodes.length === meta.renderedChildCount &&
         (meta.trailingCount === 0 || (meta.splitNode && container.childNodes[2] === meta.splitNode)) &&
-        !getBlockingForeignReason(container, null, meta.splitNode || null) &&
-        (meta.trailingCount > 0 || !SEARCH_RESULTS_RE.test(container.textContent || '') || rawContainsSearchResults(rawStr, null))
+        isFastStampForeignSafe(container, rawStr, meta, precomputedPolicy)
       ) {
         container.dataset.fullGen = key;
         meta.rendered.dataset.fullGen = key;

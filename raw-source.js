@@ -403,7 +403,7 @@
       if (reusable && !force) return await inflight.promise;
       const prevSameHref = (cache && cache.href === hrefAtStart) ? cache : null;
       if (force) {
-        clearCache();
+        resetCacheState(false);
         activeHref = hrefAtStart;
       }
       const currentGen = inflightGen;
@@ -450,14 +450,15 @@
           if (inflightGen !== currentGen || location.href !== hrefAtStart) return null;
           lastFetchMeta = meta;
           if (!fetched || !fetched.replies) return null;
-          const unchanged = Boolean(
+          const prefixMatches = Boolean(
             prevSameHref &&
             prevSameHref.chatId === fetched.chatId &&
-            prevSameHref.replies.length === fetched.replies.length &&
+            fetched.replies.length >= prevSameHref.replies.length &&
             prevSameHref.replies.every((r, i) => r.id === fetched.replies[i].id && r.raw === fetched.replies[i].raw)
           );
+          const unchanged = prefixMatches && prevSameHref.replies.length === fetched.replies.length;
           const revision = unchanged ? prevSameHref.revision : ++cacheRevision;
-          const nextStickyGen = unchanged && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
+          const nextStickyGen = prefixMatches && prevSameHref.stickyGen ? prevSameHref.stickyGen : ++stickyGen;
           const finalized = unchanged
             ? {
                 replies: prevSameHref.replies,
@@ -644,13 +645,14 @@
     try {
       if (!cache) return null;
       const hit = stickyPairing.get(container);
-      if (!hit || hit.key !== key || hit.gen !== cache.stickyGen) return null;
+      if (!hit || hit.gen !== cache.stickyGen || hit.chatId !== cache.chatId) return null;
       if (!hasId(hit.replyId)) return null;
       const idx = cache.replyIndexById?.get(hit.replyId);
       const reply = idx !== undefined
         ? cache.replies[idx]
         : cache.replies.find((entry) => entry.id === hit.replyId);
-      return reply && reply.raw ? { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true } : null;
+      if (!reply || !reply.raw || reply.raw !== hit.raw) return null;
+      return { ...hit.match, raw: reply.raw, replyId: reply.id, paired: true, sticky: true };
     } catch {
       return null;
     }
@@ -660,7 +662,14 @@
     try {
       if (cache && reply && hasId(reply.id)) {
         const { score, orderOk, fpScore, mathScore } = match;
-        stickyPairing.set(container, { replyId: reply.id, key, gen: cache.stickyGen, match: { score, orderOk, fpScore, mathScore } });
+        stickyPairing.set(container, {
+          replyId: reply.id,
+          raw: reply.raw,
+          chatId: cache.chatId,
+          key,
+          gen: cache.stickyGen,
+          match: { score, orderOk, fpScore, mathScore }
+        });
       }
     } catch {
       // WeakMap pressure — ignore, pairing just recomputes.
@@ -835,8 +844,8 @@
       }
       const struct = prepared[idx];
       const domMath = domMathCounts(container);
-      return replies.map((reply) => {
-        if (!reply.raw) return ZERO_PAIR_SCORE;
+      return replies.map((reply, replyIdx) => {
+        if (!reply.raw || (blockedReplies && blockedReplies.has(replyIdx))) return ZERO_PAIR_SCORE;
         return scorePair(struct, domMath, reply);
       });
     });
@@ -938,11 +947,12 @@
   // Batch pairing for one scan tick: sticky hits, then order-backed
   // alignment, then legacy single pairing for leftovers. Returns
   // Map(container -> { raw, replyId, score, orderOk, fpScore, mathScore }).
-  function getRawForContainerBatch(containers) {
+  function getRawForContainerBatch(containers, options = null) {
     const out = new Map();
     try {
       if (!hasCacheForCurrentHref() || !Array.isArray(containers) || containers.length === 0) return out;
       const key = getCacheKey();
+      const skipSticky = options && typeof options.skipSticky?.has === 'function' ? options.skipSticky : null;
       const ordered = [];
       const live = [];
       const livePositions = [];
@@ -954,20 +964,22 @@
         if (!CORE.isConnectedSafe(container)) return;
         const pos = ordered.length;
         ordered.push(container);
-        const sticky = readSticky(container, key);
+        const isSkipped = Boolean(skipSticky && skipSticky.has(container));
+        if (isSkipped) stickyPairing.delete(container);
+        const sticky = isSkipped ? null : readSticky(container, key);
         if (sticky !== null) {
-          out.set(container, sticky);
           const replyIndex = findReplyIndexForSticky(cache.replies, sticky);
-          if (replyIndex >= 0) {
+          if (replyIndex >= 0 && !claimedReplies.has(replyIndex)) {
+            out.set(container, sticky);
             fixedByIndex.set(pos, { sticky, replyIndex });
             claimedReplies.add(replyIndex);
+            stickyRows.push(buildDecisionRow(container, { ...sticky, sticky: true, reason: 'sticky' }, true));
+            stickyContainers.push(container);
+            return;
           }
-          stickyRows.push(buildDecisionRow(container, { ...sticky, sticky: true, reason: 'sticky' }, true));
-          stickyContainers.push(container);
-        } else {
-          live.push(container);
-          livePositions.push(pos);
         }
+        live.push(container);
+        livePositions.push(pos);
       });
       if (live.length === 0) {
         resetDecisions(key, stickyRows);
@@ -1074,14 +1086,19 @@
     }
   }
 
-  function clearCache() {
+  function resetCacheState(bumpStickyGen) {
     cache = null;
     inflight = null;
     inflightGen++;
+    if (bumpStickyGen) stickyGen++;
     activeHref = null;
     resetDecisions(null, []);
     lastFetchMeta = null;
     lastFetchSuccessAt = 0;
+  }
+
+  function clearCache() {
+    resetCacheState(true);
   }
 
   globalThis.ELMMathFixerRaw = {

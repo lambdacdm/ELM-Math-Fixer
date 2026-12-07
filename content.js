@@ -371,8 +371,17 @@
   }
 
   function isExtensionToolbarControl(control) {
-    if (control.id === PROMPT_BUTTON_ID || control.id === FIXER_TOGGLE_ID || control.id === WORKSPACE_ID || control.id === DEV_PANEL_ID) return true;
-    return Boolean(control.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}, #${WORKSPACE_ID}, #${DEV_PANEL_ID}`));
+    if (
+      control.id === PROMPT_BUTTON_ID ||
+      control.id === FIXER_TOGGLE_ID ||
+      control.id === WORKSPACE_ID ||
+      control.id === DEV_PANEL_ID ||
+      control.classList?.contains(USER_COPY_BUTTON_CLASS) ||
+      control.classList?.contains(USER_COPY_SLOT_CLASS)
+    ) {
+      return true;
+    }
+    return Boolean(control.closest?.(`#${PROMPT_BUTTON_ID}, #${FIXER_TOGGLE_ID}, #${WORKSPACE_ID}, #${DEV_PANEL_ID}, .${USER_COPY_SLOT_CLASS}`));
   }
 
   function parseRgbColor(color) {
@@ -629,7 +638,51 @@
 
   const TOP_BAR_CONTROL_SELECTOR = 'button, a, [role="button"], [role="switch"], input[type="checkbox"], mat-slide-toggle, .mat-slide-toggle';
   const TOP_BAR_REJECT_TAGS = new Set(['MAIN', 'ARTICLE', 'UL', 'OL', 'LI', 'P', 'TD', 'TH', 'MARKDOWN', 'PRE', 'CODE', 'SVG', 'MATH', 'SCRIPT', 'STYLE']);
-  const TOP_BAR_REJECT_CLASSES = ['markdown', 'markdown-container', 'message-content', 'katex', 'elm-math-full-doc', 'elm-math-full-original'];
+  const TOP_BAR_REJECT_CLASSES = [
+    'markdown',
+    'markdown-container',
+    'message-content',
+    'response',
+    'markdown-user',
+    'response-ai',
+    'katex',
+    'elm-math-full-doc',
+    'elm-math-full-original',
+    USER_COPY_SLOT_CLASS,
+    USER_COPY_BUTTON_CLASS
+  ];
+  let cachedTopBarRoot = null;
+
+  function findTopBarContainerRoot(band) {
+    if (!Array.isArray(band) || band.length < 2) return null;
+    let root = band[0]?.parentElement || null;
+    while (root && root !== document.body && root !== document.documentElement) {
+      let containsAll = true;
+      for (let i = 1; i < band.length; i++) {
+        if (!root.contains(band[i])) {
+          containsAll = false;
+          break;
+        }
+      }
+      if (containsAll) break;
+      root = root.parentElement;
+    }
+    if (!root || root === document.body || root === document.documentElement) return null;
+    // Climb to the enclosing header bar (so late-mounted siblings in the same
+    // bar are included), stopping before the full-page layout wrapper.
+    let best = root;
+    let parent = root.parentElement;
+    for (let depth = 0; depth < 3 && parent && parent !== document.body && parent !== document.documentElement; depth++) {
+      if (isContentControl(parent)) break;
+      const r = getControlRect(parent);
+      if (!r || r.height <= 0 || r.height > 120 || !isInTopBarRegion(r)) break;
+      if (parent.querySelector?.(CONTAINER_SELECTOR)) break;
+      best = parent;
+      parent = parent.parentElement;
+    }
+    if (isContentControl(best) || best.querySelector?.(CONTAINER_SELECTOR)) return null;
+    return best;
+  }
 
   function pickTopBarFromCandidates(rawControls, composerRect, minLeft) {
     const candidates = [];
@@ -709,6 +762,16 @@
         if (hit.length > 0) return hit;
       }
     }
+    if (cachedTopBarRoot) {
+      if (cachedTopBarRoot.isConnected && !isContentControl(cachedTopBarRoot)) {
+        const cachedControls = cachedTopBarRoot.querySelectorAll(TOP_BAR_CONTROL_SELECTOR);
+        if (cachedControls.length > 0 && cachedControls.length <= 40) {
+          const hit = pickTopBarFromCandidates(cachedControls, composerRect, minLeft);
+          if (hit.length > 0) return hit;
+        }
+      }
+      cachedTopBarRoot = null;
+    }
     if (!document.body) return [];
     const walkedControls = [];
     const walker = document.createTreeWalker(
@@ -747,7 +810,14 @@
     );
     let node;
     while ((node = walker.nextNode())) walkedControls.push(node);
-    return pickTopBarFromCandidates(walkedControls, composerRect, minLeft);
+    const band = pickTopBarFromCandidates(walkedControls, composerRect, minLeft);
+    if (band.length > 0) {
+      const root = findTopBarContainerRoot(band);
+      if (root && root.querySelectorAll(TOP_BAR_CONTROL_SELECTOR).length <= 40) {
+        cachedTopBarRoot = root;
+      }
+    }
+    return band;
   }
 
   function getLeftmostTopBarControl() {
@@ -855,8 +925,21 @@
   }
 
   const SIDEBAR_CANDIDATE_TAGS = new Set(['A', 'BUTTON', 'SPAN', 'DIV', 'P']);
-  const SIDEBAR_SKIP_TAGS = new Set(['PRE', 'CODE', 'SVG', 'MATH', 'SCRIPT', 'STYLE']);
-  const SIDEBAR_SKIP_CLASSES = ['katex', 'katex-display', 'elm-math-full-doc', 'elm-math-full-original', 'elm-math-rescued-block'];
+  const SIDEBAR_SKIP_TAGS = new Set(['MARKDOWN', 'PRE', 'CODE', 'SVG', 'MATH', 'SCRIPT', 'STYLE']);
+  const SIDEBAR_SKIP_CLASSES = [
+    'markdown',
+    'markdown-container',
+    'message-content',
+    'response',
+    'markdown-user',
+    'response-ai',
+    'katex',
+    'katex-display',
+    'elm-math-full-doc',
+    'elm-math-full-original',
+    'elm-math-rescued-block',
+    USER_COPY_SLOT_CLASS
+  ];
 
   function pickSidebarMatch(nodes, text, maxLeft) {
     let best = null;
@@ -1597,7 +1680,7 @@
     } catch {
       // Ignore unavailable runtime manifest in tests.
     }
-    return '1.5';
+    return '1.5.1';
   }
 
   function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
