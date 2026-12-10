@@ -3282,6 +3282,134 @@ async function setupPage(browser, apiOrOptions, maybeOptions) {
       );
 
       await regPage.close();
+
+      // 29: Performance guardrails:
+      // (a) Slow cold fetch (>200ms) viewport-scopes coldFastTimer (ignoring 0x0 display:none
+      //     containers so visible containers are not starved, and skipping far off-screen ones);
+      // (b) Once fetch resolves, ALL containers upgrade cleanly and perf/scan record wallMs + lastJobs;
+      // (c) On slow fetch failure (HTTP 500), ALL containers including off-screen still fall back to Lite.
+      {
+        const replies29 = [
+          ...Array.from({ length: 6 }, (_, i) => ({
+            id: `hid-${i}`,
+            reply: `隐藏容器第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $h_${i} + 1$ 结束。`,
+            replyType: 'assistant'
+          })),
+          ...Array.from({ length: 2 }, (_, i) => ({
+            id: `vis-${i}`,
+            reply: `视口可见第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $v_${i} + 2$ 结束。`,
+            replyType: 'assistant'
+          })),
+          ...Array.from({ length: 4 }, (_, i) => ({
+            id: `far-${i}`,
+            reply: `屏外很远第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $f_${i} + 3$ 结束。`,
+            replyType: 'assistant'
+          }))
+        ];
+        let releaseFetch = null;
+        const slowPage = await setupPage(browser, (route) => new Promise((resolve) => {
+          releaseFetch = () => resolve(route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ chatId: 'perf-29-ok', reply: replies29 })
+          }));
+        }), {
+          url: 'https://elm.edina.ac.uk/elm',
+          html: `<!doctype html><html><head><meta charset="utf-8"><style>
+            .hidden-box { display: none; }
+            .far-spacer { height: 3200px; }
+          </style></head><body>
+            <header><div class="right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+            <main>
+              ${Array.from({ length: 6 }, (_, i) =>
+                `<div class="hidden-box"><section class="markdown" id="p29-hid-${i}"><p>隐藏容器第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $h_${i} + 1$ 结束。</p></section></div>`
+              ).join('')}
+              ${Array.from({ length: 2 }, (_, i) =>
+                `<section class="markdown" id="p29-vis-${i}"><p>视口可见第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $v_${i} + 2$ 结束。</p></section>`
+              ).join('')}
+              <div class="far-spacer"></div>
+              ${Array.from({ length: 4 }, (_, i) =>
+                `<section class="markdown" id="p29-far-${i}"><p>屏外很远第 ${i + 1} 条中文正文甲乙丙丁戊己庚辛 $f_${i} + 3$ 结束。</p></section>`
+              ).join('')}
+            </main>
+          </body></html>`
+        });
+        await slowPage.waitForFunction(
+          () => Boolean(document.querySelector('#p29-vis-0 .katex')) && Boolean(document.querySelector('#p29-vis-1 .katex')),
+          null,
+          { timeout: 4000 }
+        );
+        const midState = await slowPage.evaluate(() => ({
+          hiddenKatex: Array.from(document.querySelectorAll('[id^="p29-hid-"] .katex')).length,
+          visibleKatex: Array.from(document.querySelectorAll('[id^="p29-vis-"] .katex')).length,
+          farKatex: Array.from(document.querySelectorAll('[id^="p29-far-"] .katex')).length
+        }));
+        assert(
+          midState.visibleKatex === 2 && midState.hiddenKatex === 0 && midState.farKatex === 0,
+          `29a coldFastTimer must repair only visible containers (not 0x0 hidden or far off-screen): ${JSON.stringify(midState)}`
+        );
+        assert(typeof releaseFetch === 'function', '29a fetch interceptor did not capture request');
+        releaseFetch();
+        await slowPage.waitForFunction(
+          () => document.querySelectorAll('.elm-math-full-doc').length === 12 && globalThis.ELMMathFixerRuntime.isScanSettled(),
+          null,
+          { timeout: 10000 }
+        );
+        const finalState = await slowPage.evaluate(() => ({
+          fullDocs: document.querySelectorAll('.elm-math-full-doc').length,
+          perf: globalThis.ELMMathFixerRuntime.getPerfStats(),
+          scan: globalThis.ELMMathFixerRuntime.getScanReport()
+        }));
+        assert(
+          finalState.fullDocs === 12 &&
+          typeof finalState.perf?.lastWallMs === 'number' &&
+          finalState.perf.lastWallMs >= finalState.perf.lastRenderMs &&
+          finalState.perf.lastJobs === 12 &&
+          typeof finalState.scan?.wallMs === 'number',
+          `29b post-fetch full upgrade & wallMs/lastJobs telemetry failed: ${JSON.stringify(finalState)}`
+        );
+        await slowPage.close();
+
+        // 29c: Slow fetch failure still falls back to Lite for ALL containers including far off-screen ones.
+        let failFetch = null;
+        const failPage = await setupPage(browser, (route) => new Promise((resolve) => {
+          failFetch = () => resolve(route.fulfill({ status: 500, body: 'server error' }));
+        }), {
+          url: 'https://elm.edina.ac.uk/elm',
+          html: `<!doctype html><html><head><meta charset="utf-8"><style>
+            .far-spacer { height: 3200px; }
+          </style></head><body>
+            <header><div class="right"><button id="chat-icon">Chat</button><button id="api-key">Request an ELM API Key</button></div></header>
+            <main>
+              <section class="markdown" id="p29f-vis"><p>视口可见内容甲乙丙丁 $v_0 + 1$ 结束。</p></section>
+              <div class="far-spacer"></div>
+              <section class="markdown" id="p29f-far"><p>屏外内容甲乙丙丁 $f_0 + 2$ 结束。</p></section>
+            </main>
+          </body></html>`
+        });
+        await failPage.waitForFunction(
+          () => Boolean(document.querySelector('#p29f-vis .katex')),
+          null,
+          { timeout: 4000 }
+        );
+        assert(typeof failFetch === 'function', '29c fetch interceptor did not capture request');
+        failFetch();
+        await failPage.waitForFunction(
+          () => Boolean(document.querySelector('#p29f-far .katex')) && globalThis.ELMMathFixerRuntime.isScanSettled(),
+          null,
+          { timeout: 6000 }
+        );
+        const failState = await failPage.evaluate(() => ({
+          visKatex: Boolean(document.querySelector('#p29f-vis .katex')),
+          farKatex: Boolean(document.querySelector('#p29f-far .katex')),
+          scan: globalThis.ELMMathFixerRuntime.getScanReport()
+        }));
+        assert(
+          failState.visKatex && failState.farKatex && failState.scan?.degraded === true,
+          `29c failed slow fetch must still run full-page Lite fallback: ${JSON.stringify(failState)}`
+        );
+        await failPage.close();
+      }
     }
 
     console.log('Full-mode tests passed: raw-anchored rebuild, shells kept, off restores, miss degrades, native safe, doc rebuild, workspace & macros.');

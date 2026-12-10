@@ -65,16 +65,18 @@
   let lastLiteralMacroRev = -1;
   let lastLiteralMacroRef = null;
 
+  const EMPTY_MACROS = Object.freeze({});
+
   function getUserMacrosReadonly() {
     try {
       const settings = globalThis.ELMMathFixerSettings;
-      if (!settings) return {};
+      if (!settings) return EMPTY_MACROS;
       if (typeof settings.getActiveMacroMapReadonly === 'function') {
-        return settings.getActiveMacroMapReadonly() || {};
+        return settings.getActiveMacroMapReadonly() || EMPTY_MACROS;
       }
-      return settings.getActiveMacroMap?.() || {};
+      return settings.getActiveMacroMap?.() || EMPTY_MACROS;
     } catch {
-      return {};
+      return EMPTY_MACROS;
     }
   }
 
@@ -868,6 +870,7 @@
     unwrapEscapedLatexLayer,
     normalizeMathDelimiterWhitespace,
     isEscapedAt,
+    hasPotentialMathDelimiter,
     getMathSegmentDetails,
     isSafeMixedTextMath,
     getCacheStats

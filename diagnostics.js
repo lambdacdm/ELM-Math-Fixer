@@ -781,15 +781,21 @@
     kpiGrid.appendChild(createDevKpiCard('Repairs (this chat)', repairVal, repairSub, repairPill[0], repairPill[1]));
 
     const lastMs = perf && perf.lastRenderMs !== null ? perf.lastRenderMs : null;
+    const lastJobs = perf && typeof perf.lastJobs === 'number' && perf.lastJobs > 0 ? perf.lastJobs : 0;
+    const fastLimitMs = Math.min(250, Math.max(50, lastJobs * 8));
+    const moderateLimitMs = Math.min(800, Math.max(200, lastJobs * 20));
     const speedPill = lastMs === null
       ? ['Idle', 'muted']
-      : lastMs < 50
+      : lastMs < fastLimitMs
         ? ['Fast', 'ok']
-        : lastMs < 200
+        : lastMs < moderateLimitMs
           ? ['Moderate', 'muted']
           : ['Slow', 'warn'];
     const speedVal = lastMs !== null ? formatMs(lastMs) : 'n/a';
-    const speedSub = `${formatScanKindLabel(perf?.lastKind) || 'idle'} · fetch ${perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'} · ${perf?.scans || 0} scans`;
+    const wallPart = perf && typeof perf.lastWallMs === 'number' && Number.isFinite(perf.lastWallMs) && lastMs !== null
+      ? ` · wall ${formatMs(perf.lastWallMs)}`
+      : '';
+    const speedSub = `${formatScanKindLabel(perf?.lastKind) || 'idle'}${wallPart} · fetch ${perf && perf.lastFetchMs !== null ? formatMs(perf.lastFetchMs) : 'n/a'} · ${perf?.scans || 0} scans`;
     kpiGrid.appendChild(createDevKpiCard('Render Speed', speedVal, speedSub, speedPill[0], speedPill[1]));
 
     const pairedCount = pairingDecisions.filter((d) => d.paired).length;
@@ -877,7 +883,7 @@
       perfMemKv,
       'Last render',
       perf && perf.lastRenderMs !== null
-        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${formatScanKindLabel(perf.lastKind)})` : ''}`
+        ? `${formatMs(perf.lastRenderMs)}${perf.lastKind ? ` (${formatScanKindLabel(perf.lastKind)})` : ''}${typeof perf.lastWallMs === 'number' && Number.isFinite(perf.lastWallMs) ? ` · wall ${formatMs(perf.lastWallMs)}` : ''}`
         : 'n/a'
     );
     appendDevKvRow(
@@ -1027,6 +1033,7 @@
       appendDevKvRow(scanKv, 'Container jobs', scan.jobs);
       const timingParts = [];
       if (scan.renderMs !== null && scan.renderMs !== undefined) timingParts.push(`render ${formatMs(scan.renderMs)}`);
+      if (scan.wallMs !== null && scan.wallMs !== undefined && typeof scan.wallMs === 'number' && Number.isFinite(scan.wallMs)) timingParts.push(`wall ${formatMs(scan.wallMs)}`);
       if (scan.fetchMs !== null && scan.fetchMs !== undefined) timingParts.push(`fetch ${formatMs(scan.fetchMs)}`);
       appendDevKvRow(scanKv, 'Timing', timingParts.length > 0 ? timingParts.join(', ') : 'n/a');
       const degradedLabel = report.mode === 'raw' ? 'Replies skipped' : 'Fallback used';

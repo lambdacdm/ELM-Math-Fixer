@@ -258,6 +258,8 @@
       totalRenderMs: 0,
       maxRenderMs: 0,
       lastRenderMs: null,
+      lastWallMs: null,
+      lastJobs: 0,
       lastFetchMs: null,
       lastKind: null
     };
@@ -269,7 +271,7 @@
     perfStats = createPerfStats(url);
   }
 
-  function recordPerfTiming(kind, renderMs, fetchMs = null) {
+  function recordPerfTiming(kind, renderMs, fetchMs = null, extra = null) {
     try {
       if (perfStats.url !== location.href) resetPerfStats(location.href);
       if (typeof renderMs === 'number' && Number.isFinite(renderMs)) {
@@ -277,6 +279,13 @@
         perfStats.totalRenderMs = roundMs(perfStats.totalRenderMs + renderMs) ?? perfStats.totalRenderMs;
         perfStats.maxRenderMs = Math.max(perfStats.maxRenderMs, renderMs);
         perfStats.lastRenderMs = renderMs;
+        const wallMs = extra && typeof extra.wallMs === 'number' && Number.isFinite(extra.wallMs)
+          ? extra.wallMs
+          : renderMs;
+        perfStats.lastWallMs = wallMs;
+        if (extra && typeof extra.jobs === 'number' && Number.isFinite(extra.jobs) && extra.jobs >= 0) {
+          perfStats.lastJobs = extra.jobs;
+        }
       }
       if (typeof fetchMs === 'number' && Number.isFinite(fetchMs)) {
         perfStats.lastFetchMs = fetchMs;
@@ -323,6 +332,7 @@
       jobs: 0,
       degraded: false,
       renderMs: roundMs(renderMs),
+      wallMs: roundMs(renderMs),
       fetchMs: null,
       decisions: []
     });
@@ -356,9 +366,30 @@
   let settledContainerKey = new WeakMap();
   let lastFullDegraded = null;
   const COLD_FAST_DELAY_MS = 200;
-  const FULL_CHUNK_BUDGET_MS = 8;
-  const FULL_CHUNK_MAX_JOBS = 3;
+  const COLD_FAST_MAX_JOBS = 6;
+  const COLD_FAST_BUDGET_MS = 16;
+  const FULL_CHUNK_ONSCREEN_BUDGET_MS = 12;
+  const FULL_CHUNK_OFFSCREEN_BUDGET_MS = 16;
+  const FULL_CHUNK_HIDDEN_BUDGET_MS = 50;
+  const FULL_CHUNK_ONSCREEN_MAX_MUTATIONS = 4;
+  const FULL_CHUNK_OFFSCREEN_MAX_MUTATIONS = 6;
+  const FULL_CHUNK_MAX_NOOPS = 40;
   const TIME_SLICE_MIN_JOBS = 5;
+
+  function yieldToEventLoop() {
+    if (typeof document !== 'undefined' && document.hidden === true && typeof MessageChannel === 'function') {
+      return new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        };
+        channel.port2.postMessage(null);
+      });
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
 
   function clearColdFastTimer() {
     coldFastToken++;
@@ -475,8 +506,10 @@
       }
     });
     const renderMs = roundMs(nowMs() - start);
-    if (recordEmptyPerf || jobs.length > 0) recordPerfTiming(kind, renderMs, fetchMs);
-    recordScanReport({ kind, mode, jobs: jobs.length, degraded, renderMs, fetchMs, decisions });
+    if (recordEmptyPerf || jobs.length > 0) {
+      recordPerfTiming(kind, renderMs, fetchMs, { wallMs: renderMs, jobs: jobs.length });
+    }
+    recordScanReport({ kind, mode, jobs: jobs.length, degraded, renderMs, wallMs: renderMs, fetchMs, decisions });
     if (syncAndRefresh) {
       syncPageDegradedState(Boolean(degraded));
       UI.refreshOpenDevViews?.();
@@ -500,9 +533,13 @@
       try {
         if (job.container?.isConnected) {
           const r = job.container.getBoundingClientRect();
-          dist = (r.bottom >= 0 && r.top <= vh)
-            ? 0
-            : Math.min(Math.abs(r.top - vh), Math.abs(r.bottom));
+          if (r.width === 0 && r.height === 0) {
+            dist = Number.POSITIVE_INFINITY;
+          } else {
+            dist = (r.bottom >= 0 && r.top <= vh)
+              ? 0
+              : Math.min(Math.abs(r.top - vh), Math.abs(r.bottom));
+          }
         }
       } catch {
         dist = Number.POSITIVE_INFINITY;
@@ -514,14 +551,23 @@
   }
 
   function runViewportFastFallback(jobs) {
-    const list = jobs.length > 8 ? orderJobsByViewport(jobs).map((entry) => entry.job) : jobs;
-    for (let i = 0; i < list.length; i++) {
-      const { container, roots: affectedRoots } = list[i];
+    const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 900;
+    const ordered = orderJobsByViewport(jobs);
+    const start = nowMs();
+    let processed = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      const { job, dist } = ordered[i];
+      if (dist > vh) break;
+      const { container, roots: affectedRoots } = job;
       if (!container?.isConnected) continue;
       if (container.dataset?.fullGen || container.querySelector?.('.elm-math-full-doc, .elm-math-full-original')) {
         continue;
       }
       processContainer(container, affectedRoots);
+      processed++;
+      if (processed >= COLD_FAST_MAX_JOBS || (processed >= 1 && nowMs() - start >= COLD_FAST_BUDGET_MS)) {
+        break;
+      }
     }
   }
 
@@ -641,6 +687,7 @@
         let state = null;
         let setupAborted = false;
         let renderMsAccum = 0;
+        const wallStart = nowMs();
 
         runUnobserved(() => {
           const setupStart = nowMs();
@@ -735,20 +782,23 @@
         if (setupAborted || !state) return;
 
         const settledTag = `${state.renderKey}|${scanMode}`;
+        const isExplicitRescan = options.explicitRescan === true;
         const processJobEntry = ({ job, origIdx }) => {
           const { container } = job;
           if (!container.isConnected) {
             degradedContainers.delete(container);
-            return;
+            return false;
           }
           const entry = { preview: previewText(container), paired: false, foreign: false, engine: allowLiteFallback ? 'fast' : 'raw-skipped' };
           let entryDegraded = false;
+          let mutatedDom = false;
           const raw = state.rawFor(container);
           const renderKey = state.renderKey;
           if (raw) {
             entry.paired = true;
+            const isClean = !dirtyContainers.has(container);
             const fastDocStamped =
-              !dirtyContainers.has(container) &&
+              isClean &&
               container.dataset?.fullGen === renderKey &&
               container.dataset?.fullEngine === 'doc' &&
               Boolean(container.querySelector?.(':scope > .elm-math-full-doc'));
@@ -757,12 +807,29 @@
               entry.engine = 'doc';
               markContainerDegraded(container, false);
               state.decisions[origIdx] = entry;
-              return;
+              return false;
+            }
+            const fastNoOpStamped =
+              isClean &&
+              container.dataset?.fullGen === renderKey &&
+              container.dataset?.fullEngine === 'gaps-no-op';
+            if (fastNoOpStamped) {
+              settledContainerKey.delete(container);
+              entry.engine = 'gaps-no-op';
+              entry.gapResult = 'no-math';
+              markContainerDegraded(container, false);
+              state.decisions[origIdx] = entry;
+              return false;
             }
             const foreignPolicy = typeof FULLDOC?.getDocForeignPolicy === 'function'
               ? FULLDOC.getDocForeignPolicy(container, raw)
               : (FULLDOC?.hasForeignContent?.(container) ? { mode: 'block', reason: 'foreign' } : { mode: 'none' });
             if (foreignPolicy.mode === 'block') {
+              const alreadySettled =
+                !isExplicitRescan &&
+                isClean &&
+                settledContainerKey.get(container) === settledTag &&
+                !container.dataset?.fullGen;
               dirtyContainers.delete(container);
               if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
               settledContainerKey.set(container, settledTag);
@@ -770,21 +837,33 @@
               if (foreignPolicy.reason) entry.foreignReason = foreignPolicy.reason;
               if (allowLiteFallback) {
                 entry.engine = 'fast-foreign';
-                fallbackContainer(container, null, false);
+                if (!alreadySettled) {
+                  fallbackContainer(container, null, false);
+                  mutatedDom = true;
+                } else {
+                  markContainerDegraded(container, false);
+                }
               } else {
                 entry.engine = 'raw-skipped-foreign';
-                restoreCleanOnly(container);
+                if (!alreadySettled) {
+                  restoreCleanOnly(container);
+                  mutatedDom = true;
+                }
                 markContainerDegraded(container, false);
               }
               state.decisions[origIdx] = entry;
-              return;
+              return mutatedDom;
             }
+            const splitCache = { value: null };
             let done = false;
             if (FULLDOC) {
               try {
-                const status = FULLDOC.renderContainerDoc(container, raw, renderKey, foreignPolicy);
+                const status = FULLDOC.renderContainerDoc(container, raw, renderKey, foreignPolicy, splitCache);
                 done = status === 'rendered' || status === 'stamped';
-                if (status === 'rendered') state.anyWorkDone = true;
+                if (status === 'rendered') {
+                  state.anyWorkDone = true;
+                  mutatedDom = true;
+                }
                 if (done) {
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
@@ -795,6 +874,11 @@
               }
             }
             if (!done && foreignPolicy.mode === 'trailing') {
+              const alreadySettled =
+                !isExplicitRescan &&
+                isClean &&
+                settledContainerKey.get(container) === settledTag &&
+                !container.dataset?.fullGen;
               dirtyContainers.delete(container);
               if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
               settledContainerKey.set(container, settledTag);
@@ -802,22 +886,33 @@
               entry.foreignReason = 'search-results-trailing-fallback';
               if (allowLiteFallback) {
                 entry.engine = 'fast-foreign';
-                fallbackContainer(container, null, false);
+                if (!alreadySettled) {
+                  fallbackContainer(container, null, false);
+                  mutatedDom = true;
+                } else {
+                  markContainerDegraded(container, false);
+                }
               } else {
                 entry.engine = 'raw-skipped-foreign';
-                restoreCleanOnly(container);
+                if (!alreadySettled) {
+                  restoreCleanOnly(container);
+                  mutatedDom = true;
+                }
                 markContainerDegraded(container, false);
               }
               done = true;
             }
             if (!done) {
               try {
-                const status = FULL.processContainerFull(container, raw, renderKey);
+                const status = FULL.processContainerFull(container, raw, renderKey, splitCache.value);
                 entry.gapResult = status ?? null;
                 if (status === 'rendered' || status === 'stamped') {
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
-                  if (status === 'rendered') state.anyWorkDone = true;
+                  if (status === 'rendered') {
+                    state.anyWorkDone = true;
+                    mutatedDom = true;
+                  }
                   entry.engine = status === 'stamped' && container.dataset.fullEngine
                     ? container.dataset.fullEngine
                     : 'gaps';
@@ -825,6 +920,7 @@
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
                   state.anyWorkDone = true;
+                  mutatedDom = true;
                   if (allowLiteFallback) processContainer(container, null);
                   entry.engine = 'gaps-partial';
                 } else if (status === 'no-math') {
@@ -835,6 +931,7 @@
                   dirtyContainers.delete(container);
                   settledContainerKey.delete(container);
                   state.anyWorkDone = true;
+                  mutatedDom = true;
                   if (allowLiteFallback) {
                     fallbackContainer(container);
                     entry.engine = status === 'no-anchors' ? 'fast-no-anchors' : 'fast-gaps-noop';
@@ -850,6 +947,7 @@
                 dirtyContainers.delete(container);
                 settledContainerKey.delete(container);
                 state.anyWorkDone = true;
+                mutatedDom = true;
                 if (allowLiteFallback) {
                   fallbackContainer(container);
                   entry.engine = 'fast-fallback';
@@ -862,12 +960,22 @@
               }
             }
           } else if (UI.isSystemNoticeContainer?.(container)) {
+            const alreadySettled =
+              !isExplicitRescan &&
+              !dirtyContainers.has(container) &&
+              settledContainerKey.get(container) === settledTag &&
+              !container.dataset?.fullGen;
             dirtyContainers.delete(container);
             if (settledContainerKey.get(container) !== settledTag) state.anyWorkDone = true;
             settledContainerKey.set(container, settledTag);
-            if (allowLiteFallback) fallbackContainer(container, null, false);
-            else {
-              restoreCleanOnly(container);
+            if (!alreadySettled) {
+              if (allowLiteFallback) fallbackContainer(container, null, false);
+              else {
+                restoreCleanOnly(container);
+                markContainerDegraded(container, false);
+              }
+              mutatedDom = true;
+            } else {
               markContainerDegraded(container, false);
             }
             entry.engine = 'system-notice';
@@ -876,6 +984,7 @@
             dirtyContainers.delete(container);
             settledContainerKey.delete(container);
             state.anyWorkDone = true;
+            mutatedDom = true;
             if (allowLiteFallback) {
               fallbackContainer(container);
             } else {
@@ -887,32 +996,53 @@
           }
           markContainerDegraded(container, entryDegraded);
           state.decisions[origIdx] = entry;
+          return mutatedDom;
         };
 
         const sliceMode = jobs.length >= TIME_SLICE_MIN_JOBS;
         if (sliceMode && renderMsAccum >= 6) {
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await yieldToEventLoop();
           if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
           if (getCurrentRuntimeMode() !== scanMode) return;
         }
         let cursor = 0;
         while (cursor < state.orderEntries.length) {
           if (cursor > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
+            await yieldToEventLoop();
             if (location.href !== scanUrl || activeScanEpoch !== scanEpoch) return;
             if (getCurrentRuntimeMode() !== scanMode) return;
           }
           runUnobserved(() => {
             const chunkStart = nowMs();
-            let count = 0;
+            const isHidden = typeof document !== 'undefined' && document.hidden === true;
+            let mutatedCount = 0;
+            let totalCount = 0;
+            let mutatedOnScreen = false;
             while (cursor < state.orderEntries.length) {
-              processJobEntry(state.orderEntries[cursor]);
+              const currentEntry = state.orderEntries[cursor];
+              const mutated = processJobEntry(currentEntry);
               cursor++;
-              count++;
+              totalCount++;
+              if (mutated) {
+                mutatedCount++;
+                if (currentEntry.dist === 0) mutatedOnScreen = true;
+              }
+              if (!sliceMode) continue;
+              const nextEntry = cursor < state.orderEntries.length ? state.orderEntries[cursor] : null;
+              if (!isHidden && mutatedOnScreen && nextEntry && nextEntry.dist > 0) {
+                break;
+              }
+              const onScreen = currentEntry.dist === 0;
+              const budgetMs = isHidden
+                ? FULL_CHUNK_HIDDEN_BUDGET_MS
+                : (onScreen ? FULL_CHUNK_ONSCREEN_BUDGET_MS : FULL_CHUNK_OFFSCREEN_BUDGET_MS);
+              const maxMutations = isHidden
+                ? FULL_CHUNK_OFFSCREEN_MAX_MUTATIONS * 2
+                : (onScreen ? FULL_CHUNK_ONSCREEN_MAX_MUTATIONS : FULL_CHUNK_OFFSCREEN_MAX_MUTATIONS);
               if (
-                sliceMode &&
-                count >= 1 &&
-                (count >= FULL_CHUNK_MAX_JOBS || nowMs() - chunkStart >= FULL_CHUNK_BUDGET_MS)
+                mutatedCount >= maxMutations ||
+                totalCount >= FULL_CHUNK_MAX_NOOPS ||
+                nowMs() - chunkStart >= budgetMs
               ) {
                 break;
               }
@@ -925,6 +1055,7 @@
         if (getCurrentRuntimeMode() !== scanMode) return;
         runUnobserved(() => {
           const renderMs = roundMs(renderMsAccum);
+          const wallMs = roundMs(Math.max(renderMsAccum, nowMs() - wallStart));
           const pageDegraded = syncPageDegradedState(state.degraded);
           const compactedDecisions = state.decisions.filter(Boolean);
           const shouldRecordAndRefresh =
@@ -938,13 +1069,14 @@
             lastScanReport.degraded !== pageDegraded;
           if (shouldRecordAndRefresh) {
             lastFullDegraded = pageDegraded;
-            recordPerfTiming('full', renderMs, fetchMs);
+            recordPerfTiming('full', renderMs, fetchMs, { wallMs, jobs: jobs.length });
             recordScanReport({
               kind: 'full',
               mode: scanMode,
               jobs: jobs.length,
               degraded: pageDegraded,
               renderMs,
+              wallMs,
               fetchMs,
               decisions: compactedDecisions
             });

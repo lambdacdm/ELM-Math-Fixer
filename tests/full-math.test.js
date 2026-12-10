@@ -264,4 +264,34 @@ const maths = (raw) => full.splitRaw(raw).items.filter((item) => item.kind === '
   );
 }
 
+// 19. Fast-path segmentation invariants: empty string, plain prose with inline ticks/tildes,
+// and tilde fences without backticks must preserve exact item shapes.
+{
+  const empty = full.splitRaw('');
+  assert(
+    Array.isArray(empty.items) && empty.items.length === 0 && empty.fences.length === 0,
+    `splitRaw('') must return empty items/fences: ${JSON.stringify(empty)}`
+  );
+
+  const plainText = 'Plain prose with ~~strike~~ and `ident` and ~5 only.';
+  const plain = full.splitRaw(plainText);
+  assert(
+    plain.fences.length === 0 &&
+    plain.items.length === 1 &&
+    plain.items[0].kind === 'prose' &&
+    plain.items[0].text === plainText &&
+    plain.items[0].start === 0 &&
+    plain.items[0].end === plainText.length,
+    `splitRaw plain prose fast-path changed item shape: ${JSON.stringify(plain)}`
+  );
+
+  const tildeFence = full.splitRaw('Lead\n~~~tex\n\\alpha\n~~~\nTail \\(x\\)');
+  assert(
+    tildeFence.fences.length === 1 &&
+    tildeFence.fences[0].lang === 'tex' &&
+    tildeFence.items.filter((i) => i.kind === 'math').length === 1,
+    `splitRaw tilde fence fast-path failed: ${JSON.stringify(tildeFence)}`
+  );
+}
+
 console.log('Full-math tests passed: splitRaw segmentation is raw-faithful.');

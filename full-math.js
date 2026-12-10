@@ -115,6 +115,10 @@
   }
 
   function splitFencedParts(raw) {
+    if (!raw) return [];
+    if (!raw.includes('```') && !raw.includes('~~~')) {
+      return [{ kind: 'text', text: raw, start: 0 }];
+    }
     const parts = [];
     const lines = [];
     let pos = 0;
@@ -328,6 +332,10 @@
 
   function scanMathInText(text, baseOffset) {
     const base = baseOffset || 0;
+    if (!text) return [];
+    if (!text.includes('$') && !text.includes('\\(') && !text.includes('\\[')) {
+      return [{ kind: 'prose', text, start: base, end: base + text.length }];
+    }
     const masked = maskInlineCode(text);
     const pattern = SCAN_MATH_RE;
     pattern.lastIndex = 0;
@@ -1038,12 +1046,12 @@
     if (!container) return;
     if (
       !touchedFullContainers.has(container) &&
-      !container.dataset?.fullGen &&
-      !container.dataset?.fullEngine &&
       !container.querySelector?.(
         `.${FULL_ORIGINAL_CLASS}, .${FULL_RENDERED_CLASS}, .${FULL_BLOCK_CLASS}, .elm-math-full-doc, .${FULL_HIDDEN_CLASS}, [data-full-code-original]`
       )
     ) {
+      if (container.dataset && 'fullGen' in container.dataset) delete container.dataset.fullGen;
+      if (container.dataset && 'fullEngine' in container.dataset) delete container.dataset.fullEngine;
       return;
     }
     restoreFullSubtree(container, true);
@@ -1055,7 +1063,7 @@
     restoreFullSubtree(scope, false);
   }
 
-  function processContainerFull(container, raw, cacheKey) {
+  function processContainerFull(container, raw, cacheKey, preSplit = null) {
     if (!container?.isConnected) return 'skipped';
     const key = cacheKey || 'full';
     if (
@@ -1074,10 +1082,9 @@
     } catch {
       // Fast-path teardown is best-effort; alignment works on whatever remains.
     }
-    const { items, fences } = splitRaw(raw);
+    const { items, fences } = preSplit || splitRaw(raw);
     const mathItems = items.filter((item) => item.kind === 'math');
     if (mathItems.length === 0 && fences.length === 0) {
-      touchedFullContainers.add(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = 'gaps-no-op';
       return 'no-math';
@@ -1091,7 +1098,7 @@
       return 'no-anchors';
     }
     if (mathItems.length === 0) {
-      touchedFullContainers.add(container);
+      if (codeFixed > 0) touchedFullContainers.add(container);
       container.dataset.fullGen = key;
       container.dataset.fullEngine = codeFixed > 0 ? 'gaps' : 'gaps-no-op';
       return codeFixed > 0 ? 'rendered' : 'no-math';

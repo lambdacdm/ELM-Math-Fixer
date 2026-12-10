@@ -1143,12 +1143,37 @@
     return null;
   }
 
+  const GENERATED_BY_META_TAGS = new Set(['DIV', 'SPAN', 'P', 'SMALL', 'FOOTER']);
+  const GENERATED_BY_SKIP_TAGS = new Set(['MATH', 'SVG', 'PRE', 'CODE']);
+
   function hasGeneratedByBadge(root, text) {
     if (!HAS_GENERATED_BY_RE.test(text)) return false;
     if (root.matches?.('div, span, p, small, footer') &&
       (root.children?.length || 0) <= 2 &&
       GENERATED_BY_RE.test((root.textContent || '').trim())) {
       return true;
+    }
+    if (typeof root?.ownerDocument?.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+      const walker = root.ownerDocument.createTreeWalker(
+        root,
+        NodeFilter.SHOW_ELEMENT,
+        (el) => {
+          const tag = el.tagName;
+          if (GENERATED_BY_SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+          const cl = el.classList;
+          if (cl && (cl.contains('katex') || cl.contains('katex-display'))) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return GENERATED_BY_META_TAGS.has(tag) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+      );
+      let el;
+      while ((el = walker.nextNode())) {
+        if ((el.children?.length || 0) <= 2 && GENERATED_BY_RE.test((el.textContent || '').trim())) {
+          return true;
+        }
+      }
+      return false;
     }
     if (!root.querySelectorAll) return false;
     const metaNodes = root.querySelectorAll('div, span, p, small, footer');
@@ -1372,7 +1397,6 @@
       if (!hasWork) return false;
       const policy = precomputedPolicy || getDocForeignPolicy(container, raw);
       if (policy.mode === 'block') return false;
-      const anchors = core.computeAnchors(items);
       let compact = '';
       try {
         const children = container.children ? Array.from(container.children) : [];
@@ -1400,7 +1424,18 @@
       } catch {
         return false;
       }
-      if (anchors.some((anchor) => anchor.key && compact.includes(anchor.key))) return true;
+      if (typeof core.compactProse === 'function') {
+        const minAnchor = typeof core.MIN_ANCHOR_COMPACT === 'number' ? core.MIN_ANCHOR_COMPACT : 12;
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (!item || item.kind !== 'prose') continue;
+          const key = core.compactProse(item.text);
+          if (key.length >= minAnchor && compact.includes(key)) return true;
+        }
+      } else {
+        const anchors = core.computeAnchors(items);
+        if (anchors.some((anchor) => anchor.key && compact.includes(anchor.key))) return true;
+      }
       if (hasShortProseAlignment(items, compact, core)) return true;
       if (codeMath && fences.length === 0) {
         const fullCompact = core.compactProse(String(raw || ''));
@@ -1647,7 +1682,7 @@
     return !SEARCH_RESULTS_RE.test(containerText) || rawContainsSearchResults(rawStr, null);
   }
 
-  function renderContainerDoc(container, raw, cacheKey, precomputedPolicy = null) {
+  function renderContainerDoc(container, raw, cacheKey, precomputedPolicy = null, splitCache = null) {
     const key = cacheKey || 'full-doc';
     try {
       if (!container?.isConnected) return 'skipped';
@@ -1700,7 +1735,8 @@
         return 'stamped';
       }
       const core = getCore();
-      const preSplit = core && typeof core.splitRaw === 'function' ? core.splitRaw(rawStr) : null;
+      const preSplit = splitCache?.value || (core && typeof core.splitRaw === 'function' ? core.splitRaw(rawStr) : null);
+      if (splitCache && !splitCache.value && preSplit) splitCache.value = preSplit;
       const policy = precomputedPolicy || getDocForeignPolicy(container, rawStr);
       if (!isDocEligible(container, rawStr, preSplit, policy)) return 'fallback';
       const html = renderDocHtml(rawStr, preSplit);
@@ -1729,7 +1765,7 @@
       rendered.className = FULL_DOC_CLASS;
       rendered.dataset.fullGen = key;
       rendered.innerHTML = html;
-      hydrateLinksFromOriginal(rendered, container, doc, splitNode);
+      if (html.includes('<a ')) hydrateLinksFromOriginal(rendered, container, doc, splitNode);
       const holder = doc.createElement('span');
       holder.className = FULL_DOC_HOLDER_CLASS;
       holder.style.display = 'none';

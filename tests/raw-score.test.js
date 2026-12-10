@@ -631,6 +631,174 @@ phase1.then(async () => {
   assert(raw.getPairingReport().decisions[0]?.reason === 'aligned',
     'L1c explicit clearCache must not resurrect old sticky entries');
 
+  // L1d: Ephemeral/rotated reply UUIDs (ELM mints fresh UUIDs per /api/chat-history fetch)
+  // preserve cacheKey and sticky pairing when chatId is real and prefix raw+type match,
+  // bound unchanged ID maps to <= 2N, survive consecutive tail appends, and still invalidate
+  // when chatId is missing (URL fallback) or when ID presence / type / raw changes.
+  {
+    const ROT_A = '随机UUID轮换测试第一条消息中文指纹甲乙丙丁戊己庚辛';
+    const ROT_B = '随机UUID轮换测试第二条消息中文指纹子丑寅卯辰巳午未';
+    const ROT_C = '随机UUID轮换测试第三条消息中文指纹乾坤震巽坎离艮兑';
+    const ROT_SINGLE = '随机UUID单容器查询粘性测试中文指纹甲乙丙丁壬癸子丑';
+
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: 'u1-a', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u1-b', replyType: 'assistant', reply: ROT_A }
+        ]
+      })
+    });
+    raw.clearCache();
+    await raw.ensureRaw();
+    const rotKey1 = raw.getCacheKey();
+    const singleBox = box(ROT_SINGLE);
+    const batchBoxA = box(ROT_A);
+    assert(raw.getRawForContainer(singleBox) === ROT_SINGLE, 'L1d single lookup setup failed');
+    raw.getRawForContainerBatch([singleBox, batchBoxA]);
+
+    // Unchanged force refresh with completely rotated UUIDs keeps cacheKey & sticky,
+    // and getRawById hits both pinned (u1-*) and latest (u2-*) IDs.
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: 'u2-a', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u2-b', replyType: 'assistant', reply: ROT_A }
+        ]
+      })
+    });
+    await raw.ensureRaw({ force: true });
+    assert(raw.getCacheKey() === rotKey1, `L1d unchanged rotated UUID must keep cacheKey: ${rotKey1} vs ${raw.getCacheKey()}`);
+    assert(raw.getRawById('u1-a') === ROT_SINGLE && raw.getRawById('u2-a') === ROT_SINGLE, 'L1d getRawById must match pinned and latest rotated ID');
+
+    // A third rotation keeps pinned u1-* and latest u3-* while evicting stale middle u2-* (bounded <= 2N).
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: 'u3-a', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u3-b', replyType: 'assistant', reply: ROT_A }
+        ]
+      })
+    });
+    await raw.ensureRaw({ force: true });
+    assert(raw.getCacheKey() === rotKey1, 'L1d third rotated refresh must still keep cacheKey');
+    assert(
+      raw.getRawById('u1-a') === ROT_SINGLE &&
+      raw.getRawById('u3-a') === ROT_SINGLE &&
+      raw.getRawById('u2-a') === null,
+      'L1d unchanged index maps must stay bounded (evicting stale middle rotation)'
+    );
+    const rotBatch1 = raw.getRawForContainerBatch([singleBox, batchBoxA]);
+    assert(rotBatch1.get(singleBox)?.raw === ROT_SINGLE && rotBatch1.get(batchBoxA)?.raw === ROT_A, 'L1d unchanged sticky mismatch');
+    assert(
+      raw.getPairingReport().decisions.every((d) => d.reason === 'sticky'),
+      `L1d expected all sticky after unchanged UUID rotation, got ${JSON.stringify(raw.getPairingReport().decisions.map((d) => d.reason))}`
+    );
+
+    // Consecutive tail appends with rotated UUIDs keep prior containers (including single-paired) sticky.
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: 'u4-a', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u4-b', replyType: 'assistant', reply: ROT_A },
+          { id: 'u4-c', replyType: 'assistant', reply: ROT_B }
+        ]
+      })
+    });
+    await raw.ensureRaw({ force: true });
+    const batchBoxB = box(ROT_B);
+    const rotBatch2 = raw.getRawForContainerBatch([singleBox, batchBoxA, batchBoxB]);
+    assert(
+      rotBatch2.get(singleBox)?.raw === ROT_SINGLE &&
+      rotBatch2.get(batchBoxA)?.raw === ROT_A &&
+      rotBatch2.get(batchBoxB)?.raw === ROT_B,
+      'L1d first rotated tail append pairing mismatch'
+    );
+    assertDeepEqual(
+      raw.getPairingReport().decisions.map((d) => d.reason),
+      ['sticky', 'sticky', 'aligned'],
+      'L1d first rotated tail append should keep old containers sticky'
+    );
+
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: 'u5-a', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u5-b', replyType: 'assistant', reply: ROT_A },
+          { id: 'u5-c', replyType: 'assistant', reply: ROT_B },
+          { id: 'u5-d', replyType: 'assistant', reply: ROT_C }
+        ]
+      })
+    });
+    await raw.ensureRaw({ force: true });
+    const batchBoxC = box(ROT_C);
+    const rotBatch3 = raw.getRawForContainerBatch([singleBox, batchBoxA, batchBoxB, batchBoxC]);
+    assert(rotBatch3.get(batchBoxC)?.raw === ROT_C, 'L1d second rotated tail append pairing mismatch');
+    assertDeepEqual(
+      raw.getPairingReport().decisions.map((d) => d.reason),
+      ['sticky', 'sticky', 'sticky', 'aligned'],
+      'L1d second consecutive rotated tail append should keep all prior containers sticky'
+    );
+
+    // Guardrail 1: If reply.id drops to empty/null, prefix must NOT treat as unchanged/sticky.
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        chatId: 'real-chat-uuid-rot',
+        reply: [
+          { id: '', replyType: 'user', reply: ROT_SINGLE },
+          { id: 'u6-b', replyType: 'assistant', reply: ROT_A },
+          { id: 'u6-c', replyType: 'assistant', reply: ROT_B },
+          { id: 'u6-d', replyType: 'assistant', reply: ROT_C }
+        ]
+      })
+    });
+    const keyBeforeDrop = raw.getCacheKey();
+    await raw.ensureRaw({ force: true });
+    assert(raw.getCacheKey() !== keyBeforeDrop, 'L1d dropping an ID to empty must bump revision');
+    raw.getRawForContainerBatch([singleBox, batchBoxA, batchBoxB, batchBoxC]);
+    assert(
+      raw.getPairingReport().decisions.every((d) => d.reason !== 'sticky'),
+      'L1d dropping an ID to empty must invalidate stickyGen'
+    );
+
+    // Guardrail 2: Without a real server chatId (URL fallback), rotated IDs must NOT match prefix.
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        reply: [{ id: 'noid-1', replyType: 'assistant', reply: ROT_A }]
+      })
+    });
+    raw.clearCache();
+    await raw.ensureRaw();
+    const noIdKey1 = raw.getCacheKey();
+    const noIdBox = box(ROT_A);
+    raw.getRawForContainerBatch([noIdBox]);
+    globalThis.fetch = async () => ({
+      status: 200,
+      json: async () => ({
+        reply: [{ id: 'noid-2', replyType: 'assistant', reply: ROT_A }]
+      })
+    });
+    await raw.ensureRaw({ force: true });
+    assert(raw.getCacheKey() !== noIdKey1, 'L1d URL-fallback chatId must NOT ignore rotated reply IDs');
+    raw.getRawForContainerBatch([noIdBox]);
+    assert(
+      raw.getPairingReport().decisions[0]?.reason === 'aligned',
+      'L1d URL-fallback chatId must invalidate sticky when reply ID changes'
+    );
+  }
+
   console.log('Raw batch/order/skeleton/shape/diagnostics tests passed.');
 }).catch((error) => {
   console.error(error);

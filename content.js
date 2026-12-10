@@ -1680,7 +1680,7 @@
     } catch {
       // Ignore unavailable runtime manifest in tests.
     }
-    return '1.5.1';
+    return '1.5.2';
   }
 
   function formatCopiedTex(tex, isDisplay, delimiters = 'dollar') {
